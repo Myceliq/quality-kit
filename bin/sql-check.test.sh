@@ -179,6 +179,22 @@ fx grant_quoted_bad <<'SQL'
 grant select on table "public"."notes" to "anon";
 SQL
 chk grant_quoted_bad grant-public 1
+fx grant_glued_bad <<'SQL'
+grant select on public.notes to"anon";
+SQL
+chk grant_glued_bad grant-public 1
+fx grant_glued_public_bad <<'SQL'
+grant select on public.notes to"public";
+SQL
+chk grant_glued_public_bad grant-public 1
+fx rls_glued_bad <<'SQL'
+create table"public"."notes" (id int);
+SQL
+chk rls_glued_bad rls-enabled 1
+fx definer_glued_path_ok <<'SQL'
+create function public.f() returns int language sql security definer set"search_path" = '' as $$ select 1 $$;
+SQL
+clean definer_glued_path_ok
 fx grant_keyword_name_ok <<'SQL'
 grant select on table "to"."public" to authenticated;
 SQL

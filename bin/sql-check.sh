@@ -58,9 +58,11 @@ KEYWORDS = {"create", "alter", "or", "replace", "policy", "function", "table", "
             "enable", "row", "level", "security", "definer", "set", "grant", "to", "select"}
 def blank(m):
     t = m.group(0)
+    # Padded with spaces: Postgres needs none before a quoted name (`to"anon"`), and dropping the
+    # quotes must not glue it to the keyword before it (`toanon`).
     if re.fullmatch(r'"[a-z_][a-z0-9_]*"', t):
-        return "q_" + t[1:-1] if t[1:-1] in KEYWORDS else t[1:-1]
-    return t if re.fullmatch(r'"[A-Za-z_]\w*"', t) else re.sub(r"[^\n]", " ", t)
+        return " " + ("q_" + t[1:-1] if t[1:-1] in KEYWORDS else t[1:-1]) + " "
+    return " " + t + " " if re.fullmatch(r'"[A-Za-z_]\w*"', t) else re.sub(r"[^\n]", " ", t)
 # Postgres folds an unquoted identifier to lower case and keeps a quoted one exact: "Notes" and
 # notes are two tables.
 ID = r'(?:"[A-Za-z_]\w*"|[A-Za-z_]\w*)'
