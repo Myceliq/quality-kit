@@ -195,6 +195,13 @@ for c in "$C1:1:quiet" "$CL:1:logging" "$C8:8:quiet"; do
   [ "$got" = "$want" ] && ok "probe: real vitest resolves a $kind config's maxWorkers $want to $want" \
     || bad "probe: real vitest resolves a $kind config's maxWorkers $want to $want" "got '$got'"
 done
+# The armed control for the logging config: the same probe WITHOUT the script's `tail -n 1` shows the
+# config's line on stdout ahead of the value, so the case above passes only because of the tail.
+got="$(in_cfg "$CL" sh -c "${PROBE% | tail -n 1}")"
+case "$got" in
+  *'loading config'*1) ok "probe: a logging config's output reaches stdout ahead of the value without the tail" ;;
+  *) bad "probe: a logging config's output reaches stdout ahead of the value without the tail" "got '$got'" ;;
+esac
 got="$(in_cfg "$C0" sh -c "$PROBE")"
 [ "$got" != 1 ] && ok "probe: a config with no maxWorkers is not 1" || bad "probe: a config with no maxWorkers is not 1" "got '$got'"
 
