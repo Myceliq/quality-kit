@@ -596,6 +596,10 @@ stamp PR — most of them BLOCK a green stamp.
   whose vitest config resolves changed files against a base ref
   (`experimental.vcsProvider`) has tests to run after a commit, and they run.
   With uncommitted changes, zero collected tests still passes (a docs-only edit).
+- **`validate:fast` bounds Vitest to 2 workers (`--maxWorkers=2`).** The focused
+  run is the one agents repeat, so an unbounded pool sized from the CPU count
+  multiplies across parallel sessions. There is no `--minWorkers`: Vitest 4 (the
+  kit's pin) rejects it as an unknown option and exits before running a test.
 - **A stamped repo must have at least one test file, and the drift gate enforces
   it.** `test:unit` is in the canonical `validate` chain, and both runners treat
   an empty collection as a failure — `vitest run` exits 1, `pytest` exits 5 and

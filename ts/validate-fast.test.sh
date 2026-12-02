@@ -112,9 +112,9 @@ for p in "${PROFILES[@]}"; do
   fi
 
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST"
-  [ "$rc" = 0 ] && has '✓ src/sum.test.ts (1 test)' && no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed' ] \
-    && ok "$p: unstaged edit runs vitest run --changed (no ref) and passes" \
-    || bad "$p: unstaged edit runs vitest run --changed (no ref) and passes" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  [ "$rc" = 0 ] && has '✓ src/sum.test.ts (1 test)' && no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
+    && ok "$p: unstaged edit runs vitest run --changed (no ref) bounded to 2 workers and passes" \
+    || bad "$p: unstaged edit runs vitest run --changed (no ref) bounded to 2 workers and passes" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
 
   fixture R; edit_sum "$R"; git -C "$R" add src/sum.ts; run_fast "$R" "$FAST"
   [ "$rc" = 0 ] && no_tc \
@@ -161,7 +161,7 @@ for p in "${PROFILES[@]}"; do
   # nothing, and that is still the loud failure; with a base-ref config it has tests to run, and
   # the script must run them and exit with vitest's status, whatever `git status` says.
   fixture R; commit_sum "$R"; run_fast "$R" "$FAST"
-  [ "$rc" != 0 ] && ! no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed' ] \
+  [ "$rc" != 0 ] && ! no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
     && ok "$p: committed change on a clean tree with the stock provider fails on vitest's zero collection" \
     || bad "$p: committed change on a clean tree with the stock provider fails on vitest's zero collection" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
 
