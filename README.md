@@ -348,6 +348,49 @@ re-stamp byte-exact.
   ("burn-down complete … remove the entry"). A `permanent` entry for it is
   dropped silently, so remove it by hand when you re-vendor.
 
+## SQL checks (first slice: the checker, not yet stamped)
+
+`bin/sql-check.sh` checks Postgres / Supabase migrations. It is **not wired into
+`stamp.sh`, `check-drift.sh` or a stamped CI workflow yet**; run it by hand until
+that lands. SQL is an add-on to a repo's one profile (a `.sql` file lives inside a
+nextjs, vite, node or python repo), not a fifth profile.
+
+    SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh --changed origin/main
+    SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh path/to/001_x.sql ...
+
+- **Only changed files.** `--changed BASE` lints SQL added or modified since `BASE`
+  (committed, staged, unstaged or untracked). Applied migrations are immutable, and
+  the legacy corpus would land its findings all at once.
+- **Fails closed.** No squawk, or any version but the one in `sql/pins.json`, refuses
+  (exit 78). squawk ships weekly and adds default-on rules between releases.
+- **squawk**, configured by `sql/squawk.toml`: migration safety (unsafe locks, table
+  rewrites, drops, renames, `timestamp` over `timestamptz`). `assume_in_transaction`
+  is on, because the Supabase CLI runs each migration file in its own transaction.
+  Off, with the reason beside each in the file: the two timeout rules (one hit per
+  file; set them on the DB role), the concurrent-index rules (under a per-file
+  transaction each index needs a file of its own, so that is a per-repo choice for
+  large hot tables), `prefer-bigint-*`, `require-enum-value-ordering`,
+  `ban-drop-function`, `ban-drop-constraint`.
+- **Four rules squawk cannot see**, run by the script itself over the changed files:
+
+  | rule | flags |
+  |---|---|
+  | `quality-kit/sql-rls-enabled` | `create table` in `public` with no `enable row level security` for it in the checked files |
+  | `quality-kit/sql-policy-initplan` | `auth.uid()`, `auth.jwt()` or `auth.role()` in a policy not wrapped as `(select auth.uid())` |
+  | `quality-kit/sql-definer-search-path` | `security definer` function with no `set search_path` |
+  | `quality-kit/sql-grant-public` | `grant ... to anon` or `to public` |
+
+  Comments, dollar-quoted function bodies, strings and quoted names are blanked first, so a
+  keyword inside a body or a policy name never counts. A finding is waived by
+  `-- sql-allow: <rule> <reason>` on its line or the line above; the reason is required.
+  `sql-rls-enabled` reads only the checked files, so a table whose RLS is enabled in a
+  later migration needs the waiver.
+- **Left out on purpose:** sqlfluff (on a real 198-file Supabase corpus 95% of its
+  3,300 findings were layout and capitalisation, and most of the rest were
+  keyword-as-identifier false positives; its fixer also strips quotes from
+  identifiers), and the database-backed lanes (`supabase db advisors`,
+  `supabase db lint`, pgTAP) that need a migrated database.
+
 ## Drift rules — test parallelism and secrets in argv
 
 `check-drift.sh` enforces four rules of its own. Each finding is a `DRIFT:`

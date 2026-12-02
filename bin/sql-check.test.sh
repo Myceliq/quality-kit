@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# What: bin/sql-check.sh -- its fail-closed tool guard, file selection, squawk wiring, the four
+#       Supabase rules (each with a bad fixture, a clean one and the waiver), and, when
+#       SQUAWK_BIN is the pinned squawk, the real squawk against the shipped config.
+# Where: quality-kit/bin.
+# Why:  a SQL check that skips when its tool is missing, or that matches a keyword inside a
+#       function body, would read as enforcement nobody checked. The wiring and rule tests run
+#       against a stand-in squawk (the rules are the script's own and need no real linter); the
+#       real-squawk cases SKIP without SQUAWK_BIN, and CI sets it.
+set -euo pipefail
+DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
+KIT="$(CDPATH= cd "$DIR/.." && pwd)"
+SC="$DIR/sql-check.sh"
+PIN="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["squawk-cli"])' "$KIT/sql/pins.json")"
+fail=0
+ok()  { echo "PASS $1"; }
+bad() { echo "FAIL $1: $2"; fail=1; }
+
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/m"
+# Stand-in squawk: reports the pin, records its argv, exits SQ_RC.
+cat >"$T/bin/squawk" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = "--version" ] && { echo "squawk \${SQ_VER:-$PIN}"; exit 0; }
+echo "\$*" >> "\$SQ_LOG"
+exit "\${SQ_RC:-0}"
+EOF
+chmod +x "$T/bin/squawk"
+export SQ_LOG="$T/sq.log"
+run() { rc=0; out="$(SQUAWK_BIN="$T/bin/squawk" bash "$SC" "$@" 2>&1)" || rc=$?; }
+has() { printf '%s\n' "$out" | grep -qF -- "$1"; }
+
+# --- tool guard -----------------------------------------------------------------------------
+rc=0; out="$(PATH=/usr/bin:/bin SQUAWK_BIN= bash "$SC" "$T/m/x.sql" 2>&1)" || rc=$?
+{ [ "$rc" = 78 ] && has "refusing"; } && ok "no squawk refuses (78), never passes" || bad "no squawk refuses (78), never passes" "rc=$rc out=$out"
+rc=0; out="$(SQ_VER=9.9.9 SQUAWK_BIN="$T/bin/squawk" bash "$SC" "$T/m/x.sql" 2>&1)" || rc=$?
+{ [ "$rc" = 78 ] && has "need squawk $PIN"; } && ok "a squawk that is not the pin refuses" || bad "a squawk that is not the pin refuses" "rc=$rc out=$out"
+run; [ "$rc" = 0 ] && has "no SQL files" && ok "no files is a clean no-op" || bad "no files is a clean no-op" "rc=$rc out=$out"
+run --bogus; [ "$rc" = 64 ] && ok "an unknown flag is a usage error" || bad "an unknown flag is a usage error" "rc=$rc"
+
+# --- squawk wiring --------------------------------------------------------------------------
+printf 'select 1;\n' > "$T/m/clean.sql"; : > "$SQ_LOG"
+run "$T/m/clean.sql"
+{ [ "$rc" = 0 ] && grep -qF -- "--config $KIT/sql/squawk.toml $T/m/clean.sql" "$SQ_LOG"; } \
+  && ok "squawk gets the shipped config and the files" || bad "squawk gets the shipped config and the files" "rc=$rc log=$(cat "$SQ_LOG")"
+SQ_RC=1 run "$T/m/clean.sql"
+[ "$rc" = 1 ] && ok "squawk's failure is the verdict" || bad "squawk's failure is the verdict" "rc=$rc"
+
+# --- the four rules -------------------------------------------------------------------------
+# fx NAME <<SQL : write a fixture; chk NAME RULE LINE : flagged at that line.
+fx() { cat > "$T/m/$1.sql"; }
+chk() { run "$T/m/$1.sql"; { [ "$rc" = 1 ] && has "$1.sql:$3: quality-kit/sql-$2"; } && ok "$1: $2 flagged at line $3" || bad "$1: $2 flagged at line $3" "rc=$rc out=$out"; }
+clean() { run "$T/m/$1.sql"; [ "$rc" = 0 ] && ok "$1: clean" || bad "$1: clean" "rc=$rc out=$out"; }
+
+fx rls_bad <<'SQL'
+-- notes
+create table public.notes (id uuid primary key);
+SQL
+chk rls_bad rls-enabled 2
+fx rls_ok <<'SQL'
+create table public.notes (id uuid primary key);
+alter table public.notes enable row level security;
+SQL
+clean rls_ok
+fx rls_unqualified_ok <<'SQL'
+create table if not exists notes (id uuid primary key);
+alter table only notes enable row level security;
+SQL
+clean rls_unqualified_ok
+fx rls_other_file_a <<'SQL'
+create table public.pairs (id uuid primary key);
+SQL
+fx rls_other_file_b <<'SQL'
+alter table public.pairs enable row level security;
+SQL
+run "$T/m/rls_other_file_a.sql" "$T/m/rls_other_file_b.sql"
+[ "$rc" = 0 ] && ok "RLS enabled in another checked file satisfies the rule" || bad "RLS enabled in another checked file satisfies the rule" "rc=$rc out=$out"
+fx rls_other_schema <<'SQL'
+create table private.audit (id int);
+SQL
+clean rls_other_schema
+
+fx policy_bad <<'SQL'
+create policy "own rows" on public.notes
+  for select to authenticated
+  using (user_id = auth.uid());
+SQL
+chk policy_bad policy-initplan 1
+fx policy_ok <<'SQL'
+create policy "own rows" on public.notes
+  for select to authenticated
+  using (user_id = ( select auth.uid() ));
+SQL
+clean policy_ok
+fx policy_mixed <<'SQL'
+create policy p on public.notes for select to authenticated
+  using (user_id = (select auth.uid()) and owner = auth.uid());
+SQL
+chk policy_mixed policy-initplan 1
+fx policy_name_only <<'SQL'
+create policy "auth.uid() is fine in a name" on public.notes for select to authenticated using (true);
+SQL
+clean policy_name_only
+
+fx definer_bad <<'SQL'
+create or replace function public.f() returns int language sql security definer as $$ select 1 $$;
+SQL
+chk definer_bad definer-search-path 1
+fx definer_ok_after <<'SQL'
+create function public.f() returns int language sql security definer set search_path = '' as $$ select 1 $$;
+SQL
+clean definer_ok_after
+fx definer_ok_trailing <<'SQL'
+create function public.f() returns int as $$ select 1 $$ language sql security definer set search_path = '';
+SQL
+clean definer_ok_trailing
+fx definer_invoker <<'SQL'
+create function public.f() returns int language sql as $$ select 1 $$;
+SQL
+clean definer_invoker
+fx definer_in_body <<'SQL'
+create function public.f() returns text language sql as $f$ select 'security definer' $f$;
+SQL
+clean definer_in_body
+
+fx grant_bad <<'SQL'
+select 1;
+grant select on public.notes to authenticated, anon;
+SQL
+chk grant_bad grant-public 2
+fx grant_public_bad <<'SQL'
+grant execute on function public.f() to public;
+SQL
+chk grant_public_bad grant-public 1
+fx grant_ok <<'SQL'
+grant select on public.notes to authenticated;
+SQL
+clean grant_ok
+fx grant_comment_only <<'SQL'
+-- grant all on public.notes to anon
+select 1;
+SQL
+clean grant_comment_only
+
+fx waived <<'SQL'
+-- sql-allow: quality-kit/sql-grant-public read-only reference data, reviewed 2026-12
+grant select on public.countries to anon;
+SQL
+clean waived
+fx waived_same_line <<'SQL'
+grant select on public.countries to anon; -- sql-allow: quality-kit/sql-grant-public public reference data
+SQL
+clean waived_same_line
+fx waived_no_reason <<'SQL'
+-- sql-allow: quality-kit/sql-grant-public
+grant select on public.countries to anon;
+SQL
+chk waived_no_reason grant-public 2
+fx waived_wrong_rule <<'SQL'
+-- sql-allow: quality-kit/sql-rls-enabled some reason
+grant select on public.countries to anon;
+SQL
+chk waived_wrong_rule grant-public 2
+
+# --- --changed: only what the change added or modified ----------------------------------------
+R="$T/repo"; mkdir -p "$R/supabase/migrations"; cd "$R"
+git init -q -b main . && git config user.email t@t && git config user.name t && git config core.hooksPath /dev/null
+printf 'grant all on public.legacy to anon;\n' > supabase/migrations/001_legacy.sql
+git add -A && git commit -q -m legacy
+chg() { rc=0; out="$(cd "$R" && SQUAWK_BIN="$T/bin/squawk" bash "$SC" --changed "$@" 2>&1)" || rc=$?; }
+chg HEAD; [ "$rc" = 0 ] && has "no SQL files" && ok "--changed: an untouched legacy file is not linted" || bad "--changed: an untouched legacy file is not linted" "rc=$rc out=$out"
+printf 'grant select on public.fresh to anon;\n' > supabase/migrations/002_new.sql
+chg HEAD; { [ "$rc" = 1 ] && has "002_new.sql:1: quality-kit/sql-grant-public" && ! has 001_legacy; } \
+  && ok "--changed: an untracked new file is linted, the legacy one is not" || bad "--changed: an untracked new file is linted, the legacy one is not" "rc=$rc out=$out"
+git add -A && git commit -q -m new && printf 'grant select on public.more to anon;\n' >> supabase/migrations/002_new.sql
+chg HEAD; { [ "$rc" = 1 ] && has "002_new.sql"; } && ok "--changed: an unstaged edit is linted" || bad "--changed: an unstaged edit is linted" "rc=$rc out=$out"
+chg nosuchref; [ "$rc" = 64 ] && ok "--changed: an unknown base is a usage error" || bad "--changed: an unknown base is a usage error" "rc=$rc out=$out"
+cd "$KIT"
+
+# --- real squawk, when SQUAWK_BIN is the pin --------------------------------------------------
+if [ -n "${SQUAWK_BIN:-}" ]; then
+  real() { rc=0; out="$(bash "$SC" "$@" 2>&1)" || rc=$?; }
+  printf 'create table public.t (id int);\nalter table public.t enable row level security;\ncreate index t_id on public.t (id);\n' > "$T/m/real_ok.sql"
+  real "$T/m/real_ok.sql"
+  [ "$rc" = 0 ] && ok "real squawk: shipped config passes a clean migration (timeouts and non-concurrent index excluded)" || bad "real squawk: shipped config passes a clean migration" "rc=$rc out=$out"
+  printf 'alter table public.t add column c int not null;\n' > "$T/m/real_bad.sql"
+  real "$T/m/real_bad.sql"
+  { [ "$rc" = 1 ] && has "adding-required-field"; } && ok "real squawk: an unsafe migration is reported" || bad "real squawk: an unsafe migration is reported" "rc=$rc out=$out"
+  printf 'alter table public.t drop column c;\n' > "$T/m/real_drop.sql"
+  real "$T/m/real_drop.sql"
+  { [ "$rc" = 1 ] && has "ban-drop-column"; } && ok "real squawk: a default-on rule outside the exclusions still fires" || bad "real squawk: a default-on rule outside the exclusions still fires" "rc=$rc out=$out"
+else
+  echo "SKIP real squawk cases (set SQUAWK_BIN to squawk $PIN)"
+fi
+
+# --- the pin CI installs is the pin the script enforces ---------------------------------------
+grep -qF "squawk-cli==$PIN" "$KIT/.github/workflows/tests.yml" \
+  && ok "tests.yml installs the pinned squawk-cli==$PIN" || bad "tests.yml installs the pinned squawk-cli==$PIN" "pin $PIN not in .github/workflows/tests.yml"
+
+[ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
