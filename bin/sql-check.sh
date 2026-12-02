@@ -52,10 +52,14 @@ MASK = re.compile(r"--[^\n]*|/\*.*?\*/|(\$(?:[A-Za-z_]\w*)?\$).*?\1|'(?:[^']|'')
 # the unquoted name does, so it is UNQUOTED here once and every rule sees it the same way. One with
 # capitals keeps its quotes, because only that one differs from the folded name. A name with spaces
 # or punctuation (a policy name) is blanked like the rest.
+# Words the rules below key on: a quoted one is an identifier, not the keyword, so it becomes an inert
+# `q_<word>` token (the same one everywhere, so a table named "grant" still pairs create with enable).
+KEYWORDS = {"create", "alter", "or", "replace", "policy", "function", "table", "unlogged", "if", "exists", "only",
+            "enable", "row", "level", "security", "definer", "set", "grant", "to", "select"}
 def blank(m):
     t = m.group(0)
     if re.fullmatch(r'"[a-z_][a-z0-9_]*"', t):
-        return t[1:-1]
+        return "q_" + t[1:-1] if t[1:-1] in KEYWORDS else t[1:-1]
     return t if re.fullmatch(r'"[A-Za-z_]\w*"', t) else re.sub(r"[^\n]", " ", t)
 # Postgres folds an unquoted identifier to lower case and keeps a quoted one exact: "Notes" and
 # notes are two tables.

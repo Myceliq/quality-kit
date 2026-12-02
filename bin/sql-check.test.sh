@@ -179,6 +179,10 @@ fx grant_quoted_bad <<'SQL'
 grant select on table "public"."notes" to "anon";
 SQL
 chk grant_quoted_bad grant-public 1
+fx grant_keyword_name_ok <<'SQL'
+grant select on table "to"."public" to authenticated;
+SQL
+clean grant_keyword_name_ok
 fx grant_ok <<'SQL'
 grant select on public.notes to authenticated;
 SQL
