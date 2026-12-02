@@ -55,7 +55,16 @@ fi
 echo "No test files found, exiting with code 0"
 exit 0
 EOF
-chmod +x "$T/bin/npm" "$T/bin/vitest"
+# node stand-in for the one `node -e` validate:fast runs: the probe that prints the maxWorkers the
+# project's own vitest config resolves to (real vitest prints `undefined` when it sets none). It
+# prints FAKE_CONFIG_WORKERS, and exits FAKE_NODE_RC (a probe that could not run). Anything else is refused.
+cat >"$T/bin/node" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in *'vitest/node'*) ;; *) exit 97 ;; esac
+[ "${FAKE_NODE_RC:-0}" = 0 ] || exit "$FAKE_NODE_RC"
+echo "${FAKE_CONFIG_WORKERS-undefined}"
+EOF
+chmod +x "$T/bin/npm" "$T/bin/vitest" "$T/bin/node"
 export NPM_LOG="$T/npm.log" VITEST_LOG="$T/vitest.log"
 export PATH="$T/bin:$PATH"
 
@@ -115,6 +124,21 @@ for p in "${PROFILES[@]}"; do
   [ "$rc" = 0 ] && has '✓ src/sum.test.ts (1 test)' && no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
     && ok "$p: unstaged edit runs vitest run --changed (no ref) bounded to 2 workers and passes" \
     || bad "$p: unstaged edit runs vitest run --changed (no ref) bounded to 2 workers and passes" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+
+  # 2 is a ceiling, not a setting: vitest merges --maxWorkers over the project's config, so a
+  # configured 1 must reach vitest with no flag at all (the armed control, with real vitest, is in
+  # vitest-stub-crosscheck.test.sh).
+  for w in 1 2 8 undefined 0; do
+    want='run --changed --maxWorkers=2'; [ "$w" != 1 ] || want='run --changed'
+    fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_CONFIG_WORKERS="$w"
+    [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = "$want" ] \
+      && ok "$p: a config resolving to maxWorkers $w runs vitest as '$want'" \
+      || bad "$p: a config resolving to maxWorkers $w runs vitest as '$want'" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  done
+  fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_NODE_RC=1
+  [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
+    && ok "$p: a probe that cannot run falls back to 2 workers" \
+    || bad "$p: a probe that cannot run falls back to 2 workers" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
 
   fixture R; edit_sum "$R"; git -C "$R" add src/sum.ts; run_fast "$R" "$FAST"
   [ "$rc" = 0 ] && no_tc \

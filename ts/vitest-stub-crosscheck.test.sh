@@ -153,4 +153,47 @@ else
   bad "committed change, clean tree, base-ref config" "fixture: the committed edit was not built"
 fi
 
+# validate:fast's maxWorkers ceiling against the real thing. Vitest merges a --maxWorkers flag over
+# the project's config (4.1.12: node/plugins/index.ts, deepMerge(configDefaults, viteConfigTest, options)),
+# so passing 2 would lift a configured 1. Two claims, each with its armed control:
+#   1. the real merge: `run --inspect` refuses to start unless the resolved maxWorkers is 1, so
+#      config 1 + --maxWorkers=2 is refused (the flag wins) while config 1 + no flag starts.
+#   2. the probe validate:fast runs, extracted from the canonical JSON and run by real vitest,
+#      prints the config's value: 1, 8, and not 1 when nothing is set.
+# VITEST_MAX_WORKERS is the box's own override of every config and flag, so each run unsets it.
+PROBE="$(python3 -c "
+import json, re, sys
+m = re.search(r\"node -e '[^']*'\", json.load(open(sys.argv[1]))['validate:fast'])
+print(m.group(0) if m else '')" "$DIR/package-scripts.node.json")"
+[ -n "$PROBE" ] || { echo "FAIL the maxWorkers probe was not found in package-scripts.node.json"; exit 1; }
+mk_cfg() { # $1=test-block JS → a dir with that vitest config, one test and the toolchain's node_modules (no git: a node_modules symlink is not ignored by `node_modules/`)
+  local r; r="$(mktemp -d "$T/cfg.XXXXXX")" || return 1
+  printf '{"private": true, "type": "module"}\n' > "$r/package.json"
+  printf 'export default { test: { %s } };\n' "$1" > "$r/vitest.config.mjs"
+  mkdir "$r/src" && printf 'import { expect, it } from "vitest";\nit("ok", () => expect(1).toBe(1));\n' > "$r/src/a.test.ts"
+  ln -s "$(dirname "$REAL")/.." "$r/node_modules" && echo "$r"
+}
+in_cfg() { # $1=dir, rest=command → its last 20 output lines, whatever its status
+  local d="$1"; shift
+  (cd "$d" && unset VITEST_MAX_WORKERS && export TMPDIR="$T/tmp" && "$@" 2>&1 </dev/null | tail -n 20) || true
+}
+C1="$(mk_cfg 'maxWorkers: 1')" && C8="$(mk_cfg 'maxWorkers: 8')" && C0="$(mk_cfg '')" \
+  || { echo "FAIL maxWorkers fixtures were not built"; exit 1; }
+refused='cannot use --inspect without'
+case "$(in_cfg "$C1" "$REAL" run --inspect --maxWorkers=2)" in
+  *"$refused"*) ok "real vitest: --maxWorkers=2 lifts a configured maxWorkers 1 (the flag wins the merge)" ;;
+  *) bad "real vitest: --maxWorkers=2 lifts a configured maxWorkers 1 (the flag wins the merge)" "not refused" ;;
+esac
+case "$(in_cfg "$C1" "$REAL" run --inspect)" in
+  *"$refused"*) bad "real vitest: a configured maxWorkers 1 with no flag stays 1" "refused" ;;
+  *) ok "real vitest: a configured maxWorkers 1 with no flag stays 1" ;;
+esac
+for c in "$C1:1" "$C8:8"; do
+  got="$(in_cfg "${c%%:*}" sh -c "$PROBE" | tail -n 1)"
+  [ "$got" = "${c##*:}" ] && ok "probe: real vitest resolves a configured maxWorkers ${c##*:} to ${c##*:}" \
+    || bad "probe: real vitest resolves a configured maxWorkers ${c##*:} to ${c##*:}" "got '$got'"
+done
+got="$(in_cfg "$C0" sh -c "$PROBE" | tail -n 1)"
+[ "$got" != 1 ] && ok "probe: a config with no maxWorkers is not 1" || bad "probe: a config with no maxWorkers is not 1" "got '$got'"
+
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
