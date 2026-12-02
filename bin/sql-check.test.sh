@@ -85,6 +85,16 @@ create table private.audit (id int);
 SQL
 clean rls_other_schema
 
+fx rls_quoted_bad <<'SQL'
+create table "public"."notes" (id uuid primary key);
+SQL
+chk rls_quoted_bad rls-enabled 1
+fx rls_quoted_ok <<'SQL'
+create table "public"."notes" (id uuid primary key);
+alter table "public"."notes" enable row level security;
+SQL
+clean rls_quoted_ok
+
 fx policy_bad <<'SQL'
 create policy "own rows" on public.notes
   for select to authenticated
@@ -137,6 +147,10 @@ fx grant_public_bad <<'SQL'
 grant execute on function public.f() to public;
 SQL
 chk grant_public_bad grant-public 1
+fx grant_quoted_bad <<'SQL'
+grant select on table "public"."notes" to "anon";
+SQL
+chk grant_quoted_bad grant-public 1
 fx grant_ok <<'SQL'
 grant select on public.notes to authenticated;
 SQL

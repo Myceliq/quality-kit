@@ -44,10 +44,15 @@ rc=0
 python3 -I - "${FILES[@]}" <<'PY' || rc=1
 import re, sys
 R = "quality-kit/sql-"
-# One pass blanks comments, dollar-quoted bodies, strings and quoted identifiers (newlines kept, so
+# One pass blanks comments, dollar-quoted bodies, strings and non-word quoted identifiers (newlines kept, so
 # line numbers survive): a keyword inside a function body or a policy NAME must never count.
 MASK = re.compile(r"--[^\n]*|/\*.*?\*/|(\$(?:[A-Za-z_]\w*)?\$).*?\1|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
-blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))
+# A quoted identifier that is a plain word (`"public"."notes"`, `to "anon"` -- how supabase db diff
+# writes them) keeps its text, so the rules still see it; one with spaces or punctuation (a policy
+# name) is blanked like the rest.
+def blank(m):
+    t = m.group(0)
+    return t[1:-1] if re.fullmatch(r'"[A-Za-z_]\w*"', t) else re.sub(r"[^\n]", " ", t)
 WRAPPED = re.compile(r"\(\s*select\s+auth\s*\.\s*(?:uid|jwt|role)\s*\(\s*\)\s*\)", re.I)
 BARE = re.compile(r"\bauth\s*\.\s*(?:uid|jwt|role)\s*\(\s*\)", re.I)
 CREATE_TABLE = re.compile(r"^\s*create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:(\w+)\s*\.\s*)?(\w+)", re.I)
