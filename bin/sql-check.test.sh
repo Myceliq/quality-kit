@@ -117,6 +117,14 @@ create policy "own rows" on public.notes
   using (user_id = auth.uid());
 SQL
 chk policy_bad policy-initplan 1
+fx policy_quoted_bad <<'SQL'
+create policy p on public.notes for select to authenticated using ("auth"."uid"() = user_id);
+SQL
+chk policy_quoted_bad policy-initplan 1
+fx policy_quoted_ok <<'SQL'
+create policy p on public.notes for select to authenticated using (user_id = (select "auth"."uid"()));
+SQL
+clean policy_quoted_ok
 fx policy_ok <<'SQL'
 create policy "own rows" on public.notes
   for select to authenticated
@@ -141,6 +149,10 @@ fx definer_ok_after <<'SQL'
 create function public.f() returns int language sql security definer set search_path = '' as $$ select 1 $$;
 SQL
 clean definer_ok_after
+fx definer_quoted_path_ok <<'SQL'
+create function public.f() returns int language sql security definer set "search_path" = '' as $$ select 1 $$;
+SQL
+clean definer_quoted_path_ok
 fx definer_ok_trailing <<'SQL'
 create function public.f() returns int as $$ select 1 $$ language sql security definer set search_path = '';
 SQL

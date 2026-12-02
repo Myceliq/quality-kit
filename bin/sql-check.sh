@@ -47,11 +47,15 @@ R = "quality-kit/sql-"
 # One pass blanks comments, dollar-quoted bodies, strings and non-word quoted identifiers (newlines kept, so
 # line numbers survive): a keyword inside a function body or a policy NAME must never count.
 MASK = re.compile(r"--[^\n]*|/\*.*?\*/|(\$(?:[A-Za-z_]\w*)?\$).*?\1|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
-# A quoted identifier that is a plain word (`"public"."notes"`, `to "anon"` -- how supabase db diff
-# writes them) is kept AS WRITTEN, quotes included, so the rules still see it and can tell it from
-# an unquoted one; one with spaces or punctuation (a policy name) is blanked like the rest.
+# A quoted identifier that is a plain word is how supabase db diff / pg_dump write names
+# (`"public"."notes"`, `to "anon"`, `set "search_path"`). An all-lowercase one means exactly what
+# the unquoted name does, so it is UNQUOTED here once and every rule sees it the same way. One with
+# capitals keeps its quotes, because only that one differs from the folded name. A name with spaces
+# or punctuation (a policy name) is blanked like the rest.
 def blank(m):
     t = m.group(0)
+    if re.fullmatch(r'"[a-z_][a-z0-9_]*"', t):
+        return t[1:-1]
     return t if re.fullmatch(r'"[A-Za-z_]\w*"', t) else re.sub(r"[^\n]", " ", t)
 # Postgres folds an unquoted identifier to lower case and keeps a quoted one exact: "Notes" and
 # notes are two tables.

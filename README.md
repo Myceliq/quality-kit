@@ -382,8 +382,8 @@ nextjs, vite, node or python repo), not a fifth profile.
 
   Comments, dollar-quoted function bodies, strings and quoted names containing spaces or
   punctuation (such as policy names) are blanked first, so a keyword inside a body or a policy
-  name never counts. A plain-word quoted identifier (`"public"."notes"`, `to "anon"`) is read as
-  written, and a quoted name keeps its case, as in Postgres. A finding is waived by
+  name never counts. A plain-word quoted identifier (`"public"."notes"`, `to "anon"`) is read as the
+  unquoted name; one with capitals keeps its case, as in Postgres. A finding is waived by
   `-- sql-allow: <rule> <reason>` on its line or the line above; the reason is required.
   `sql-rls-enabled` reads only the checked files, so a table whose RLS is enabled in a
   later migration needs the waiver.
