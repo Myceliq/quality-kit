@@ -380,8 +380,10 @@ nextjs, vite, node or python repo), not a fifth profile.
   | `quality-kit/sql-definer-search-path` | `security definer` function with no `set search_path` |
   | `quality-kit/sql-grant-public` | `grant ... to anon` or `to public` |
 
-  Comments, dollar-quoted function bodies, strings and quoted names are blanked first, so a
-  keyword inside a body or a policy name never counts. A finding is waived by
+  Comments, dollar-quoted function bodies, strings and quoted names containing spaces or
+  punctuation (such as policy names) are blanked first, so a keyword inside a body or a policy
+  name never counts. A plain-word quoted identifier (`"public"."notes"`, `to "anon"`) is read as
+  written, and a quoted name keeps its case, as in Postgres. A finding is waived by
   `-- sql-allow: <rule> <reason>` on its line or the line above; the reason is required.
   `sql-rls-enabled` reads only the checked files, so a table whose RLS is enabled in a
   later migration needs the waiver.

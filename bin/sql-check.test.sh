@@ -95,6 +95,22 @@ alter table "public"."notes" enable row level security;
 SQL
 clean rls_quoted_ok
 
+fx rls_case_bad <<'SQL'
+create table public.notes (id int);
+alter table public."Notes" enable row level security;
+SQL
+chk rls_case_bad rls-enabled 1
+fx rls_case_ok <<'SQL'
+create table public."Notes" (id int);
+alter table public."Notes" enable row level security;
+SQL
+clean rls_case_ok
+fx rls_fold_ok <<'SQL'
+create table public.NOTES (id int);
+alter table public.notes enable row level security;
+SQL
+clean rls_fold_ok
+
 fx policy_bad <<'SQL'
 create policy "own rows" on public.notes
   for select to authenticated

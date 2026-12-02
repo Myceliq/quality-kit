@@ -48,15 +48,19 @@ R = "quality-kit/sql-"
 # line numbers survive): a keyword inside a function body or a policy NAME must never count.
 MASK = re.compile(r"--[^\n]*|/\*.*?\*/|(\$(?:[A-Za-z_]\w*)?\$).*?\1|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
 # A quoted identifier that is a plain word (`"public"."notes"`, `to "anon"` -- how supabase db diff
-# writes them) keeps its text, so the rules still see it; one with spaces or punctuation (a policy
-# name) is blanked like the rest.
+# writes them) is kept AS WRITTEN, quotes included, so the rules still see it and can tell it from
+# an unquoted one; one with spaces or punctuation (a policy name) is blanked like the rest.
 def blank(m):
     t = m.group(0)
-    return t[1:-1] if re.fullmatch(r'"[A-Za-z_]\w*"', t) else re.sub(r"[^\n]", " ", t)
+    return t if re.fullmatch(r'"[A-Za-z_]\w*"', t) else re.sub(r"[^\n]", " ", t)
+# Postgres folds an unquoted identifier to lower case and keeps a quoted one exact: "Notes" and
+# notes are two tables.
+ID = r'(?:"[A-Za-z_]\w*"|[A-Za-z_]\w*)'
+fold = lambda t: t[1:-1] if t.startswith('"') else t.lower()
 WRAPPED = re.compile(r"\(\s*select\s+auth\s*\.\s*(?:uid|jwt|role)\s*\(\s*\)\s*\)", re.I)
 BARE = re.compile(r"\bauth\s*\.\s*(?:uid|jwt|role)\s*\(\s*\)", re.I)
-CREATE_TABLE = re.compile(r"^\s*create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:(\w+)\s*\.\s*)?(\w+)", re.I)
-RLS_ON = re.compile(r"^\s*alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\s*\.\s*)?(\w+)\s+enable\s+row\s+level\s+security", re.I)
+CREATE_TABLE = re.compile(r"^\s*create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:(" + ID + r")\s*\.\s*)?(" + ID + ")", re.I)
+RLS_ON = re.compile(r"^\s*alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:(" + ID + r")\s*\.\s*)?(" + ID + r")\s+enable\s+row\s+level\s+security", re.I)
 
 findings, created, enabled, raws = [], [], set(), {}
 for path in sys.argv[1:]:
@@ -69,10 +73,10 @@ for path in sys.argv[1:]:
         s = " ".join(stmt.split())
         if not s:
             continue
-        if (m := CREATE_TABLE.match(s)) and (m.group(1) or "public").lower() == "public":
-            created.append((path, line, m.group(2).lower()))
-        elif m := RLS_ON.match(s):
-            enabled.add(m.group(1).lower())
+        if (m := CREATE_TABLE.match(s)) and fold(m.group(1) or "public") == "public":
+            created.append((path, line, fold(m.group(2))))
+        elif (m := RLS_ON.match(s)) and fold(m.group(1) or "public") == "public":
+            enabled.add(fold(m.group(2)))
         if re.match(r"(?:create|alter)\s+policy\b", s, re.I) and BARE.search(WRAPPED.sub("", s)):
             findings.append((path, line, R + "policy-initplan", "wrap in (select auth.uid()) so Postgres evaluates it once, not per row"))
         if re.match(r"create\s+(?:or\s+replace\s+)?function\b", s, re.I) and re.search(r"\bsecurity\s+definer\b", s, re.I) \
