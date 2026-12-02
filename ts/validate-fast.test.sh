@@ -57,11 +57,12 @@ exit 0
 EOF
 # node stand-in for the one `node -e` validate:fast runs: the probe that prints the maxWorkers the
 # project's own vitest config resolves to (real vitest prints `undefined` when it sets none). It
-# prints FAKE_CONFIG_WORKERS, and exits FAKE_NODE_RC (a probe that could not run). Anything else is refused.
+# prints FAKE_CONFIG_WORKERS after FAKE_NODE_NOISE (a config that logs while it loads), and exits FAKE_NODE_RC (a probe that could not run). Anything else is refused.
 cat >"$T/bin/node" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in *'vitest/node'*) ;; *) exit 97 ;; esac
 [ "${FAKE_NODE_RC:-0}" = 0 ] || exit "$FAKE_NODE_RC"
+[ -z "${FAKE_NODE_NOISE:-}" ] || echo "$FAKE_NODE_NOISE"
 echo "${FAKE_CONFIG_WORKERS-undefined}"
 EOF
 chmod +x "$T/bin/npm" "$T/bin/vitest" "$T/bin/node"
@@ -135,6 +136,10 @@ for p in "${PROFILES[@]}"; do
       && ok "$p: a config resolving to maxWorkers $w runs vitest as '$want'" \
       || bad "$p: a config resolving to maxWorkers $w runs vitest as '$want'" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
   done
+  fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_CONFIG_WORKERS=1 FAKE_NODE_NOISE='loading config'
+  [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed' ] \
+    && ok "$p: a config that logs while loading still resolves to its maxWorkers 1" \
+    || bad "$p: a config that logs while loading still resolves to its maxWorkers 1" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_NODE_RC=1
   [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
     && ok "$p: a probe that cannot run falls back to 2 workers" \

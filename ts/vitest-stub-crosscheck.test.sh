@@ -159,17 +159,18 @@ fi
 #   1. the real merge: `run --inspect` refuses to start unless the resolved maxWorkers is 1, so
 #      config 1 + --maxWorkers=2 is refused (the flag wins) while config 1 + no flag starts.
 #   2. the probe validate:fast runs, extracted from the canonical JSON and run by real vitest,
-#      prints the config's value: 1, 8, and not 1 when nothing is set.
+#      prints the config's value: 1, 1 from a config that also prints (the script takes the last
+#      line; the armed control is the same config read without it), 8, and not 1 when nothing is set.
 # VITEST_MAX_WORKERS is the box's own override of every config and flag, so each run unsets it.
 PROBE="$(python3 -c "
 import json, re, sys
-m = re.search(r\"node -e '[^']*'\", json.load(open(sys.argv[1]))['validate:fast'])
+m = re.search(r\"node -e '[^']*' 2>/dev/null \\| tail -n 1\", json.load(open(sys.argv[1]))['validate:fast'])
 print(m.group(0) if m else '')" "$DIR/package-scripts.node.json")"
 [ -n "$PROBE" ] || { echo "FAIL the maxWorkers probe was not found in package-scripts.node.json"; exit 1; }
-mk_cfg() { # $1=test-block JS → a dir with that vitest config, one test and the toolchain's node_modules (no git: a node_modules symlink is not ignored by `node_modules/`)
+mk_cfg() { # $1=test-block JS, $2=optional JS run first (config-time output) → a dir with that vitest config, one test and the toolchain's node_modules (no git: a node_modules symlink is not ignored by `node_modules/`)
   local r; r="$(mktemp -d "$T/cfg.XXXXXX")" || return 1
   printf '{"private": true, "type": "module"}\n' > "$r/package.json"
-  printf 'export default { test: { %s } };\n' "$1" > "$r/vitest.config.mjs"
+  printf '%s\nexport default { test: { %s } };\n' "${2:-}" "$1" > "$r/vitest.config.mjs"
   mkdir "$r/src" && printf 'import { expect, it } from "vitest";\nit("ok", () => expect(1).toBe(1));\n' > "$r/src/a.test.ts"
   ln -s "$(dirname "$REAL")/.." "$r/node_modules" && echo "$r"
 }
@@ -177,7 +178,7 @@ in_cfg() { # $1=dir, rest=command → its last 20 output lines, whatever its sta
   local d="$1"; shift
   (cd "$d" && unset VITEST_MAX_WORKERS && export TMPDIR="$T/tmp" && "$@" 2>&1 </dev/null | tail -n 20) || true
 }
-C1="$(mk_cfg 'maxWorkers: 1')" && C8="$(mk_cfg 'maxWorkers: 8')" && C0="$(mk_cfg '')" \
+CL="$(mk_cfg 'maxWorkers: 1' 'console.log("loading config");')" && C1="$(mk_cfg 'maxWorkers: 1')" && C8="$(mk_cfg 'maxWorkers: 8')" && C0="$(mk_cfg '')" \
   || { echo "FAIL maxWorkers fixtures were not built"; exit 1; }
 refused='cannot use --inspect without'
 case "$(in_cfg "$C1" "$REAL" run --inspect --maxWorkers=2)" in
@@ -188,12 +189,13 @@ case "$(in_cfg "$C1" "$REAL" run --inspect)" in
   *"$refused"*) bad "real vitest: a configured maxWorkers 1 with no flag stays 1" "refused" ;;
   *) ok "real vitest: a configured maxWorkers 1 with no flag stays 1" ;;
 esac
-for c in "$C1:1" "$C8:8"; do
-  got="$(in_cfg "${c%%:*}" sh -c "$PROBE" | tail -n 1)"
-  [ "$got" = "${c##*:}" ] && ok "probe: real vitest resolves a configured maxWorkers ${c##*:} to ${c##*:}" \
-    || bad "probe: real vitest resolves a configured maxWorkers ${c##*:} to ${c##*:}" "got '$got'"
+for c in "$C1:1:quiet" "$CL:1:logging" "$C8:8:quiet"; do
+  IFS=: read -r dir want kind <<<"$c"
+  got="$(in_cfg "$dir" sh -c "$PROBE")"
+  [ "$got" = "$want" ] && ok "probe: real vitest resolves a $kind config's maxWorkers $want to $want" \
+    || bad "probe: real vitest resolves a $kind config's maxWorkers $want to $want" "got '$got'"
 done
-got="$(in_cfg "$C0" sh -c "$PROBE" | tail -n 1)"
+got="$(in_cfg "$C0" sh -c "$PROBE")"
 [ "$got" != 1 ] && ok "probe: a config with no maxWorkers is not 1" || bad "probe: a config with no maxWorkers is not 1" "got '$got'"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
