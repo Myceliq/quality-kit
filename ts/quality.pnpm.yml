@@ -135,7 +135,8 @@ jobs:
       # when the selection cannot be trusted:
       #   - the base is empty, cannot be fetched, or shares no history with HEAD;
       #   - the diff touches a file `--changed` cannot see through (dependencies,
-      #     lockfiles, tsconfig, vitest/vite config, the kit stamp), at any depth;
+      #     lockfiles, tsconfig, vitest/vite config, the kit stamp, fixtures and
+      #     snapshots), at any depth;
       #   - the selected run collects no test files although source code changed.
       # A failing selected run is reported as is, never masked by a rerun.
       # The chain runs `npm run` in both variants because the stamped `validate`
@@ -165,7 +166,9 @@ jobs:
             -e '(^|/)tsconfig[^/]*\.json$' \
             -e '(^|/)vitest\.config\.[^/]*$' \
             -e '(^|/)vite\.config\.[^/]*$' \
-            -e '(^|/)\.quality-kit\.json$'; then
+            -e '(^|/)\.quality-kit\.json$' \
+            -e '(^|/)(__fixtures__|fixtures|__snapshots__)/' \
+            -e '\.snap$'; then
             base=""
           fi
           [ -n "$base" ] || echo "Validate: no usable base, or the diff touches a file --changed cannot see through: running the full unit suite"

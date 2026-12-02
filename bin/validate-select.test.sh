@@ -206,6 +206,17 @@ for P in package.json packages/web/package.json package-lock.json pnpm-lock.yaml
   check "a diff touching $P selects the full suite" zero "vitest run"
 done
 
+for variant in npm pnpm; do
+  for P in test/fixtures/users.json test/fixtures/input.ts test/__snapshots__/a.snap; do
+    fixture "$variant" nextjs nofiles - "$P"
+    step pull_request "$B"
+    check "$variant: test input $P alone selects the full suite" zero "vitest run"
+    fixture "$variant" nextjs ok - src/a.ts "$P"
+    step merge_group "$B"
+    check "$variant: test input $P with source selects the full suite" zero "vitest run"
+  done
+done
+
 # negative control: the same fixture against the step with the vitest.config trigger
 # deleted selects again, so the full-suite arm above rests on that rule alone
 fixture npm nextjs ok - src/a.ts vitest.config.ts
