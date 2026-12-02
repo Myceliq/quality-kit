@@ -75,6 +75,11 @@ alter table public.pairs enable row level security;
 SQL
 run "$T/m/rls_other_file_a.sql" "$T/m/rls_other_file_b.sql"
 [ "$rc" = 0 ] && ok "RLS enabled in another checked file satisfies the rule" || bad "RLS enabled in another checked file satisfies the rule" "rc=$rc out=$out"
+fx rls_wrong_schema <<'SQL'
+create table public.users (id uuid primary key);
+alter table private.users enable row level security;
+SQL
+chk rls_wrong_schema rls-enabled 1
 fx rls_other_schema <<'SQL'
 create table private.audit (id int);
 SQL
@@ -174,6 +179,9 @@ chg HEAD; { [ "$rc" = 1 ] && has "002_new.sql:1: quality-kit/sql-grant-public" &
   && ok "--changed: an untracked new file is linted, the legacy one is not" || bad "--changed: an untracked new file is linted, the legacy one is not" "rc=$rc out=$out"
 git add -A && git commit -q -m new && printf 'grant select on public.more to anon;\n' >> supabase/migrations/002_new.sql
 chg HEAD; { [ "$rc" = 1 ] && has "002_new.sql"; } && ok "--changed: an unstaged edit is linted" || bad "--changed: an unstaged edit is linted" "rc=$rc out=$out"
+git add -A && git commit -q -m more && git mv supabase/migrations/002_new.sql supabase/migrations/003_renamed.sql \
+  && printf 'grant select on public.third to anon;\n' >> supabase/migrations/003_renamed.sql
+chg HEAD; { [ "$rc" = 1 ] && has "003_renamed.sql"; } && ok "--changed: a renamed and edited file is linted under its new path" || bad "--changed: a renamed and edited file is linted under its new path" "rc=$rc out=$out"
 chg nosuchref; [ "$rc" = 64 ] && ok "--changed: an unknown base is a usage error" || bad "--changed: an unknown base is a usage error" "rc=$rc out=$out"
 cd "$KIT"
 

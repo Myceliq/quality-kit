@@ -34,7 +34,7 @@ if [ -n "$BASE" ]; then
   [ "${#FILES[@]}" -eq 0 ] || { echo "sql-check: --changed and explicit files are exclusive" >&2; exit 64; }
   git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null || { echo "sql-check: --changed: no commit '$BASE'" >&2; exit 64; }
   while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
-    { git diff --name-only -z --diff-filter=AM "$BASE" -- '*.sql'; git ls-files -z -o --exclude-standard -- '*.sql'; } | sort -zu)
+    { git diff --name-only -z --no-renames --diff-filter=AM "$BASE" -- '*.sql'; git ls-files -z -o --exclude-standard -- '*.sql'; } | sort -zu)
 fi
 [ "${#FILES[@]}" -gt 0 ] || { echo "sql-check: no SQL files to check"; exit 0; }
 
