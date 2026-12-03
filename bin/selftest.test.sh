@@ -264,4 +264,179 @@ else
   bad "git context is scrubbed even when no gate knob is set" "rc=$rc out=$out"
 fi
 
+# --- staged-path scoping (#152) ---
+# The pre-commit hook hands the runner a NUL-separated staged list via QK_STAGED_FILES. A suite runs
+# when it is staged itself or its text names a staged path's basename; shared files, an empty or
+# unreadable list, and any unmapped path all fall back to the full set — never a run of zero suites.
+mkab() {
+  local root="$1"
+  mkroot "$root"
+  printf '%s\n' '# exercises alpha.sh' 'echo "PASS alpha"' > "$root/bin/alpha.test.sh"
+  printf '%s\n' 'echo "PASS beta"' > "$root/bin/beta.test.sh"
+}
+stage() {
+  local list="$1"; shift
+  printf '%s\0' "$@" > "$list"
+}
+
+root="$tmpbase/scope-target"
+mkab "$root"
+stage "$tmpbase/scope-target.list" bin/alpha.sh
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-target.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -qx '=== bin/alpha.test.sh ===' <<<"$out" \
+   && ! grep -q '=== bin/beta.test.sh ===' <<<"$out" \
+   && grep -qx 'selftest: scoped to 1 of 2 suite(s) by staged paths' <<<"$out" \
+   && grep -q 'selftest: 1 suite(s) ran, 0 failed' <<<"$out" \
+   && grep -q 'selftest: 1 case(s) passed, 0 failed in 1 suite(s)' <<<"$out"; then
+  ok "a staged target selects only the suite that names it"
+else
+  bad "a staged target selects only the suite that names it" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-self"
+mkab "$root"
+stage "$tmpbase/scope-self.list" bin/beta.test.sh
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-self.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q '=== bin/beta.test.sh ===' <<<"$out" \
+   && ! grep -q '=== bin/alpha.test.sh ===' <<<"$out" \
+   && grep -q 'selftest: 1 suite(s) ran, 0 failed' <<<"$out"; then
+  ok "a staged suite file selects itself"
+else
+  bad "a staged suite file selects itself" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-union"
+mkab "$root"
+printf '%s\n' 'echo "PASS gamma"' > "$root/bin/gamma.test.sh"
+stage "$tmpbase/scope-union.list" bin/alpha.sh bin/beta.test.sh
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-union.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q '=== bin/alpha.test.sh ===' <<<"$out" \
+   && grep -q '=== bin/beta.test.sh ===' <<<"$out" \
+   && ! grep -q '=== bin/gamma.test.sh ===' <<<"$out" \
+   && grep -q 'selftest: scoped to 2 of 3 suite(s) by staged paths' <<<"$out" \
+   && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out"; then
+  ok "several staged paths select the union of their suites"
+else
+  bad "several staged paths select the union of their suites" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-armed"
+mkab "$root"
+printf '%s\n' '# exercises alpha.sh' 'echo "FAIL alpha"; exit 1' > "$root/bin/alpha.test.sh"
+stage "$tmpbase/scope-armed.list" bin/alpha.sh
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-armed.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -ne 0 ] \
+   && grep -q 'selftest: 1 suite(s) ran, 1 failed' <<<"$out" \
+   && grep -q 'selftest: 0 case(s) passed, 1 failed in 1 suite(s)' <<<"$out"; then
+  ok "a scoped run still fails when its selected suite is broken"
+else
+  bad "a scoped run still fails when its selected suite is broken" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-noleak"
+mkroot "$root"
+printf '%s\n' '# env.test.sh' "if env | grep -q '^QK_STAGED_FILES='; then echo leaked; exit 1; fi" > "$root/bin/env.test.sh"
+stage "$tmpbase/scope-noleak.list" bin/env.test.sh
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-noleak.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q 'selftest: scoped to 1 of 1 suite(s) by staged paths' <<<"$out" \
+   && grep -q 'selftest: 1 suite(s) ran, 0 failed' <<<"$out"; then
+  ok "a scoped run does not leak the staged list into suites"
+else
+  bad "a scoped run does not leak the staged list into suites" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-shared"
+mkab "$root"
+for shared in bin/selftest.sh Makefile .quality-kit.json .github/workflows/tests.yml ts/pins.json \
+              ci/oxlint-toolchain/package-lock.json bin/libfoo.sh; do
+  stage "$tmpbase/scope-shared.list" "$shared"
+  rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-shared.list" bash bin/selftest.sh 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] \
+     && grep -q '=== bin/alpha.test.sh ===' <<<"$out" \
+     && grep -q '=== bin/beta.test.sh ===' <<<"$out" \
+     && grep -q '^selftest: full run' <<<"$out" \
+     && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out" \
+     && ! grep -q 'selftest: scoped to' <<<"$out"; then
+    ok "shared path $shared alone forces the full set"
+  else
+    bad "shared path $shared alone forces the full set" "rc=$rc out=$out"
+  fi
+done
+
+root="$tmpbase/scope-shared-mixed"
+mkab "$root"
+stage "$tmpbase/scope-shared-mixed.list" bin/alpha.sh Makefile
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-shared-mixed.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q '^selftest: full run' <<<"$out" \
+   && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out"; then
+  ok "a shared path beside a scoped path still forces the full set"
+else
+  bad "a shared path beside a scoped path still forces the full set" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-emptylist"
+mkab "$root"
+: > "$tmpbase/scope-emptylist.list"
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-emptylist.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q '^selftest: full run' <<<"$out" \
+   && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out"; then
+  ok "an empty staged list runs the full set"
+else
+  bad "an empty staged list runs the full set" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-missinglist"
+mkab "$root"
+rc=0; out="$(cd "$root" && QK_STAGED_FILES=/nonexistent/qk-staged-files bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q '^selftest: full run' <<<"$out" \
+   && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out"; then
+  ok "a missing staged-list file runs the full set"
+else
+  bad "a missing staged-list file runs the full set" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-unmapped"
+mkab "$root"
+stage "$tmpbase/scope-unmapped.list" docs/unmapped-zz.md
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-unmapped.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q '^selftest: full run' <<<"$out" \
+   && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out"; then
+  ok "a staged path no suite covers runs the full set"
+else
+  bad "a staged path no suite covers runs the full set" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-unmapped-mixed"
+mkab "$root"
+stage "$tmpbase/scope-unmapped-mixed.list" bin/alpha.sh docs/unmapped-zz.md
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-unmapped-mixed.list" bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q '^selftest: full run' <<<"$out" \
+   && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out"; then
+  ok "an unmapped path beside a mapped path still runs the full set"
+else
+  bad "an unmapped path beside a mapped path still runs the full set" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/scope-unset"
+mkab "$root"
+rc=0; out="$(cd "$root" && env -u QK_STAGED_FILES bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out" \
+   && grep -q 'selftest: 2 case(s) passed, 0 failed in 2 suite(s)' <<<"$out" \
+   && ! grep -q '^selftest: scoped to' <<<"$out" \
+   && ! grep -q '^selftest: full run' <<<"$out"; then
+  ok "no staged list means a full run with no selection line"
+else
+  bad "no staged list means a full run with no selection line" "rc=$rc out=$out"
+fi
+
 [ "$fail" -eq 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
