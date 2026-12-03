@@ -14,8 +14,6 @@
 # the turn-end stop hook both invoke `make validate-fast` for a make-runner repo,
 # and the kit's stamped python profile defines the two alike except for the burn-down
 # ratchet validate-fast adds (py/Makefile.quality, #1005); the kit has no burn-down.
-# Scoping rides the env, not the target (#152): the pre-commit hook exports QK_STAGED_FILES, and
-# selftest.sh then runs only the suites the staged paths touch; without it either target is full.
 #
 # The recipe resolves its own toolchain (#55): a factory run's commit path (hook →
 # make validate-fast) never exports OXLINT_BIN/OXFMT_BIN, and run 1 failed
