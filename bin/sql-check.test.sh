@@ -331,6 +331,19 @@ select E'a' -- a trailing note
 select E'it\'s' || 'x' as v;
 SQL
 clean estring_alone_ok
+fx estring_slash_ok <<'SQL'
+select E'a' / 2;
+SQL
+clean estring_slash_ok
+fx estring_quote_in_comment_ok <<'SQL'
+select E'a' -- don't continue
+  from t;
+SQL
+clean estring_quote_in_comment_ok
+# A long dash run in a comment after an E string must not backtrack: bounded by timeout, so a hang FAILS.
+{ printf "select E'a' -- "; head -c 200 /dev/zero | tr '\0' '-'; printf '\nfrom t;\n'; } > "$T/m/estring_dashes_ok.sql"
+rc=0; out="$(SQUAWK_BIN="$T/bin/squawk" timeout 20 bash "$SC" "$T/m/estring_dashes_ok.sql" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && ok "estring_dashes_ok: a 200-dash comment after an E string finishes clean" || bad "estring_dashes_ok: a 200-dash comment after an E string finishes clean" "rc=$rc (124 = timed out) out=$out"
 # The armed arm: the same bypass fixture with the finding removed (CONTINUES never matches) passes
 # silently, so the finding, and nothing else, is what catches it.
 mkdir -p "$T/kit/bin"; ln -sfn "$KIT/sql" "$T/kit/sql"

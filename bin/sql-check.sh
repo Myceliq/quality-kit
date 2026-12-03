@@ -53,7 +53,9 @@ R = "quality-kit/sql-"
 # E string that something could continue (CONTINUES) is reported as unsupported, so the text it may
 # swallow is never a silent pass.
 TOK = re.compile(r"--[^\n]*|/\*|(\$(?:[^\W\d]\w*)?\$).*?\1|[Ee]'(?:[^'\\]|\\.|'')*'|[^\W\d][\w$]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
-CONTINUES = re.compile(r"(?:\s|--[^\n]*)*['/]")
+# A line comment is consumed through its newline: no `'` can continue a string from the end of the file, and
+# letting `--[^\n]*` stop mid-line backtracks exponentially on a run of dashes (60 dashes never finish).
+CONTINUES = re.compile(r"(?:\s|--[^\n]*\n)*(?:'|/\*)")
 COMMENT_EDGE = re.compile(r"/\*|\*/")
 # A quoted identifier that is a plain lowercase word is how supabase db diff / pg_dump write names
 # (`"public"."notes"`, `to "anon"`, `set "search_path"`) and means exactly what the unquoted name does,
