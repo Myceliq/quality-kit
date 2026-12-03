@@ -49,6 +49,13 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ruff"
           "$RUNNER_TEMP/ruff/bin/pip" install --quiet ruff==0.15.2
           echo "RUFF_BIN=$RUNNER_TEMP/ruff/bin/ruff" >> "$GITHUB_ENV"
+      # sql/pins.json's squawk-cli, in a venv of its own; bin/sql-check.sh refuses any other
+      # version, and bin/sql-check.test.sh fails if this step and the pin disagree.
+      - name: Install the pinned squawk for the SQL checks
+        run: |
+          python3 -m venv "$RUNNER_TEMP/squawk"
+          "$RUNNER_TEMP/squawk/bin/pip" install --quiet squawk-cli==2.74.0
+          echo "SQUAWK_BIN=$RUNNER_TEMP/squawk/bin/squawk" >> "$GITHUB_ENV"
       - name: Run all kit test suites
         run: |
           set -euo pipefail
