@@ -47,7 +47,7 @@ R = "quality-kit/sql-"
 # One pass blanks comments (nested ones too, as Postgres reads them), dollar-quoted bodies and strings
 # (newlines kept, so line numbers survive): a keyword inside a function body or a policy NAME must never
 # count. A word is consumed whole, `$` included, so `a$tag$` is an identifier and opens no dollar quote.
-TOK = re.compile(r"--[^\n]*|/\*|(\$(?:[^\W\d]\w*)?\$).*?\1|[^\W\d][\w$]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
+TOK = re.compile(r"--[^\n]*|/\*|(\$(?:[^\W\d]\w*)?\$).*?\1|[Ee]'(?:[^'\\]|\\.|'')*'|[^\W\d][\w$]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
 COMMENT_EDGE = re.compile(r"/\*|\*/")
 # A quoted identifier that is a plain lowercase word is how supabase db diff / pg_dump write names
 # (`"public"."notes"`, `to "anon"`, `set "search_path"`) and means exactly what the unquoted name does,
@@ -62,7 +62,7 @@ KEYWORDS = {"create", "alter", "or", "replace", "policy", "function", "table", "
             "enable", "disable", "row", "level", "security", "definer", "set", "grant", "to", "select"}
 NAMES = []
 def blank(t):
-    if t[0] in "-/'$":
+    if t[0] in "-/'$" or t[1:2] == "'":  # a comment, string (E'..' too) or dollar-quoted body
         return re.sub(r"[^\n]", " ", t)
     if t[0] != '"':
         return t
@@ -72,7 +72,7 @@ def blank(t):
     if re.fullmatch(r"[a-z_][a-z0-9_]*", name) and name not in KEYWORDS:
         return " " + name + " "
     NAMES.append(name)
-    return f' "{len(NAMES) - 1}" '
+    return f' "{len(NAMES) - 1}" ' + "\n" * t.count("\n")  # the token keeps the name's newlines
 def mask(raw):
     out, i = [], 0
     while m := TOK.search(raw, i):

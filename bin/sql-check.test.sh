@@ -283,6 +283,31 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon;
 SQL
 clean defpriv_ok
 
+fx estring_comment_bad <<'SQL'
+select E'it\'s /* not a comment';
+grant select on public.notes to anon;
+SQL
+chk estring_comment_bad grant-public 2
+fx estring_body_ok <<'SQL'
+select E'it\'s; grant select on public.notes to anon; --';
+select 'a\' as c; select 1;
+SQL
+clean estring_body_ok
+fx multiline_ident_bad <<'SQL'
+select 1 as "a
+b";
+grant select on public.notes to anon;
+SQL
+chk multiline_ident_bad grant-public 3
+fx multiline_ident_waiver <<'SQL'
+select 1 as "a
+b";
+-- sql-allow: quality-kit/sql-grant-public waives only the grant right below it
+grant select on public.one to anon;
+select 1;
+grant select on public.notes to anon;
+SQL
+chk multiline_ident_waiver grant-public 6
 fx rls_keyword_collision_bad <<'SQL'
 create table public.q_disable (id int);
 create table public."disable" (id int);

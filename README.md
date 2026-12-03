@@ -380,7 +380,7 @@ nextjs, vite, node or python repo), not a fifth profile.
   | `quality-kit/sql-definer-search-path` | `security definer` function with no `set search_path` |
   | `quality-kit/sql-grant-public` | `grant ... to anon` or `to public`, also inside `alter default privileges` |
 
-  Comments (nested ones too), dollar-quoted function bodies and strings are blanked first, so a
+  Comments (nested ones too), dollar-quoted function bodies and strings (`E'..'` with its backslash escapes too) are blanked first, so a
   keyword inside a body or a policy name never counts. A quoted identifier that is a plain lowercase
   word (`"public"."notes"`, `to "anon"`) is read as the unquoted name; any other (`"Notes"`,
   `"order-items"`, `"Anon"`) keeps its exact identity, as in Postgres, so it is neither a keyword nor
