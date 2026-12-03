@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# What: discover and run every *.test.sh suite in the repo.
+# What: discover every *.test.sh suite in the repo and run all of them or, when QK_STAGED_FILES is
+#       set, only the suites its staged paths select (full set on shared, unmapped or unusable lists).
 # Why:  quality-kit gates the fleet; its own tests must be discovered, not
 #       hand-enumerated, so new suites are automatically included and an empty
 #       glob fails closed instead of silently passing.
@@ -54,6 +55,11 @@ if [ -n "${QK_STAGED_FILES+set}" ]; then
       [ -z "$p" ] || staged+=("$p")
     done <"$QK_STAGED_FILES"
     [ "${#staged[@]}" -gt 0 ] || full_reason="the staged list is empty"
+    # The hook's list is ACMR only: a deleted path (or a rename's source) is absent from it, so a
+    # commit that removes a covered file would scope away the suites that copy it. Ask git directly.
+    if [ -z "$full_reason" ] && [ -n "$(git diff --cached --name-only --no-renames --diff-filter=D 2>/dev/null | head -n 1)" ]; then
+      full_reason="the commit stages a deletion or rename"
+    fi
   else
     full_reason="the staged list '$QK_STAGED_FILES' is missing or unreadable"
   fi
@@ -116,7 +122,7 @@ if [ "$scoped" -eq 1 ] && [ -z "$full_reason" ]; then
   for p in "${staged[@]}"; do
     case "$p" in
       bin/selftest.sh | Makefile | .quality-kit.json | .github/workflows/tests.yml | ts/pins.json \
-        | ci/oxlint-toolchain/* | bin/lib*)
+        | ci/oxlint-toolchain/* | bin/lib* | ts/oxlint.config.*.ts)
         full_reason="shared file $p is staged"
         break
         ;;
