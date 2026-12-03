@@ -167,4 +167,28 @@ else
   bad "failed install is terminal" "rc=$rc out=$out"
 fi
 
+# --- make validate-fast with a staged list runs only the selected suite (#152) ---
+# The pre-commit hook invokes `make validate-fast` with QK_STAGED_FILES in its env; the recipe must
+# carry it through to selftest.sh so the commit gate runs only the suites the staged paths touch.
+root="$tmpbase/staged"
+mkfixture "$root"
+rm "$root/fixture.test.sh" "$root/stubbin/npm"
+mkdir -p "$root/ci/oxlint-toolchain/node_modules/.bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$root/ci/oxlint-toolchain/node_modules/.bin/oxlint"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$root/ci/oxlint-toolchain/node_modules/.bin/oxfmt"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$root/ci/oxlint-toolchain/node_modules/.bin/vitest"
+chmod +x "$root/ci/oxlint-toolchain/node_modules/.bin/"*
+printf '%s\n' '# exercises alpha.sh' 'echo "PASS alpha"' > "$root/bin/alpha.test.sh"
+printf '%s\n' 'echo "PASS beta"' > "$root/bin/beta.test.sh"
+printf '%s\0' bin/alpha.sh > "$tmpbase/staged.list"
+rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/staged.list" env -u OXLINT_BIN -u OXFMT_BIN -u VITEST_BIN -u KIT_SELFTEST_NO_TOOLCHAIN make validate-fast 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] && grep -q '=== bin/alpha.test.sh ===' <<<"$out" \
+   && grep -q 'selftest: scoped to 1 of 2 suite(s) by staged paths' <<<"$out" \
+   && grep -q 'selftest: 1 suite(s) ran, 0 failed' <<<"$out" \
+   && ! grep -q '=== bin/beta.test.sh ===' <<<"$out"; then
+  ok "make validate-fast with a staged list runs only the selected suite"
+else
+  bad "make validate-fast with a staged list runs only the selected suite" "rc=$rc out=$out"
+fi
+
 [ "$fail" -eq 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
