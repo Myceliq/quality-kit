@@ -122,7 +122,7 @@ if [ "$scoped" -eq 1 ] && [ -z "$full_reason" ]; then
   for p in "${staged[@]}"; do
     case "$p" in
       bin/selftest.sh | Makefile | .quality-kit.json | .github/workflows/tests.yml | ts/pins.json \
-        | ci/oxlint-toolchain/* | bin/lib* | ts/oxlint.config.*.ts)
+        | ci/oxlint-toolchain/* | bin/lib* | ts/oxlint.config.*.ts | ts/package-scripts.*.json)
         full_reason="shared file $p is staged"
         break
         ;;
