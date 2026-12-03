@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# What: discover and run every *.test.sh suite in the repo.
+# What: discover every *.test.sh suite in the repo and run all of them or, when QK_STAGED_FILES is
+#       set, only the suites its staged paths select (full set on shared, unmapped or unusable lists).
 # Why:  quality-kit gates the fleet; its own tests must be discovered, not
 #       hand-enumerated, so new suites are automatically included and an empty
 #       glob fails closed instead of silently passing.
@@ -38,6 +39,31 @@ fi
 
 ROOT="$(CDPATH= cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+
+# Staged-path scoping (#152): the pre-commit hook passes the commit's staged paths as a
+# NUL-separated list in the file QK_STAGED_FILES names (hooks/git-pre-commit). Read HERE, before
+# the scrub below strips QK_STAGED_FILES from every suite's env. Unset (CI, plain `make validate`)
+# means the full set with no selection line. Set but missing, unreadable or empty falls back to the
+# full set — an unusable list must never become a run of zero suites.
+scoped=0
+full_reason=""
+staged=()
+if [ -n "${QK_STAGED_FILES+set}" ]; then
+  scoped=1
+  if [ -f "$QK_STAGED_FILES" ] && [ -r "$QK_STAGED_FILES" ]; then
+    while IFS= read -r -d '' p || [ -n "$p" ]; do
+      [ -z "$p" ] || staged+=("$p")
+    done <"$QK_STAGED_FILES"
+    [ "${#staged[@]}" -gt 0 ] || full_reason="the staged list is empty"
+    # The hook's list is ACMR only: a deleted path (or a rename's source) is absent from it, so a
+    # commit that removes a covered file would scope away the suites that copy it. Ask git directly.
+    if [ -z "$full_reason" ] && [ -n "$(git diff --cached --name-only --no-renames --diff-filter=D 2>/dev/null | head -n 1)" ]; then
+      full_reason="the commit stages a deletion or rename"
+    fi
+  else
+    full_reason="the staged list '$QK_STAGED_FILES' is missing or unreadable"
+  fi
+fi
 
 # Suites build their own fixture repos and hooks; they must never inherit the CALLER's gate knobs
 # or git context (#63). The factory commit path runs this runner from inside a pre-commit hook,
@@ -80,6 +106,51 @@ done < <(sort -z <"$found")
 if [ "${#suites[@]}" -eq 0 ]; then
   echo "selftest: no *.test.sh suites discovered" >&2
   exit 1
+fi
+
+# A suite is selected when it is staged itself or its text names a staged path's basename. A staged
+# shared file (the runner, its gate wiring, the toolchain pins) or any staged path that selects no
+# suite forces the full set: an unmapped change is exactly where a scoped run would miss something.
+# ponytail: shared files are a hard-coded list and the mapping is a basename substring match; move
+# both to a manifest if suites start covering files they never name.
+if [ "$scoped" -eq 1 ] && [ -z "$full_reason" ]; then
+  texts=()
+  for i in "${!suites[@]}"; do
+    texts[i]="$(<"${suites[i]}")"
+  done
+  keep=()
+  for p in "${staged[@]}"; do
+    case "$p" in
+      bin/selftest.sh | Makefile | .quality-kit.json | .github/workflows/tests.yml | ts/pins.json \
+        | ci/oxlint-toolchain/* | bin/lib* | ts/oxlint.config.*.ts | ts/package-scripts.*.json)
+        full_reason="shared file $p is staged"
+        break
+        ;;
+    esac
+    hit=0
+    for i in "${!suites[@]}"; do
+      if [ "${suites[i]}" = "./$p" ] || [[ "${texts[i]}" == *"${p##*/}"* ]]; then
+        keep[i]=1
+        hit=1
+      fi
+    done
+    if [ "$hit" -eq 0 ]; then
+      full_reason="staged path $p selects no suite"
+      break
+    fi
+  done
+fi
+if [ "$scoped" -eq 1 ]; then
+  if [ -n "$full_reason" ]; then
+    echo "selftest: full run — $full_reason"
+  else
+    selected=()
+    for i in "${!suites[@]}"; do
+      [ -z "${keep[i]:-}" ] || selected+=("${suites[i]}")
+    done
+    echo "selftest: scoped to ${#selected[@]} of ${#suites[@]} suite(s) by staged paths"
+    suites=("${selected[@]}")
+  fi
 fi
 
 # COUNTED, not flagged. `fail=1` made the summary say "1 failed" whether one suite failed or nine
