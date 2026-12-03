@@ -313,7 +313,31 @@ select E'first'
 'it\'s /* not a comment';
 grant select on public.notes to anon;
 SQL
-chk estring_continued_bad grant-public 3
+chk estring_continued_bad unsupported-lexical 1
+fx estring_continued_comment_bad <<'SQL'
+select E'a' /* c
+*/ 'x\'' ; grant select on public.notes to anon; select 'y';
+SQL
+chk estring_continued_comment_bad unsupported-lexical 1
+fx estring_continued_line_comment_bad <<'SQL'
+select 1;
+select E'a' -- c
+'it\'s /* x'; grant select on public.notes to anon;
+SQL
+chk estring_continued_line_comment_bad unsupported-lexical 2
+fx estring_alone_ok <<'SQL'
+select E'a' -- a trailing note
+  from t;
+select E'it\'s' || 'x' as v;
+SQL
+clean estring_alone_ok
+# The armed arm: the same bypass fixture with the finding removed (CONTINUES never matches) passes
+# silently, so the finding, and nothing else, is what catches it.
+mkdir -p "$T/kit/bin"; ln -sfn "$KIT/sql" "$T/kit/sql"
+sed 's/ and CONTINUES.match(raw, i)/ and False/' "$SC" > "$T/kit/bin/sql-check.sh"
+cmp -s "$SC" "$T/kit/bin/sql-check.sh" && bad "estring bypass armed arm" "the sed removed nothing" || {
+  rc=0; out="$(SQUAWK_BIN="$T/bin/squawk" bash "$T/kit/bin/sql-check.sh" "$T/m/estring_continued_comment_bad.sql" 2>&1)" || rc=$?
+  [ "$rc" = 0 ] && ok "estring bypass: without the finding the grant passes silently" || bad "estring bypass: without the finding the grant passes silently" "rc=$rc out=$out"; }
 fx unclosed_comment_bad <<'SQL'
 select 1;
 /* never closed

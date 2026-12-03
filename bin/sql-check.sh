@@ -47,11 +47,13 @@ R = "quality-kit/sql-"
 # One pass blanks comments (nested ones too, as Postgres reads them), dollar-quoted bodies and strings
 # (newlines kept, so line numbers survive): a keyword inside a function body or a policy NAME must never
 # count. A word is consumed whole, `$` included, so `a$tag$` is an identifier and opens no dollar quote.
-# An E'..' string reads backslash escapes, and so does every segment Postgres joins to it across a newline
-# (`E'a'<newline>'it\'s'`): reading a continuation as a plain string would end it at `\'` and desync the rest.
-ESEG = r"'(?:[^'\\]|\\.|'')*'"
-ECONT = r"(?:[ \t\r\f]*(?:--[^\n]*)?\n(?:\s|--[^\n]*)*" + ESEG + ")*"
-TOK = re.compile(r"--[^\n]*|/\*|(\$(?:[^\W\d]\w*)?\$).*?\1|[Ee]" + ESEG + ECONT + r"|[^\W\d][\w$]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
+# An E'..' string reads backslash escapes. Postgres also joins a string to the next one across a newline
+# (`E'a'<newline>'it\'s'`, comments allowed between) and reads that segment with escapes too. That is NOT
+# modelled: read as a plain string it ends at `\'` and hides what follows. Rather than chase it, an
+# E string that something could continue (CONTINUES) is reported as unsupported, so the text it may
+# swallow is never a silent pass.
+TOK = re.compile(r"--[^\n]*|/\*|(\$(?:[^\W\d]\w*)?\$).*?\1|[Ee]'(?:[^'\\]|\\.|'')*'|[^\W\d][\w$]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
+CONTINUES = re.compile(r"(?:\s|--[^\n]*)*['/]")
 COMMENT_EDGE = re.compile(r"/\*|\*/")
 # A quoted identifier that is a plain lowercase word is how supabase db diff / pg_dump write names
 # (`"public"."notes"`, `to "anon"`, `set "search_path"`) and means exactly what the unquoted name does,
@@ -78,12 +80,14 @@ def blank(t):
     NAMES.append(name)
     return f' "{len(NAMES) - 1}" ' + "\n" * t.count("\n")  # the token keeps the name's newlines
 def mask(raw):
-    """Return (masked text, offset of a `/*` that is never closed, or -1)."""
-    out, i, unclosed = [], 0, -1
+    """Return (masked text, [(offset, rule, message)] for what could not be masked soundly)."""
+    out, i, issues = [], 0, []
     while m := TOK.search(raw, i):
         out.append(raw[i:m.start()])
         i = m.end()
-        if m.group(0) == "/*":  # never closed: masked to the end, and REPORTED (see the finding below)
+        if m.group(0)[0] in "Ee" and m.group(0)[1:2] == "'" and CONTINUES.match(raw, i):
+            issues.append((m.start(), "unsupported-lexical", "an E'..' string that a following string or comment could continue is not modelled, so what follows was not checked reliably"))
+        if m.group(0) == "/*":  # never closed: masked to the end, and REPORTED
             depth = 1
             for e in COMMENT_EDGE.finditer(raw, i):
                 depth += 1 if e.group(0) == "/*" else -1
@@ -91,9 +95,10 @@ def mask(raw):
                     i = e.end()
                     break
             else:
-                i, unclosed = len(raw), m.start()
+                i = len(raw)
+                issues.append((m.start(), "unterminated-comment", "a /* comment is never closed, so the rest of the file was not checked"))
         out.append(blank(raw[m.start():i]))
-    return "".join(out) + raw[i:], unclosed
+    return "".join(out) + raw[i:], issues
 # Postgres folds an unquoted identifier to lower case and keeps a quoted one exact: "Notes" and
 # notes are two tables.
 ID = r'(?:"\d+"|[A-Za-z_]\w*)'
@@ -108,11 +113,10 @@ findings, created, enabled, raws = [], [], set(), {}
 for path in sys.argv[1:]:
     raw = open(path, encoding="utf-8", errors="replace").read()
     raws[path] = raw.split("\n")
-    text, unclosed = mask(raw)
+    text, issues = mask(raw)
     pos = 0
-    if unclosed >= 0:  # Postgres rejects such a file: a broken file, or a lexer that misread a string. Either
-        # way it must not read as a clean pass over the statements it swallowed.
-        findings.append((path, raw.count("\n", 0, unclosed) + 1, R + "unterminated-comment", "a /* comment is never closed, so the rest of the file was not checked"))
+    for off, rule, msg in issues:  # what the masker cannot read soundly must never look like a clean pass
+        findings.append((path, raw.count("\n", 0, off) + 1, R + rule, msg))
     for stmt in text.split(";"):
         line = text.count("\n", 0, pos + len(stmt) - len(stmt.lstrip())) + 1
         pos += len(stmt) + 1
