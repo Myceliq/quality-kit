@@ -209,6 +209,91 @@ select 1;
 SQL
 clean grant_comment_only
 
+# --- review findings on #151: lexical and ordering holes the first masker left ----------------
+fx dollar_in_ident_bad <<'SQL'
+SELECT 1 AS a$tag$; GRANT SELECT ON public.notes TO anon; SELECT $tag$x$tag$;
+SQL
+chk dollar_in_ident_bad grant-public 1
+fx dollar_body_ok <<'SQL'
+SELECT $tag$ grant select on public.notes to anon; $tag$;
+SQL
+clean dollar_body_ok
+fx nested_comment_bad <<'SQL'
+/* outer
+   /* inner */
+   outer */ GRANT SELECT ON public.notes TO anon;
+SQL
+chk nested_comment_bad grant-public 3
+fx nested_comment_ok <<'SQL'
+/* outer /* grant select on public.notes to anon; */ still comment; */ select 1;
+SQL
+clean nested_comment_ok
+fx rls_punct_bad <<'SQL'
+CREATE TABLE "order-items" (id uuid PRIMARY KEY);
+SQL
+chk rls_punct_bad rls-enabled 1
+fx rls_punct_name <<'SQL'
+create table public."a ""b" (id int);
+SQL
+run "$T/m/rls_punct_name.sql"; { [ "$rc" = 1 ] && has 'table a "b is not left'; } && ok "rls_punct_name: the finding names the doubled-quote identifier" || bad "rls_punct_name: the finding names the doubled-quote identifier" "rc=$rc out=$out"
+fx rls_punct_ok <<'SQL'
+CREATE TABLE "order-items" (id uuid PRIMARY KEY);
+ALTER TABLE "order-items" ENABLE ROW LEVEL SECURITY;
+SQL
+clean rls_punct_ok
+fx rls_punct_other_bad <<'SQL'
+CREATE TABLE "order-items" (id uuid PRIMARY KEY);
+ALTER TABLE "order items" ENABLE ROW LEVEL SECURITY;
+SQL
+chk rls_punct_other_bad rls-enabled 1
+fx rls_disabled_bad <<'SQL'
+create table public.notes (id uuid primary key);
+alter table public.notes enable row level security;
+alter table public.notes disable row level security;
+SQL
+chk rls_disabled_bad rls-enabled 1
+fx rls_disabled_multi_bad <<'SQL'
+create table public.notes (id uuid primary key);
+alter table public.notes enable row level security;
+alter table public.notes add column c int, disable row level security;
+SQL
+chk rls_disabled_multi_bad rls-enabled 1
+fx rls_reenabled_ok <<'SQL'
+create table public.notes (id uuid primary key);
+alter table public.notes disable row level security;
+alter table public.notes enable row level security;
+SQL
+clean rls_reenabled_ok
+fx grant_case_ok <<'SQL'
+GRANT SELECT ON public.notes TO "Anon", "PUBLIC";
+SQL
+clean grant_case_ok
+fx grant_upper_bad <<'SQL'
+GRANT SELECT ON public.notes TO ANON;
+SQL
+chk grant_upper_bad grant-public 1
+fx defpriv_bad <<'SQL'
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO anon;
+SQL
+chk defpriv_bad grant-public 1
+fx defpriv_ok <<'SQL'
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE anon IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon;
+SQL
+clean defpriv_ok
+
+fx rls_keyword_collision_bad <<'SQL'
+create table public.q_disable (id int);
+create table public."disable" (id int);
+alter table public."disable" enable row level security;
+SQL
+chk rls_keyword_collision_bad rls-enabled 1
+fx rls_keyword_name_ok <<'SQL'
+create table public."disable" (id int);
+alter table public."disable" enable row level security;
+SQL
+clean rls_keyword_name_ok
 fx waived <<'SQL'
 -- sql-allow: quality-kit/sql-grant-public read-only reference data, reviewed 2026-12
 grant select on public.countries to anon;

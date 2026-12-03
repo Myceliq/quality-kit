@@ -375,15 +375,16 @@ nextjs, vite, node or python repo), not a fifth profile.
 
   | rule | flags |
   |---|---|
-  | `quality-kit/sql-rls-enabled` | `create table` in `public` with no `enable row level security` for it in the checked files |
+  | `quality-kit/sql-rls-enabled` | `create table` in `public` whose last RLS statement in the checked files (read in the order given) is not `enable row level security` |
   | `quality-kit/sql-policy-initplan` | `auth.uid()`, `auth.jwt()` or `auth.role()` in a policy not wrapped as `(select auth.uid())` |
   | `quality-kit/sql-definer-search-path` | `security definer` function with no `set search_path` |
-  | `quality-kit/sql-grant-public` | `grant ... to anon` or `to public` |
+  | `quality-kit/sql-grant-public` | `grant ... to anon` or `to public`, also inside `alter default privileges` |
 
-  Comments, dollar-quoted function bodies, strings and quoted names containing spaces or
-  punctuation (such as policy names) are blanked first, so a keyword inside a body or a policy
-  name never counts. A plain-word quoted identifier (`"public"."notes"`, `to "anon"`) is read as the
-  unquoted name; one with capitals keeps its case, as in Postgres. A finding is waived by
+  Comments (nested ones too), dollar-quoted function bodies and strings are blanked first, so a
+  keyword inside a body or a policy name never counts. A quoted identifier that is a plain lowercase
+  word (`"public"."notes"`, `to "anon"`) is read as the unquoted name; any other (`"Notes"`,
+  `"order-items"`, `"Anon"`) keeps its exact identity, as in Postgres, so it is neither a keyword nor
+  `anon`. An unterminated comment masks to the end of the file; Postgres rejects such a file. A finding is waived by
   `-- sql-allow: <rule> <reason>` on its line or the line above; the reason is required.
   `sql-rls-enabled` reads only the checked files, so a table whose RLS is enabled in a
   later migration needs the waiver.
