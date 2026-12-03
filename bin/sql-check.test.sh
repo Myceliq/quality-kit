@@ -308,6 +308,30 @@ select 1;
 grant select on public.notes to anon;
 SQL
 chk multiline_ident_waiver grant-public 6
+fx estring_continued_bad <<'SQL'
+select E'first'
+'it\'s /* not a comment';
+grant select on public.notes to anon;
+SQL
+chk estring_continued_bad grant-public 3
+fx unclosed_comment_bad <<'SQL'
+select 1;
+/* never closed
+grant select on public.notes to anon;
+SQL
+chk unclosed_comment_bad unterminated-comment 2
+fx rls_quote_lead_bad <<'SQL'
+CREATE TABLE "'notes" (id int);
+CREATE TABLE public."'qualified" (id int);
+SQL
+chk rls_quote_lead_bad rls-enabled 1
+run "$T/m/rls_quote_lead_bad.sql"; has "rls_quote_lead_bad.sql:2: quality-kit/sql-rls-enabled" && has "table 'qualified is" \
+  && ok "rls_quote_lead_bad: the schema-qualified quote-led name is the table, not its schema" || bad "rls_quote_lead_bad: the schema-qualified quote-led name is the table, not its schema" "out=$out"
+fx rls_quote_lead_ok <<'SQL'
+CREATE TABLE public."'notes" (id int);
+ALTER TABLE public."'notes" ENABLE ROW LEVEL SECURITY;
+SQL
+clean rls_quote_lead_ok
 fx rls_keyword_collision_bad <<'SQL'
 create table public.q_disable (id int);
 create table public."disable" (id int);

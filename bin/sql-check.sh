@@ -47,7 +47,11 @@ R = "quality-kit/sql-"
 # One pass blanks comments (nested ones too, as Postgres reads them), dollar-quoted bodies and strings
 # (newlines kept, so line numbers survive): a keyword inside a function body or a policy NAME must never
 # count. A word is consumed whole, `$` included, so `a$tag$` is an identifier and opens no dollar quote.
-TOK = re.compile(r"--[^\n]*|/\*|(\$(?:[^\W\d]\w*)?\$).*?\1|[Ee]'(?:[^'\\]|\\.|'')*'|[^\W\d][\w$]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
+# An E'..' string reads backslash escapes, and so does every segment Postgres joins to it across a newline
+# (`E'a'<newline>'it\'s'`): reading a continuation as a plain string would end it at `\'` and desync the rest.
+ESEG = r"'(?:[^'\\]|\\.|'')*'"
+ECONT = r"(?:[ \t\r\f]*(?:--[^\n]*)?\n(?:\s|--[^\n]*)*" + ESEG + ")*"
+TOK = re.compile(r"--[^\n]*|/\*|(\$(?:[^\W\d]\w*)?\$).*?\1|[Ee]" + ESEG + ECONT + r"|[^\W\d][\w$]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.S)
 COMMENT_EDGE = re.compile(r"/\*|\*/")
 # A quoted identifier that is a plain lowercase word is how supabase db diff / pg_dump write names
 # (`"public"."notes"`, `to "anon"`, `set "search_path"`) and means exactly what the unquoted name does,
@@ -62,7 +66,7 @@ KEYWORDS = {"create", "alter", "or", "replace", "policy", "function", "table", "
             "enable", "disable", "row", "level", "security", "definer", "set", "grant", "to", "select"}
 NAMES = []
 def blank(t):
-    if t[0] in "-/'$" or t[1:2] == "'":  # a comment, string (E'..' too) or dollar-quoted body
+    if t[0] in "-/'$" or (t[0] in "Ee" and t[1:2] == "'"):  # a comment, string (E'..' too) or dollar-quoted body
         return re.sub(r"[^\n]", " ", t)
     if t[0] != '"':
         return t
@@ -74,11 +78,12 @@ def blank(t):
     NAMES.append(name)
     return f' "{len(NAMES) - 1}" ' + "\n" * t.count("\n")  # the token keeps the name's newlines
 def mask(raw):
-    out, i = [], 0
+    """Return (masked text, offset of a `/*` that is never closed, or -1)."""
+    out, i, unclosed = [], 0, -1
     while m := TOK.search(raw, i):
         out.append(raw[i:m.start()])
         i = m.end()
-        if m.group(0) == "/*":  # an unterminated comment masks to the end: Postgres rejects the file
+        if m.group(0) == "/*":  # never closed: masked to the end, and REPORTED (see the finding below)
             depth = 1
             for e in COMMENT_EDGE.finditer(raw, i):
                 depth += 1 if e.group(0) == "/*" else -1
@@ -86,9 +91,9 @@ def mask(raw):
                     i = e.end()
                     break
             else:
-                i = len(raw)
+                i, unclosed = len(raw), m.start()
         out.append(blank(raw[m.start():i]))
-    return "".join(out) + raw[i:]
+    return "".join(out) + raw[i:], unclosed
 # Postgres folds an unquoted identifier to lower case and keeps a quoted one exact: "Notes" and
 # notes are two tables.
 ID = r'(?:"\d+"|[A-Za-z_]\w*)'
@@ -103,7 +108,11 @@ findings, created, enabled, raws = [], [], set(), {}
 for path in sys.argv[1:]:
     raw = open(path, encoding="utf-8", errors="replace").read()
     raws[path] = raw.split("\n")
-    text, pos = mask(raw), 0
+    text, unclosed = mask(raw)
+    pos = 0
+    if unclosed >= 0:  # Postgres rejects such a file: a broken file, or a lexer that misread a string. Either
+        # way it must not read as a clean pass over the statements it swallowed.
+        findings.append((path, raw.count("\n", 0, unclosed) + 1, R + "unterminated-comment", "a /* comment is never closed, so the rest of the file was not checked"))
     for stmt in text.split(";"):
         line = text.count("\n", 0, pos + len(stmt) - len(stmt.lstrip())) + 1
         pos += len(stmt) + 1

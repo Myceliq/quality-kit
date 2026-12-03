@@ -384,7 +384,7 @@ nextjs, vite, node or python repo), not a fifth profile.
   keyword inside a body or a policy name never counts. A quoted identifier that is a plain lowercase
   word (`"public"."notes"`, `to "anon"`) is read as the unquoted name; any other (`"Notes"`,
   `"order-items"`, `"Anon"`) keeps its exact identity, as in Postgres, so it is neither a keyword nor
-  `anon`. An unterminated comment masks to the end of the file; Postgres rejects such a file. A finding is waived by
+  `anon`. A `/*` that is never closed is reported as `quality-kit/sql-unterminated-comment` (Postgres rejects such a file, so it is a broken file or a misread string; the statements it swallowed must not read as checked). A finding is waived by
   `-- sql-allow: <rule> <reason>` on its line or the line above; the reason is required.
   `sql-rls-enabled` reads only the checked files, so a table whose RLS is enabled in a
   later migration needs the waiver.
