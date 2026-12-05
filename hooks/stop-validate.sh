@@ -156,12 +156,37 @@ except Exception:
     npm)  cmd=(npm run --silent validate:fast) ;;
     make) cmd=(make validate-fast) ;;
   esac
-  # One validate per project (every tree sharing the git common dir) at a time. fd 9 holds a
-  # flock(2) on a file in the common dir until this hook exits, whatever the result; the runner gets
-  # fd 9 closed so nothing it leaves behind can keep the lock. A busy lock skips and records no
-  # fingerprint, so this tree validates on its next run. A lock that cannot be opened or taken for
-  # any other reason runs the gate unlocked, as before.
-  if { exec 9>>"$own/quality-kit-validate.lock"; } 2>/dev/null; then
+  # npm runner: lint only the files this turn changed. The validate:fast script's whole-repo
+  # `npm run lint -- --quiet` step is swapped for oxlint on the changed, still-existing JS/TS paths
+  # (or `true` when none is lintable); every other step runs untouched. A package.json without that
+  # step, or any failure building the command, keeps the plain `npm run` above.
+  if [ "$runner" = npm ] && fast="$(python3 -c '
+import json, os, shlex, subprocess
+step = "npm run lint -- --quiet"
+script = json.load(open("package.json"))["scripts"]["validate:fast"]
+if step not in script:
+    raise SystemExit(1)
+data = subprocess.check_output(["git", "status", "--porcelain", "-z", "--untracked-files=all"])
+records = iter(data[:-1].split(b"\0") if data else [])
+files = []
+for record in records:
+    path = os.fsdecode(record[3:])
+    if b"R" in record[:2] or b"C" in record[:2]:
+        next(records)
+    if path.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")) and os.path.isfile(path):
+        files.append(path)
+lint = "oxlint --type-aware --quiet -- " + " ".join(map(shlex.quote, files)) if files else "true"
+print(script.replace(step, lint))
+' 2>/dev/null)" && [ -n "$fast" ]; then
+    cmd=(env "PATH=$PWD/node_modules/.bin:$PATH" sh -c "$fast")
+  fi
+  # One validate on the box at a time, whichever project it belongs to: type-aware lint across
+  # several sessions is the load this gate must not multiply. fd 9 holds a flock(2) on a per-user
+  # file outside every repo until this hook exits, whatever the result; the runner gets fd 9 closed
+  # so nothing it leaves behind can keep the lock. A busy lock skips and records no fingerprint, so
+  # this tree validates on its next run. A lock that cannot be opened or taken for any other reason
+  # runs the gate unlocked, as before.
+  if { exec 9>>"${QUALITY_KIT_LOCK_DIR:-${XDG_RUNTIME_DIR:-/tmp}}/quality-kit-validate-$(id -u).lock"; } 2>/dev/null; then
     python3 -c '
 import fcntl, sys
 try:

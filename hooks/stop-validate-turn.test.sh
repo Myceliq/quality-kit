@@ -10,6 +10,7 @@ ok()  { echo "PASS $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }
 T="$(mktemp -d)"; trap 'touch "$T/release"; rm -rf "$T"' EXIT
 export RELEASE="$T/release"
+mkdir -p "$T/lock"; export QUALITY_KIT_LOCK_DIR="$T/lock"  # keep a real session's lock off this suite
 
 RED='echo ran >> "$$WITNESS"; exit 1'
 GREEN='echo ran >> "$$WITNESS"; exit 0'
@@ -141,5 +142,35 @@ hook "$T/r7" '{}'; rc1=$rc
 hook "$T/r7" "{\"cwd\":\"$T/r7-linked\"}"
 [ "$rc1" = 2 ] && [ "$rc" = 2 ] && [ "$(lines "$WITNESS")" = 2 ] \
   && ok "the lock is released after a red run" || bad "the lock is released after a red run" "rc1=$rc1 rc=$rc lines=$(lines "$WITNESS")"
+
+# --- A hook in another repository skips while the first validates (the lock is box-wide) ---
+rm -f "$RELEASE"
+mk "$T/D" 'touch started; i=0; while [ ! -e "$$RELEASE" ] && [ $$i -lt 300 ]; do sleep 0.1; i=$$((i+1)); done; exit 0'
+mk "$T/E" 'touch started; exit 0'
+printf 'x' > "$T/D/code.ts"; printf 'x' > "$T/E/code.ts"
+(cd "$T/D" && echo '{}' | bash .quality/stop-validate.sh >/dev/null 2>&1) & dpid=$!
+for _ in $(seq 300); do [ -e "$T/D/started" ] && break; sleep 0.1; done
+hook "$T/E" '{}'
+[ "$rc" = 0 ] && [ ! -e "$T/E/started" ] \
+  && [ "$err" = '[quality-kit] another validate:fast is running for this project — skipping the turn-end gate.' ] \
+  && ok "a hook in another repository skips while the first validates" \
+  || bad "a hook in another repository skips while the first validates" "rc=$rc err=$err"
+touch "$RELEASE"; wait "$dpid" || true
+
+# --- A turn that edits one file lints that file only ---
+mkdir -p "$T/L/.quality" "$T/lbin"
+cp "$SV" "$T/L/.quality/stop-validate.sh"
+printf '{"runner":"npm"}' > "$T/L/.quality-kit.json"
+printf '{"scripts":{"validate:fast":"npm run lint -- --quiet && true"}}' > "$T/L/package.json"
+printf 'a' > "$T/L/base.ts"; printf 'a' > "$T/L/code.ts"
+git -C "$T/L" init -q && git -C "$T/L" config core.hooksPath /dev/null
+git -C "$T/L" add -A && git -C "$T/L" -c user.name=t -c user.email=t@t commit -q -m fixture
+printf 'b' >> "$T/L/code.ts"
+printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "$T/oxlint-log" > "$T/lbin/oxlint"
+chmod +x "$T/lbin/oxlint"
+set +e; (cd "$T/L" && echo '{}' | PATH="$T/lbin:$PATH" bash .quality/stop-validate.sh >/dev/null 2>&1); rc=$?; set -e
+[ "$rc" = 0 ] && [ "$(cat "$T/oxlint-log" 2>/dev/null)" = '--type-aware --quiet -- code.ts' ] \
+  && ok "a turn that edits one file lints that file only" \
+  || bad "a turn that edits one file lints that file only" "rc=$rc log=$(cat "$T/oxlint-log" 2>/dev/null)"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

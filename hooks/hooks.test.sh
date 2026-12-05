@@ -9,6 +9,7 @@ bad() { echo "FAIL $1: $2"; fail=1; }
 
 # --- format-changed.sh: routes by extension via a PATH shim, never fails ---
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export QUALITY_KIT_LOCK_DIR="$T"  # keep a real session's box-wide validate lock off this suite
 mkdir -p "$T/bin" "$T/repo/node_modules/.bin"
 # shim: record invocations instead of really formatting
 cat >"$T/repo/node_modules/.bin/oxfmt" <<'EOF'
