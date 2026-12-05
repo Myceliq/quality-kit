@@ -67,7 +67,7 @@ rc=0; out="$(run "$R")" || rc=$?
 [ "$rc" != 0 ] && echo "$out" | grep -q "DRIFT.*oxlint-react-rules.mjs" \
   && ok "edited stamped lint plugin caught" || bad "edited stamped lint plugin caught" "rc=$rc $out"
 
-# #1005: the ratchet validate:fast runs is stamped and byte-owned; an edited copy is drift.
+# #1005: the stamped ratchet is byte-owned; an edited copy is drift.
 for f in .quality/ratchet.sh .quality/baseline-rules.sh; do
   R="$(fresh)"; echo "exit 0" >> "$R/$f"
   rc=0; out="$(run "$R")" || rc=$?
@@ -1557,7 +1557,7 @@ rc=0; out="$(ratchet "$W")" || rc=$?
 [ "$rc" != 0 ] && echo "$out" | grep -q "linter failed to run" && echo "$out" | grep -q "did not produce a valid" \
   && ok "the ratchet surfaces the linter's own failure diagnostic" || bad "the ratchet surfaces the linter's own failure diagnostic" "rc=$rc $out"
 
-# #1005, the armed pair: the STAMPED .quality/ratchet.sh, run as validate:fast runs it (from the
+# #1005, the armed pair: the STAMPED .quality/ratchet.sh, run as a repo runs it (from the
 # repo root, no KIT_DIR), fails on one new hit of a ledgered rule and passes without it. The stub
 # emits its arguments as diagnostic codes verbatim, so typescript(x) -> typescript/x is in play.
 stub_codes() { # stub_codes <repo> <code>...
