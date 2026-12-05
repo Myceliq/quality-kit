@@ -17,7 +17,6 @@ python3 -I -c 'import tomllib' 2>/dev/null || { echo "FAIL codex-stop needs pyth
 # path" coincide unless an arm builds an alias on purpose.
 T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -r "$T"' EXIT
 export CODEX_HOME="$T/codex-home"; mkdir -p "$CODEX_HOME"
-export QUALITY_KIT_LOCK_DIR="$T"  # keep a real session's box-wide validate lock off this suite
 git() { command git -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null "$@"; }
 
 # Every fixture repository carries the SAME stand-in for .quality/stop-validate.sh: it records
