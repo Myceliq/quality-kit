@@ -75,6 +75,12 @@ fixture R; run "$R" format:check
 [ "$rc" = 0 ] && [ ! -s "$NPM_LOG" ] && grep -qxF 'format:check: no changed TS/JS files — skipping' <<<"$out" \
   && ok "empty change skips" || bad "empty change skips" "rc=$rc npm=$(log) out=$out"
 
+fixture R; ln -s sum.ts "$R/src/config.ts"; git -C "$R" add src/config.ts
+git -C "$R" -c user.name=t -c user.email=t@t commit -q -m symlink
+rm "$R/src/config.ts"; printf 'export const config = 1;\n' > "$R/src/config.ts"; run "$R" lint --quiet
+[ "$rc" = 0 ] && [ "$(log)" = '[run][lint][--][--quiet][src/config.ts]' ] \
+  && ok "symlink changed to regular TS file is included" || bad "symlink changed to regular TS file is included" "rc=$rc npm=$(log)"
+
 fixture R; rm "$R/src/sum.ts"; run "$R" lint --quiet
 [ ! -s "$NPM_LOG" ] && grep -qxF 'lint: no changed TS/JS files — skipping' <<<"$out" \
   && ok "deleted TS file is not passed" || bad "deleted TS file is not passed" "rc=$rc npm=$(log) out=$out"

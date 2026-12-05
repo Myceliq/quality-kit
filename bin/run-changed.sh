@@ -27,7 +27,7 @@ if [ -n "${QK_STAGED_FILES:-}" ]; then
   { [ -f "$QK_STAGED_FILES" ] && [ -r "$QK_STAGED_FILES" ] && cat "$QK_STAGED_FILES" >"$list"; } \
     || full "the staged list '$QK_STAGED_FILES' is missing or unreadable" "$@"
 else
-  { git diff --name-only --relative -z --diff-filter=ACMR HEAD && git ls-files --others --exclude-standard -z; } >"$list" \
+  { git diff --name-only --relative -z --diff-filter=ACMRT HEAD && git ls-files --others --exclude-standard -z; } >"$list" \
     || full "git failed" "$@"
 fi
 # Each file once, whatever its source listed. LC_ALL=C: a locale collation can rank two distinct
