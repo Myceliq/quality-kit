@@ -164,6 +164,16 @@ stands anywhere else — another repository, another clone of this one, a
 submodule — the hook exits 0 and runs nothing. A payload with no usable `cwd`
 falls back to the hook process's own cwd, under the same rule.
 
+A tree is validated once per change. After each run, green or red, the hook
+records a fingerprint of the tree it validated (HEAD, the porcelain status, and
+the content of every path that status lists) in that tree's own git dir, and a
+later turn on an unchanged tree exits 0 without starting the runner. When the
+fingerprint cannot be computed, the gate runs as before. At most one turn-end
+validate runs per project at a time: a hook that finds another one holding the
+project's lock (`flock` on `quality-kit-validate.lock` in the git common dir)
+exits 0 with one stderr line and records nothing, so that tree validates on its
+next turn.
+
 ## The Codex turn-end gate (`hooks/codex-stop.sh`)
 
 The kit stamps **no Codex hooks into a repo**. Codex launches a hook with the
