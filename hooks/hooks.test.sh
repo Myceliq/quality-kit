@@ -287,8 +287,9 @@ stop_in "$OTHER"
   && ok "payload cwd in another repository is not validated" \
   || bad "payload cwd in another repository is not validated" \
          "rc=$rc validate-ran=$([ -e "$OTHER/validate-ran" ] && echo present || echo absent)"
-# The same worktree reached through a symlink is still the project's.
-rm -f "$T/wred/validate-ran"; ln -s "$T/wred" "$T/wlink"
+# The same worktree reached through a symlink is still the project's. The edit keeps the hook from
+# skipping a tree it already validated unchanged.
+rm -f "$T/wred/validate-ran"; ln -s "$T/wred" "$T/wlink"; echo y >> "$T/wred/code.ts"
 stop_in "$T/wlink"
 [ "$rc" = 2 ] && [ -e "$T/wred/validate-ran" ] \
   && ok "a symlinked path to the project's worktree is still validated" \
@@ -298,6 +299,7 @@ stop_in "$T/wlink"
 set +e; (cd "$RF" && printf '{"cwd":"/nonexistent/%s"}' "$$" | bash $H 2>/dev/null); rc=$?; set -e
 [ "$rc" = 2 ] && ok "missing cwd falls back to the hook's cwd" \
   || bad "missing cwd falls back to the hook's cwd" "rc=$rc (a skipped gate, not a pass)"
+echo y >> "$RF/code.ts"   # the previous arm validated this tree; an unchanged one is skipped
 set +e; (cd "$RF" && printf '{"cwd":""}' | bash $H 2>/dev/null); rc=$?; set -e
 [ "$rc" = 2 ] && ok "empty cwd falls back to the hook's cwd" \
   || bad "empty cwd falls back to the hook's cwd" "rc=$rc (a skipped gate, not a pass)"
