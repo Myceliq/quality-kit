@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# What: behavior tests for the stamped Validate step's unit-test selection. Where: quality-kit/bin.
+# Why:  on pull requests and merge-queue runs that step narrows the unit tests to
+#       `vitest run --changed <base>`. A selection that runs too few tests is a
+#       silent hole in the gate, so every fail-closed path is run here against the
+#       stamped workflow itself, with bash, git and python3 only: the tools are stubs.
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+S="$DIR/stamp.sh"
+fail=0
+ok()  { echo "PASS $1"; }
+bad() { echo "FAIL $1: $2"; fail=1; }
+gitc() { git -c user.name=t -c user.email=t@t.local "$@"; }
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+# Stub npm and pnpm: `run <script> [--if-present] [-- <args>]` runs that package.json
+# script with sh -c, node_modules/.bin on PATH, the args appended the way npm does.
+mkdir -p "$TMP/pm-bin"
+cat > "$TMP/pm-bin/npm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = run ] || { echo "stub $(basename "$0"): only 'run' is stubbed, got: $*" >&2; exit 2; }
+script="$2"; shift 2
+if_present=0
+[ "${1:-}" != --if-present ] || { if_present=1; shift; }
+[ "${1:-}" != -- ] || shift
+body="$(python3 -c 'import json,sys; print(json.load(open("package.json")).get("scripts", {}).get(sys.argv[1], ""))' "$script")"
+if [ -z "$body" ]; then
+  [ "$if_present" = 0 ] || exit 0
+  echo "stub $(basename "$0"): no script $script" >&2; exit 1
+fi
+PATH="$PWD/node_modules/.bin:$PATH" exec sh -c "$body"' "$@"' sh "$@"
+EOF
+cp "$TMP/pm-bin/npm" "$TMP/pm-bin/pnpm"
+chmod +x "$TMP/pm-bin/npm" "$TMP/pm-bin/pnpm"
+
+# One stamped origin per variant, committed as B; each scenario copies one.
+template() { # template <dir> <npm|pnpm> <profile>
+  mkdir -p "$1/src"
+  (cd "$1" && git init -q && git config core.hooksPath /dev/null \
+    && printf '{"name":"fix","scripts":{"build":"next build"}}' > package.json \
+    && printf '{}' > tsconfig.json \
+    && if [ "$2" = pnpm ]; then printf "lockfileVersion: '9.0'\n" > pnpm-lock.yaml; else printf '{"lockfileVersion":3}\n' > package-lock.json; fi \
+    && printf 'export const a = 1;\n' > src/a.ts \
+    && bash "$S" "$1" --profile "$3" && git add -A && gitc commit -q -m B) >"$TMP/stamp.log" 2>&1
+}
+for t in npm:nextjs pnpm:nextjs npm:node; do
+  template "$TMP/tpl-${t%:*}-${t#*:}" "${t%:*}" "${t#*:}" \
+    || { echo "FAIL fixture template $t: $(cat "$TMP/stamp.log")"; echo FAILURES; exit 1; }
+done
+
+change() { # change <path>: a JSON file gains a harmless key, anything else a line; created if missing
+  mkdir -p "$(dirname "$1")"
+  case "$1" in
+    *.json) if [ -f "$1" ]; then
+              python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["description"]="x"; json.dump(d, open(p, "w"))' "$1"
+            else printf '{"description":"x"}\n' > "$1"; fi ;;
+    *) printf '// changed\n' >> "$1" ;;
+  esac
+}
+
+mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|failchanged|failfull>
+  local bin="$1/node_modules/.bin" t rc
+  mkdir -p "$bin"
+  for t in oxfmt oxlint tsc next; do
+    rc=0; [ "$t" != "$3" ] || rc=1
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit %s\n' "$t" "$2" "$rc" > "$bin/$t"
+  done
+  cat > "$bin/vitest" <<EOF
+#!/usr/bin/env bash
+echo "vitest \$*" >> "$2"
+case "$4:\$*" in
+  nofiles:*--changed*) echo 'No test files found, exiting with code 0' ;;
+  failchanged:*--changed*) exit 1 ;;
+  failfull:run) exit 1 ;;
+esac
+exit 0
+EOF
+  chmod +x "$bin"/*
+}
+
+# fixture <npm|pnpm> <profile> <vitest mode> <failing tool|-> <path>... — sets O (origin),
+# B (its base commit), W (a depth-1 clone at H, the child of B changing <path>...) and LOG.
+fixture() {
+  local tpl="$TMP/tpl-$1-$2" mode="$3" failing="$4" f; shift 4
+  O="$(mktemp -d "$TMP/o.XXXXXX")"; W="$O.w"; LOG="$O.log"
+  cp -a "$tpl/." "$O/"
+  (
+    cd "$O"
+    for f in "$@"; do change "$f"; done
+    git add -A
+    gitc commit -q -m H
+  )
+  # GitHub serves any reachable sha, which is what the step fetches the base by
+  git -C "$O" config uploadpack.allowReachableSHA1InWant true
+  B="$(git -C "$O" rev-parse HEAD~1)"
+  git clone -q --depth=1 "file://$O" "$W"
+  mk_stubs "$W" "$LOG" "$failing" "$mode"
+}
+
+step_part() { # step_part <workflow> <run|env>: that key of the Validate step; run is dedented
+  python3 - "$1" "$2" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+indent = lambda l: len(l) - len(l.lstrip(" "))
+step = []
+for l in lines[lines.index("      - name: Validate") + 1:]:
+    if l.strip() and indent(l) <= 6:
+        break
+    step.append(l)
+head = "        " + sys.argv[2] + ":"
+start = next(i for i, l in enumerate(step) if l == head or l.startswith(head + " ")) + 1
+body = []
+for l in step[start:]:
+    if l.strip() and indent(l) <= 8:
+        break
+    body.append(l)
+while body and not body[-1].strip():
+    body.pop()
+print("\n".join(l[10:] if sys.argv[2] == "run" else l for l in body))
+PY
+}
+
+run_step() { # run_step <script> <EVENT_NAME> <BASE_SHA> — sets RC
+  RC=0
+  (cd "$W" && EVENT_NAME="$2" BASE_SHA="$3" PATH="$TMP/pm-bin:$PATH" bash -e "$1") >"$TMP/step.out" 2>&1 || RC=$?
+}
+step() { # step <EVENT_NAME> <BASE_SHA>: runs the Validate step of W's stamped workflow
+  step_part "$W/.github/workflows/quality.yml" run > "$TMP/step.sh"
+  run_step "$TMP/step.sh" "$1" "$2"
+}
+vitest_lines() { grep '^vitest' "$LOG" 2>/dev/null || true; }
+check() { # check <name> <zero|nonzero> <expected vitest lines>
+  local got rc_ok=1
+  got="$(vitest_lines)"
+  case "$2" in
+    zero) [ "$RC" = 0 ] || rc_ok=0 ;;
+    nonzero) [ "$RC" != 0 ] || rc_ok=0 ;;
+  esac
+  if [ "$rc_ok" = 1 ] && [ "$got" = "$3" ]; then
+    ok "$1"
+  else
+    bad "$1" "rc=$RC vitest lines: [$got] log: [$(cat "$LOG" 2>/dev/null || true)] output: $(cat "$TMP/step.out")"
+  fi
+}
+log_is() { # log_is <name> <expected whole log>
+  local got; got="$(cat "$LOG" 2>/dev/null || true)"
+  [ "$RC" = 0 ] && [ "$got" = "$2" ] && ok "$1" || bad "$1" "rc=$RC log: [$got] output: $(cat "$TMP/step.out")"
+}
+
+# --- selection on pull requests and merge-queue runs -----------------------------
+fixture npm nextjs ok - src/a.ts src/a.test.ts
+step pull_request "$B"
+check "pull request runs only changed tests (npm variant)" zero "vitest run --changed $B"
+
+fixture npm nextjs ok - src/a.ts
+step merge_group "$B"
+check "merge-queue run uses the merge group base sha" zero "vitest run --changed $B"
+
+fixture pnpm nextjs ok - src/a.ts
+step pull_request "$B"
+check "pull request runs only changed tests (pnpm variant)" zero "vitest run --changed $B"
+
+want_env="$(printf '%s\n' '          EVENT_NAME: ${{ github.event_name }}' \
+  '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}')"
+for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
+  env_block="$(step_part "$wf" env)" || env_block=""
+  run_block="$(step_part "$wf" run)" || run_block=""
+  if [ "$env_block" = "$want_env" ] && [ -n "$run_block" ] && [[ "$run_block" != *'${{'* ]]; then
+    ok "$(basename "$wf"): the base sha reaches the Validate step through env only"
+  else
+    bad "$(basename "$wf"): the base sha reaches the Validate step through env only" "env: [$env_block]"
+  fi
+done
+
+# --- every non-test validate command still runs in full ----------------------------
+fixture npm nextjs ok - src/a.ts
+step pull_request "$B"
+log_is "pull request still runs format, lint, typecheck and build" \
+  "$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' "vitest run --changed $B" 'next build')"
+
+fixture npm nextjs ok - src/a.ts
+step push ""
+log_is "push to main runs the full validate unchanged" \
+  "$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' 'vitest run' 'next build')"
+
+fixture npm node ok - src/a.ts
+step pull_request "$B"
+if grep -qx 'next build' "$LOG"; then
+  bad "a profile whose validate has no build does not gain one" "log: $(cat "$LOG")"
+else
+  check "a profile whose validate has no build does not gain one" zero "vitest run --changed $B"
+fi
+
+fixture npm nextjs ok tsc src/a.ts
+step pull_request "$B"
+check "a failing non-test command fails the step" nonzero ""
+
+# --- fail closed to the full unit suite -------------------------------------------
+for P in package.json packages/web/package.json package-lock.json pnpm-lock.yaml tsconfig.json \
+         tsconfig.quality.json packages/web/tsconfig.app.json vitest.config.ts vitest.config.mts \
+         vite.config.ts .quality-kit.json; do
+  fixture npm nextjs ok - src/a.ts "$P"
+  step pull_request "$B"
+  check "a diff touching $P selects the full suite" zero "vitest run"
+done
+
+for variant in npm pnpm; do
+  for P in test/fixtures/users.json test/fixtures/input.ts test/__snapshots__/a.snap; do
+    fixture "$variant" nextjs nofiles - "$P"
+    step pull_request "$B"
+    check "$variant: test input $P alone selects the full suite" zero "vitest run"
+    fixture "$variant" nextjs ok - src/a.ts "$P"
+    step merge_group "$B"
+    check "$variant: test input $P with source selects the full suite" zero "vitest run"
+  done
+done
+
+# negative control: the same fixture against the step with the vitest.config trigger
+# deleted selects again, so the full-suite arm above rests on that rule alone
+fixture npm nextjs ok - src/a.ts vitest.config.ts
+step_part "$W/.github/workflows/quality.yml" run > "$TMP/step.sh"
+grep -vF 'vitest\.config' "$TMP/step.sh" > "$TMP/control.sh" || true
+removed=$(( $(wc -l < "$TMP/step.sh") - $(wc -l < "$TMP/control.sh") ))
+run_step "$TMP/control.sh" pull_request "$B"
+if [ "$removed" = 1 ]; then
+  check "negative control: without the vitest.config rule the same diff selects" zero "vitest run --changed $B"
+else
+  bad "negative control: without the vitest.config rule the same diff selects" "removed $removed lines, want 1"
+fi
+
+fixture npm nextjs ok - src/a.ts
+step pull_request ""
+check "empty base selects the full suite" zero "vitest run"
+
+fixture npm nextjs ok - src/a.ts
+step pull_request 0123456789abcdef0123456789abcdef01234567
+check "unfetchable base selects the full suite" zero "vitest run"
+
+fixture npm nextjs ok - src/a.ts
+R="$(gitc -C "$O" commit-tree -m R "$(git -C "$O" mktree </dev/null)")"
+git -C "$O" branch orphan "$R"
+step merge_group "$R"
+check "base with no shared history selects the full suite" zero "vitest run"
+
+fixture npm nextjs nofiles - src/a.ts
+step pull_request "$B"
+check "no test files found while source changed reruns the full suite" zero \
+  "$(printf '%s\n' "vitest run --changed $B" 'vitest run')"
+
+fixture npm nextjs nofiles - README.md
+step pull_request "$B"
+check "no test files found on a docs-only diff does not rerun" zero "vitest run --changed $B"
+
+fixture npm nextjs failchanged - src/a.ts
+step pull_request "$B"
+check "a failing selected run fails the step without a masking rerun" nonzero "vitest run --changed $B"
+
+fixture npm nextjs failfull - src/a.ts vitest.config.ts
+step pull_request "$B"
+check "a failing full-suite fallback fails the step" nonzero "vitest run"
+
+[ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
