@@ -88,6 +88,7 @@ if [ "$PROFILE" = python ]; then
 else
   [ -f "$REPO/Makefile.quality" ] && err "profile=$PROFILE but Makefile.quality (python-profile artifact) is present — profile field does not match the repo's actual stamped file set"
   same "ts/oxlint.config.$PROFILE.ts" oxlint.config.ts
+  same bin/run-changed.sh .quality/run-changed.sh
   if [ "$PROFILE" = nextjs ]; then same ts/oxlint-react-rules.mjs oxlint-react-rules.mjs; fi
   same ts/oxfmt.config.ts oxfmt.config.ts
   same ts/tsconfig.strict.json tsconfig.quality.json
@@ -1518,8 +1519,9 @@ fi
 if [ "$RATCHET" = 1 ]; then
   # The counting pass. Needs the repo's linter, so quality.yml runs it after
   # Install while the static gate above runs before it (cheap-first). The pass
-  # itself is bin/ratchet.sh, the same file validate:fast runs as
-  # .quality/ratchet.sh; its DRIFT lines go to stderr, its success line is dropped.
+  # itself is bin/ratchet.sh, stamped as .quality/ratchet.sh; the ts validate:fast no longer
+  # runs it (#154), so this step is its only enforcement there. Its DRIFT lines go to stderr,
+  # its success line is dropped.
   bash "$KIT/bin/ratchet.sh" "$REPO" >/dev/null || fail=1
 fi
 
