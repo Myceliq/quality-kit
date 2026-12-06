@@ -4,11 +4,13 @@
 # and check-drift.sh compares against the same one, so a repo cannot end up
 # carrying CI for a manager it does not use.
 # KEEP IN SYNC with quality.pnpm.yml: the two files must differ ONLY in the
-# manager-specific lines (the install step and the setup-node cache key), and
-# bin/stamp.test.sh fails the kit's own CI if they ever differ anywhere else —
-# two byte-owned copies drift silently otherwise.
-# Drift gate first (cheap, unforgeable), then the exact same `validate`
-# command agents run locally. Spec: cockpit docs/specs/2026-07-17-*.md (private).
+# manager-specific lines (the install step, the setup-node cache key and the
+# push-path `validate` call, and npm's by-hand prevalidate/postvalidate hooks around the
+# PR-path `eval`), and bin/stamp.test.sh fails the kit's own CI if
+# they ever differ anywhere else — two byte-owned copies drift silently otherwise.
+# Drift gate first (cheap, unforgeable), then the same `validate` chain agents
+# run locally, with the unit tests narrowed to the changed ones on pull requests
+# and merge-queue runs. Spec: cockpit docs/specs/2026-07-17-*.md (private).
 ##
 name: Quality
 
@@ -95,5 +97,70 @@ jobs:
       - name: Drift ratchet (burn-down counts)
         run: KIT_DIR="$PWD/.quality-kit-src" bash .quality-kit-src/bin/check-drift.sh . --ratchet
 
+      # A push to main runs the full `validate`. A pull request or merge-queue run
+      # runs the repo's own `validate` chain, read from package.json so a profile
+      # without `build` does not gain one, with only `npm run test:unit` swapped for
+      # `vitest run --changed <base>`. The base reaches the step through `env:` and
+      # never as an expression in the script, so no event field is spliced into shell.
+      # The checkout is depth 1, so the step fetches the base with --unshallow: a
+      # merge base needs both histories. It FAILS CLOSED to the full `vitest run`
+      # when the selection cannot be trusted:
+      #   - the base is empty, cannot be fetched, or shares no history with HEAD;
+      #   - the diff touches a file `--changed` cannot see through (dependencies,
+      #     lockfiles, tsconfig, vitest/vite config, the kit stamp, fixtures and
+      #     snapshots), at any depth, or any file that is neither source nor docs
+      #     (it may be read at runtime, with no import edge to follow);
+      #   - the selected run collects no test files although source code changed.
+      # A failing selected run is reported as is, never masked by a rerun.
+      # The chain runs `npm run` in both variants because the stamped `validate`
+      # script itself does.
       - name: Validate
-        run: npm run validate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request | merge_group) ;;
+            *) exec npm run validate ;;
+          esac
+          base=""
+          changed=""
+          unshallow=""
+          [ "$(git rev-parse --is-shallow-repository)" = false ] || unshallow=--unshallow
+          if [ -n "$BASE_SHA" ] && git fetch --quiet --no-tags $unshallow origin "$BASE_SHA" \
+            && git merge-base "$BASE_SHA" HEAD >/dev/null; then
+            base="$BASE_SHA"
+            changed="$(git diff --name-only "$base" HEAD)"
+          fi
+          # Anything that is not source or docs may be read at runtime (a JSON
+          # table, an HTML template, a .sql file) with no import edge for
+          # `--changed` to follow, so it selects the full suite too.
+          if grep -qvE <<<"$changed" -e '\.([cm]?[jt]s|[jt]sx|mdx?)$' -e '^$'; then
+            base=""
+          fi
+          if grep -qE <<<"$changed" \
+            -e '(^|/)package\.json$' \
+            -e '(^|/)package-lock\.json$' \
+            -e '(^|/)pnpm-lock\.yaml$' \
+            -e '(^|/)tsconfig[^/]*\.json$' \
+            -e '(^|/)vitest\.config\.[^/]*$' \
+            -e '(^|/)vite\.config\.[^/]*$' \
+            -e '(^|/)\.quality-kit\.json$' \
+            -e '(^|/)(__fixtures__|fixtures|__snapshots__)/' \
+            -e '\.snap$'; then
+            base=""
+          fi
+          [ -n "$base" ] || echo "Validate: no usable base, or the diff touches a file --changed cannot see through: running the full unit suite"
+          unit_tests() {
+            [ -n "$base" ] || { npm run test:unit; return; }
+            out="$(npm run test:unit -- --changed "$base" 2>&1)" || { rc=$?; printf '%s\n' "$out"; return "$rc"; }
+            printf '%s\n' "$out"
+            if grep -q 'No test files found' <<<"$out" \
+              && grep -qE '\.([cm]?[jt]s|[jt]sx)$' <<<"$changed"; then
+              echo "Validate: --changed collected no test files although source changed: running the full unit suite"
+              npm run test:unit
+            fi
+          }
+          validate="$(python3 -c "import json; print(json.load(open('package.json'))['scripts']['validate'])")"
+          # eval runs the validate body directly, so npm's pre/post hooks are run by hand.
+          npm run prevalidate --if-present && eval "${validate/npm run test:unit/unit_tests}" && npm run postvalidate --if-present
