@@ -5,7 +5,11 @@ Validation contract, identical local and CI (`npm run` / `make` per this repo's
 `.quality-kit.json` runner):
 
 - `validate` — full gate: format:check → lint → typecheck → unit tests → repo
-  extras → build. CI runs exactly this.
+  extras → build. CI runs exactly this on pushes to main. On pull requests and
+  merge-queue runs it runs the same chain with unit tests narrowed to
+  `vitest run --changed <base>`, falling back to the full suite when the
+  selection can't be trusted (a config/lockfile change, an unfetchable base), so
+  a green PR check is not proof the full suite passed.
 - `validate:fast` (make: `validate-fast`) — repair loop: format:check → lint →
   typecheck → affected tests. On npm it format-checks and lints only the
   changed TS/JS files (`.quality/run-changed.sh`); make adds the burn-down
