@@ -45,6 +45,27 @@ cp "$BP" "$KIT_FIXTURE/bin/bump-pin.sh"
 cp "$DIR/baseline-rules.sh" "$KIT_FIXTURE/bin/baseline-rules.sh"
 # Real too: the seed step installs the consumer's deps with the manager it detects.
 cp "$DIR/detect-manager.sh" "$KIT_FIXTURE/bin/detect-manager.sh"
+# The kit files a py-pin consumer vendors under tests/fixtures/quality-kit/ (#149).
+# oxfmt.config.ts has a CRLF and no final newline: the refresh must copy bytes.
+mkdir -p "$KIT_FIXTURE/ts/react-rules/best-practices" "$KIT_FIXTURE/ts/react-rules/composition"
+echo '{"pins": "kit"}' > "$KIT_FIXTURE/ts/pins.json"
+echo 'export default "kit nextjs";' > "$KIT_FIXTURE/ts/oxlint.config.nextjs.ts"
+echo 'export const rules = "kit";' > "$KIT_FIXTURE/ts/oxlint-react-rules.mjs"
+printf 'export default {}\r\n// crlf, no trailing newline' > "$KIT_FIXTURE/ts/oxfmt.config.ts"
+cat > "$KIT_FIXTURE/ts/react-rules/coverage.json" <<'JSON'
+{
+  "alpha-rule": {"by": "review", "static_export": "applies"},
+  "patterns-beta": {"by": "review", "static_export": "applies"},
+  "web-interface-guidelines": {"by": "review", "static_export": "applies"},
+  "gamma-lint": {"by": "oxlint", "static_export": "applies"},
+  "delta-na": {"by": "review", "static_export": "n/a"}
+}
+JSON
+for f in LICENSE.agent-skills LICENSE.web-interface-guidelines SOURCE.json \
+         best-practices/alpha-rule.md composition/patterns-beta.md web-interface-guidelines.md \
+         best-practices/gamma-lint.md best-practices/delta-na.md best-practices/_template.md; do
+  echo "kit $f" > "$KIT_FIXTURE/ts/react-rules/$f"
+done
 (cd "$KIT_FIXTURE" && "$REAL_GIT" init -q -b main \
   && "$REAL_GIT" config core.hooksPath /dev/null \
   && "$REAL_GIT" add -A \
@@ -61,6 +82,16 @@ KIT_BADVER="$WORKROOT/kitsrc-badver"
 echo 9.9.7 > "$KIT_BADVER/VERSION"
 (cd "$KIT_BADVER" && "$REAL_GIT" config core.hooksPath /dev/null \
   && "$REAL_GIT" -c user.name=t -c user.email=t@t commit -qam "wrong VERSION" \
+  && "$REAL_GIT" tag -f quality-kit-v9.9.9 >/dev/null)
+
+# A kit whose coverage.json selects a rule (review, applies) with no body file.
+KIT_NOBODY="$WORKROOT/kitsrc-nobody"
+"$REAL_GIT" clone -q "$KIT_FIXTURE" "$KIT_NOBODY"
+python3 -c 'import json, sys
+d = json.load(open(sys.argv[1])); d["missing-body"] = {"by": "review", "static_export": "applies"}
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$KIT_NOBODY/ts/react-rules/coverage.json"
+(cd "$KIT_NOBODY" && "$REAL_GIT" config core.hooksPath /dev/null \
+  && "$REAL_GIT" -c user.name=t -c user.email=t@t commit -qam "rule without a body" \
   && "$REAL_GIT" tag -f quality-kit-v9.9.9 >/dev/null)
 
 # --- fixture: a plain repo `gh repo clone` clones from (fresh bare per case) -
@@ -572,5 +603,138 @@ for ignored in 1 0; do
   [ -z "$(bumped node_modules/.bin/oxlint)" ] \
     && ok "the install is not committed $t" || bad "the install is not committed $t" "node_modules landed on the bump branch"
 done
+
+# === --py-pin: refresh the consumer's vendored kit fixtures (#149) ===========
+# new_fix_src <name>: an uncommitted copy of $CONSUMER_SRC's files plus stale
+# tests/fixtures/quality-kit/ fixtures and a PROVENANCE.txt; commit_src commits it.
+new_fix_src() {
+  local d="$WORKROOT/consumer-fix-$1-src"
+  cp -a "$CONSUMER_SRC" "$d" && rm -rf "$d/.git"
+  local f="$d/tests/fixtures/quality-kit"
+  mkdir -p "$f/nextjs" "$f/react-rules/best-practices"
+  echo '{"stale": true}' > "$f/pins.json"
+  echo 'export default "stale";' > "$f/nextjs/oxlint.config.ts"
+  echo 'consumer-only legacy fixture' > "$f/nextjs/legacy.txt"
+  echo '{"stale-rule": {}}' > "$f/react-rules/coverage.json"
+  echo 'a rule the kit dropped' > "$f/react-rules/best-practices/removed-rule.md"
+  printf 'quality-kit fixtures, refreshed by the commands below\nkit-commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\npins.json sha: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nreact-rules sha: cccccccccccccccccccccccccccccccccccccccc\nupstream agent-skills commit 063bee94c3f4df8453406c830b0a7df0f2860278\n' \
+    > "$f/PROVENANCE.txt"
+  echo "$d"
+}
+commit_src() {
+  (cd "$1" && "$REAL_GIT" init -q -b main && "$REAL_GIT" config core.hooksPath /dev/null \
+    && "$REAL_GIT" add -A && "$REAL_GIT" -c user.name=t -c user.email=t@t commit -q -m init)
+}
+FQ=tests/fixtures/quality-kit
+FIX_SRC="$(new_fix_src main)"; commit_src "$FIX_SRC"
+# The bump branch's <path> is byte-identical to the kit's <kit path> at the tag.
+same_as_kit() { cmp -s <(bumped "$FQ/$1") <("$REAL_GIT" -C "$KIT_FIXTURE" show "quality-kit-v9.9.9:$2"); }
+on_branch() { "$REAL_GIT" -C "$CASE_CONSUMER_BARE" cat-file -e "refs/heads/quality-kit/bump-9.9.9:$1" 2>/dev/null; }
+diff_names() { "$REAL_GIT" -C "$CASE_CONSUMER_BARE" diff --name-only main quality-kit/bump-9.9.9 2>/dev/null || true; }
+
+# --- 0: the bump commits fixtures byte-identical to the kit at the pin --------
+CASE_SRC="$FIX_SRC" run_case 9.9.8 "" 0 0 --py-pin src/pin.py
+[ "$CASE_RC" = 0 ] && pr_draft_opened \
+  && ok "py-pin fixtures: bump exits 0 and opens the draft PR" \
+  || bad "py-pin fixtures: bump exits 0 and opens the draft PR" "rc=$CASE_RC out=$CASE_OUT log: $(cat "$CASE_LOG")"
+pin_after="$(bumped src/pin.py)"
+grep -qx "QUALITY_KIT_SHA = \"$KIT_TAG_SHA\"" <<<"$pin_after" && grep -qx 'QUALITY_KIT_VERSION = "9.9.9"' <<<"$pin_after" \
+  && ok "py-pin fixtures: both pin lines rewritten" || bad "py-pin fixtures: both pin lines rewritten" "$pin_after"
+for pair in pins.json=ts/pins.json nextjs/oxlint.config.ts=ts/oxlint.config.nextjs.ts \
+            nextjs/oxlint-react-rules.mjs=ts/oxlint-react-rules.mjs nextjs/oxfmt.config.ts=ts/oxfmt.config.ts; do
+  same_as_kit "${pair%%=*}" "${pair#*=}" \
+    && ok "py-pin fixtures: ${pair%%=*} is the kit's ${pair#*=}" || bad "py-pin fixtures: ${pair%%=*} is the kit's ${pair#*=}" "$(bumped "$FQ/${pair%%=*}")"
+done
+
+# --- react-rules holds exactly the selected files ----------------------------
+rr_list="$("$REAL_GIT" -C "$CASE_CONSUMER_BARE" ls-tree -r --name-only refs/heads/quality-kit/bump-9.9.9 "$FQ/react-rules/" \
+  | sed "s#^$FQ/react-rules/##" | LC_ALL=C sort)" || true
+[ "$rr_list" = "$(printf '%s\n' LICENSE.agent-skills LICENSE.web-interface-guidelines best-practices/alpha-rule.md \
+                    composition/patterns-beta.md coverage.json web-interface-guidelines.md)" ] \
+  && ok "py-pin fixtures: react-rules holds exactly the selected files" || bad "py-pin fixtures: react-rules holds exactly the selected files" "$rr_list"
+for f in LICENSE.agent-skills LICENSE.web-interface-guidelines best-practices/alpha-rule.md \
+         composition/patterns-beta.md coverage.json web-interface-guidelines.md; do
+  same_as_kit "react-rules/$f" "ts/react-rules/$f" \
+    && ok "py-pin fixtures: react-rules/$f is the kit's" || bad "py-pin fixtures: react-rules/$f is the kit's" "$(bumped "$FQ/react-rules/$f")"
+done
+for f in best-practices/removed-rule.md SOURCE.json best-practices/gamma-lint.md best-practices/delta-na.md best-practices/_template.md; do
+  on_branch "$FQ/react-rules/$f" && bad "py-pin fixtures: react-rules/$f is absent" "present on the bump branch" \
+    || ok "py-pin fixtures: react-rules/$f is absent"
+done
+
+# --- fixtures outside the replaced set are left alone -------------------------
+cmp -s <(bumped "$FQ/nextjs/legacy.txt") <("$REAL_GIT" -C "$CASE_CONSUMER_BARE" show "main:$FQ/nextjs/legacy.txt") \
+  && ok "py-pin fixtures: nextjs/legacy.txt untouched" || bad "py-pin fixtures: nextjs/legacy.txt untouched" "$(bumped "$FQ/nextjs/legacy.txt")"
+names="$(diff_names)"
+grep -qx src/pin.py <<<"$names" && ! grep -vxE "src/pin\.py|$FQ/.*" <<<"$names" >/dev/null \
+  && ok "py-pin fixtures: the bump changes only src/pin.py and the fixtures" \
+  || bad "py-pin fixtures: the bump changes only src/pin.py and the fixtures" "$names"
+
+# --- PROVENANCE.txt: exactly the three kit-sha lines change -------------------
+cmp -s <(bumped "$FQ/PROVENANCE.txt") <(printf 'quality-kit fixtures, refreshed by the commands below\nkit-commit: %s\npins.json sha: %s\nreact-rules sha: %s\nupstream agent-skills commit 063bee94c3f4df8453406c830b0a7df0f2860278\n' "$KIT_TAG_SHA" "$KIT_TAG_SHA" "$KIT_TAG_SHA") \
+  && ok "py-pin fixtures: PROVENANCE.txt's three kit shas point at the pin" \
+  || bad "py-pin fixtures: PROVENANCE.txt's three kit shas point at the pin" "$(bumped "$FQ/PROVENANCE.txt")"
+
+# --- refused: a selected rule has no body in the kit --------------------------
+CASE_KIT="$KIT_NOBODY" CASE_SRC="$FIX_SRC" run_case 9.9.8 "" 0 0 --py-pin src/pin.py
+assert_stopped "py-pin fixtures: a selected rule without a body" missing-body
+
+# --- refused: PROVENANCE.txt with two kit-sha lines, not three ----------------
+FIX_TWO="$(new_fix_src twolines)"
+printf 'quality-kit fixtures, refreshed by the commands below\nkit-commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\npins.json sha: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nupstream agent-skills commit 063bee94c3f4df8453406c830b0a7df0f2860278\n' \
+  > "$FIX_TWO/$FQ/PROVENANCE.txt"
+commit_src "$FIX_TWO"
+CASE_SRC="$FIX_TWO" run_case 9.9.8 "" 0 0 --py-pin src/pin.py
+assert_stopped "py-pin fixtures: two kit-sha lines in PROVENANCE.txt" "PROVENANCE.txt"
+
+# --- refused: a destination resolving through a symlink out of the clone -----
+OUT_PINS="$WORKROOT/outside-pins.json"
+echo '{"outside": true}' > "$OUT_PINS"
+FIX_LINKPINS="$(new_fix_src linkpins)"
+ln -sf "$OUT_PINS" "$FIX_LINKPINS/$FQ/pins.json"
+commit_src "$FIX_LINKPINS"
+CASE_SRC="$FIX_LINKPINS" run_case 9.9.8 "" 0 0 --py-pin src/pin.py
+assert_stopped "py-pin fixtures: a symlinked pins.json" symlink
+[ "$(cat "$OUT_PINS")" = '{"outside": true}' ] \
+  && ok "py-pin fixtures: the symlinked pins.json's target is untouched" || bad "py-pin fixtures: the symlinked pins.json's target is untouched" "$(cat "$OUT_PINS")"
+
+OUT_RULES="$WORKROOT/outside-react-rules"
+mkdir -p "$OUT_RULES" && echo keep > "$OUT_RULES/keep.md"
+FIX_LINKRULES="$(new_fix_src linkrules)"
+rm -r "$FIX_LINKRULES/$FQ/react-rules" && ln -s "$OUT_RULES" "$FIX_LINKRULES/$FQ/react-rules"
+commit_src "$FIX_LINKRULES"
+CASE_SRC="$FIX_LINKRULES" run_case 9.9.8 "" 0 0 --py-pin src/pin.py
+assert_stopped "py-pin fixtures: a symlinked react-rules" symlink
+[ "$(cat "$OUT_RULES/keep.md" 2>/dev/null)" = keep ] \
+  && ok "py-pin fixtures: the symlinked react-rules' target keeps its files" || bad "py-pin fixtures: the symlinked react-rules' target keeps its files" "$(ls -A "$OUT_RULES")"
+
+OUT_PROV="$WORKROOT/outside-PROVENANCE.txt"
+FIX_LINKPROV="$(new_fix_src linkprov)"
+mv "$FIX_LINKPROV/$FQ/PROVENANCE.txt" "$OUT_PROV" && cp "$OUT_PROV" "$WORKROOT/outside-PROVENANCE.before"
+ln -s "$OUT_PROV" "$FIX_LINKPROV/$FQ/PROVENANCE.txt"
+commit_src "$FIX_LINKPROV"
+CASE_SRC="$FIX_LINKPROV" run_case 9.9.8 "" 0 0 --py-pin src/pin.py
+assert_stopped "py-pin fixtures: a symlinked PROVENANCE.txt" symlink
+cmp -s "$OUT_PROV" "$WORKROOT/outside-PROVENANCE.before" \
+  && ok "py-pin fixtures: the symlinked PROVENANCE.txt's target is untouched" || bad "py-pin fixtures: the symlinked PROVENANCE.txt's target is untouched" "$(cat "$OUT_PROV")"
+
+# --- no PROVENANCE.txt: only the pin lines change -----------------------------
+FIX_TWIN="$(new_fix_src twin)"
+rm "$FIX_TWIN/$FQ/PROVENANCE.txt"
+commit_src "$FIX_TWIN"
+CASE_SRC="$FIX_TWIN" run_case 9.9.8 "" 0 0 --py-pin src/pin.py
+[ "$CASE_RC" = 0 ] && ok "py-pin fixtures: a consumer without PROVENANCE.txt bumps" || bad "py-pin fixtures: a consumer without PROVENANCE.txt bumps" "rc=$CASE_RC out=$CASE_OUT"
+names="$(diff_names)"
+[ "$names" = src/pin.py ] \
+  && ok "py-pin fixtures: without PROVENANCE.txt only src/pin.py changes" || bad "py-pin fixtures: without PROVENANCE.txt only src/pin.py changes" "$names"
+[ "$(bumped "$FQ/pins.json")" = '{"stale": true}' ] \
+  && ok "py-pin fixtures: without PROVENANCE.txt pins.json stays stale" || bad "py-pin fixtures: without PROVENANCE.txt pins.json stays stale" "$(bumped "$FQ/pins.json")"
+
+# --- the default (re-stamp) shape never touches the fixtures ------------------
+CASE_SRC="$FIX_SRC" run_case 9.9.8 node 0 0
+[ "$CASE_RC" = 0 ] && ok "default shape with PROVENANCE.txt bumps" || bad "default shape with PROVENANCE.txt bumps" "rc=$CASE_RC out=$CASE_OUT"
+names="$(diff_names)"
+grep -q '^tests/fixtures/' <<<"$names" \
+  && bad "default shape leaves the fixtures alone" "$names" || ok "default shape leaves the fixtures alone"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

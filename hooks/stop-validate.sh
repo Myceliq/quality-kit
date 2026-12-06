@@ -99,6 +99,45 @@ except Exception:
   exit 0
 fi
 
+# Skip a tree this hook already validated, green or red, when nothing in it changed since: same
+# HEAD, same status, same content in every listed path. The record lives in this tree's own git
+# dir, so each worktree keeps its own and none of it shows in the tree. A fingerprint that cannot
+# be computed (failed status, a listed directory or special file) leaves fp_file empty and the gate
+# runs as before.
+fp_file=""
+if capture_line git rev-parse --absolute-git-dir 2>/dev/null && [ -n "$REPLY" ] && fp="$(python3 -c '
+import hashlib, os, stat, subprocess, sys
+h = hashlib.sha256(subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"]))
+data = subprocess.check_output(["git", "status", "--porcelain", "-z", "--untracked-files=all"])
+h.update(data)
+records = iter(data[:-1].split(b"\0") if data else [])
+for record in records:
+    paths = [record[3:]]
+    if b"R" in record[:2] or b"C" in record[:2]:
+        paths.append(next(records))
+    for path in paths:
+        h.update(path + b"\0")
+        try:
+            st = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            h.update(b"missing\0")
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            h.update(b"link\0" + os.readlink(path) + b"\0")
+        elif stat.S_ISREG(st.st_mode):
+            content = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    content.update(chunk)
+            h.update(b"file\0" + content.digest())
+        else:
+            sys.exit(1)
+print(h.hexdigest())
+' 2>/dev/null)" && [ -n "$fp" ]; then
+  fp_file="$REPLY/quality-kit-stop-fingerprint"
+  [ "$(cat "$fp_file" 2>/dev/null)" = "$fp" ] && exit 0
+fi
+
 if runner="$(python3 -c '
 import json, sys
 try:
@@ -117,7 +156,27 @@ except Exception:
     npm)  cmd=(npm run --silent validate:fast) ;;
     make) cmd=(make validate-fast) ;;
   esac
-  out="$("${cmd[@]}" 2>&1)"; status=$?
+  # One validate per project at a time (all trees share one git common dir). fd 9 holds a flock(2)
+  # on a file in that dir until this hook exits, whatever the result; the runner gets fd 9 closed
+  # so nothing it leaves behind can keep the lock. A busy lock skips and records no fingerprint, so
+  # this tree validates on its next run. A lock that cannot be opened or taken for any other reason
+  # runs the gate unlocked, as before.
+  if { exec 9>>"$own/quality-kit-validate.lock"; } 2>/dev/null; then
+    python3 -c '
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(3)
+' 2>/dev/null
+    if [ $? -eq 3 ]; then
+      echo "[quality-kit] another validate:fast is running for this project — skipping the turn-end gate." >&2
+      exit 0
+    fi
+  fi
+  out="$("${cmd[@]}" 2>&1 9>&-)"; status=$?
+  # The record is best-effort: if it cannot be written, the next run on this tree simply validates.
+  [ -z "$fp_file" ] || printf '%s\n' "$fp" 2>/dev/null > "$fp_file"
 else
   out="Invalid or unreadable .quality-kit.json configuration (runner must be npm or make)."
   status=1

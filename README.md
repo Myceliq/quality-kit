@@ -164,6 +164,16 @@ stands anywhere else — another repository, another clone of this one, a
 submodule — the hook exits 0 and runs nothing. A payload with no usable `cwd`
 falls back to the hook process's own cwd, under the same rule.
 
+A tree is validated once per change. After each run, green or red, the hook
+records a fingerprint of the tree it validated (HEAD, the porcelain status, and
+the content of every path that status lists) in that tree's own git dir, and a
+later turn on an unchanged tree exits 0 without starting the runner. When the
+fingerprint cannot be computed, the gate runs as before. At most one turn-end
+validate runs per project at a time: a hook that finds another one holding the
+project's lock (`flock` on `quality-kit-validate.lock` in the git common dir)
+exits 0 with one stderr line and records nothing, so that tree validates on its
+next turn.
+
 ## The Codex turn-end gate (`hooks/codex-stop.sh`)
 
 The kit stamps **no Codex hooks into a repo**. Codex launches a hook with the
@@ -347,6 +357,52 @@ re-stamp byte-exact.
   still loads. A `burnDown` entry for it is still reported by the ratchet
   ("burn-down complete … remove the entry"). A `permanent` entry for it is
   dropped silently, so remove it by hand when you re-vendor.
+
+## SQL checks (first slice: the checker, not yet stamped)
+
+`bin/sql-check.sh` checks Postgres / Supabase migrations. It is **not wired into
+`stamp.sh`, `check-drift.sh` or a stamped CI workflow yet**; run it by hand until
+that lands. SQL is an add-on to a repo's one profile (a `.sql` file lives inside a
+nextjs, vite, node or python repo), not a fifth profile.
+
+    SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh --changed origin/main
+    SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh path/to/001_x.sql ...
+
+- **Only changed files.** `--changed BASE` lints SQL added or modified since `BASE`
+  (committed, staged, unstaged or untracked). Applied migrations are immutable, and
+  the legacy corpus would land its findings all at once.
+- **Fails closed.** No squawk, or any version but the one in `sql/pins.json`, refuses
+  (exit 78). squawk ships weekly and adds default-on rules between releases.
+- **squawk**, configured by `sql/squawk.toml`: migration safety (unsafe locks, table
+  rewrites, drops, renames, `timestamp` over `timestamptz`). `assume_in_transaction`
+  is on, because the Supabase CLI runs each migration file in its own transaction.
+  Off, with the reason beside each in the file: the two timeout rules (one hit per
+  file; set them on the DB role), the concurrent-index rules (under a per-file
+  transaction each index needs a file of its own, so that is a per-repo choice for
+  large hot tables), `prefer-bigint-*`, `require-enum-value-ordering`,
+  `ban-drop-function`, `ban-drop-constraint`.
+- **Four rules squawk cannot see**, run by the script itself over the changed files:
+
+  | rule | flags |
+  |---|---|
+  | `quality-kit/sql-rls-enabled` | `create table` in `public` whose last RLS statement in the checked files (read in the order given) is not `enable row level security` |
+  | `quality-kit/sql-policy-initplan` | `auth.uid()`, `auth.jwt()` or `auth.role()` in a policy not wrapped as `(select auth.uid())` |
+  | `quality-kit/sql-definer-search-path` | `security definer` function with no `set search_path` |
+  | `quality-kit/sql-grant-public` | `grant ... to anon` or `to public`, also inside `alter default privileges` |
+
+  Comments (nested ones too), dollar-quoted function bodies and strings (`E'..'` with its backslash escapes too) are blanked first, so a
+  keyword inside a body or a policy name never counts. A quoted identifier that is a plain lowercase
+  word (`"public"."notes"`, `to "anon"`) is read as the unquoted name; any other (`"Notes"`,
+  `"order-items"`, `"Anon"`) keeps its exact identity, as in Postgres, so it is neither a keyword nor
+  `anon`. An `E'..'` string that a following string or comment could continue (Postgres joins them across a newline and reads the next segment with escapes too) is reported as `quality-kit/sql-unsupported-lexical` rather than modelled. A `/*` that is never closed is reported as `quality-kit/sql-unterminated-comment` (Postgres rejects such a file, so it is a broken file or a misread string; the statements it swallowed must not read as checked). A finding is waived by
+  `-- sql-allow: <rule> <reason>` on its line or the line above; the reason is required.
+  `sql-rls-enabled` reads only the checked files, so a table whose RLS is enabled in a
+  later migration needs the waiver.
+- **Left out on purpose:** sqlfluff (on a real 198-file Supabase corpus 95% of its
+  3,300 findings were layout and capitalisation, and most of the rest were
+  keyword-as-identifier false positives; its fixer also strips quotes from
+  identifiers), and the database-backed lanes (`supabase db advisors`,
+  `supabase db lint`, pgTAP) that need a migrated database.
 
 ## Drift rules — test parallelism and secrets in argv
 
@@ -583,15 +639,18 @@ stamp PR — most of them BLOCK a green stamp.
   measured 412 KB against 476 B quiet, #564) and drowns the repair loop.
   `--quiet` hides warning-severity diagnostics only: an error still exits
   non-zero, so the gate is unchanged. Full `validate` keeps printing warnings.
-- **`validate:fast` runs the burn-down ratchet; `validate` does not.** After lint,
-  before typecheck, it runs `bash .quality/ratchet.sh .` (python: `make ratchet` inside
-  `validate-fast`): the same re-count CI's `check-drift.sh --ratchet` step runs, from
-  the stamped copies of `bin/ratchet.sh` and `bin/baseline-rules.sh`. A fix that grows
-  a burn-down count, or brings one to zero without removing the entry, now fails
-  locally instead of first at CI's `quality` (booking-platform #1005). It costs one
-  more full lint pass when `burnDown` has entries (booking-platform measured 8–9 s,
-  about `npm run lint -- --quiet`) and nothing when it is empty. Full `validate` is
-  unchanged: CI already runs the ratchet in its own step.
+- **The ts `validate:fast` format-checks and lints only the changed TS/JS files.**
+  It runs `format:check` and `lint --quiet` through `.quality/run-changed.sh`
+  (stamped from `bin/run-changed.sh`), which passes the changed TS/JS files to one
+  `npm run <script> -- … <file…>` call and skips it when there are none. Changed
+  means the pre-commit hook's staged list when it hands one over (`QK_STAGED_FILES`),
+  otherwise staged, unstaged and untracked files against `HEAD`; a list that cannot
+  be computed falls back to the whole repo, never to "nothing changed". It no longer
+  runs the burn-down ratchet either, so the type-aware lint runs once, on the changed
+  files (#154). Full `validate` and CI's `check-drift.sh --ratchet` stay the gate of
+  record for anything that selection misses, burn-down counts included: a count is
+  repo-wide, so a re-count over changed files would under-report. The python
+  `validate-fast` still runs `make ratchet`.
 - **`validate:fast` fails on a clean tree only when vitest collected nothing.**
   `vitest run --changed` with no ref selects uncommitted changes, so on a clean
   tree it reports `No test files found` and exits 0; the script turns that into

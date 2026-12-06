@@ -19,18 +19,20 @@ ok()  { echo "PASS $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }
 
 OLD='npm run format:check && npm run lint && npm run typecheck && vitest run --changed'
+# The canonical value before #154: whole-repo format:check and lint, then the burn-down ratchet.
+PREV='npm run format:check && npm run lint -- --quiet && bash .quality/ratchet.sh . && npm run typecheck && { out=$(vitest run --changed 2>&1); rc=$?; printf '"'"'%s\n'"'"' "$out"; if [ "$rc" = 0 ] && printf '"'"'%s\n'"'"' "$out" | grep -qx '"'"'No test files found, exiting with code 0'"'"' && [ -z "$(git status --porcelain --untracked-files=all)" ]; then echo '"'"'validate:fast: no tests collected - vitest run --changed found no test files and the working tree is clean, so nothing was tested. Run npm run validate for the full suite, or vitest run --changed <ref> for the commits since <ref>.'"'"' >&2; exit 1; fi; exit "$rc"; }'
 PROFILES=(node nextjs vite)
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
-# npm stand-in: `npm run <step>` exits with that step's FAKE_*_RC; anything else is recorded and
-# refused, so an unexpected invocation can never read as a pass.
+# npm stand-in: `npm run <step> [-- args]` exits with that step's FAKE_*_RC; anything else is
+# recorded and refused, so an unexpected invocation can never read as a pass.
 cat >"$T/bin/npm" <<'EOF'
 #!/usr/bin/env bash
 echo "npm $*" >> "$NPM_LOG"
 case "$*" in
-  "run format:check") exit "${FAKE_FORMAT_RC:-0}" ;;
-  "run lint"|"run lint -- --quiet") exit "${FAKE_LINT_RC:-0}" ;;
+  "run format:check"|"run format:check --"*) exit "${FAKE_FORMAT_RC:-0}" ;;
+  "run lint"|"run lint --"*) exit "${FAKE_LINT_RC:-0}" ;;
   "run typecheck")    exit "${FAKE_TYPECHECK_RC:-0}" ;;
 esac
 exit 97
@@ -58,16 +60,17 @@ EOF
 chmod +x "$T/bin/npm" "$T/bin/vitest"
 export NPM_LOG="$T/npm.log" VITEST_LOG="$T/vitest.log"
 export PATH="$T/bin:$PATH"
+unset QK_STAGED_FILES
 
-mk_fixture() { # → clean fixture repo (src/sum.ts, src/sum.test.ts, .gitignore, README.md, the stamped ratchet
-  # with an empty burn-down); any failed step → rc 1, no path
+mk_fixture() { # → clean fixture repo (src/sum.ts, src/sum.test.ts, .gitignore, README.md, the stamped
+  # changed-files runner and ratchet with an empty burn-down); any failed step → rc 1, no path
   # Checked explicitly: callers run this inside $( ), where set -e does not reach.
   local r s; r="$(mktemp -d "$T/fx.XXXXXX")" || return 1
   (cd "$r" && git init -q && git config core.hooksPath /dev/null && mkdir src \
     && printf 'export const sum = (a: number, b: number) => a + b;\n' > src/sum.ts \
     && printf 'import { expect, it } from "vitest";\nimport { sum } from "./sum";\nit("sums", () => expect(sum(1, 2)).toBe(3));\n' > src/sum.test.ts \
     && printf 'node_modules/\n' > .gitignore && printf '# fixture\n' > README.md \
-    && mkdir .quality && cp "$KITROOT/bin/ratchet.sh" "$KITROOT/bin/baseline-rules.sh" .quality/ \
+    && mkdir .quality && cp "$KITROOT/bin/run-changed.sh" "$KITROOT/bin/ratchet.sh" "$KITROOT/bin/baseline-rules.sh" .quality/ \
     && printf '{"profile": "node", "ruleOverrides": {"burnDown": {}}}' > .quality-kit.json \
     && git add -A && git -c user.name=t -c user.email=t@t commit -q -m fixture) || return 1
   s="$(git -C "$r" status --porcelain --untracked-files=all)" || return 1
@@ -98,8 +101,9 @@ for p in "${PROFILES[@]}"; do
 
   fixture R; run_fast "$R" "$FAST"
   [ "$rc" != 0 ] && ! no_tc && has 'npm run validate' && has '--changed' \
+    && ! grep -qE '^npm run (format:check|lint)' "$NPM_LOG" \
     && ok "$p: clean tree fails loudly, naming the remedy" \
-    || bad "$p: clean tree fails loudly, naming the remedy" "rc=$rc out=$out"
+    || bad "$p: clean tree fails loudly, naming the remedy" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
 
   fixture R; mkdir -p "$R/node_modules/.cache" && echo x > "$R/node_modules/.cache/x"
   if [ -n "$(git -C "$R" status --porcelain --untracked-files=all)" ]; then
@@ -126,31 +130,44 @@ for p in "${PROFILES[@]}"; do
     && ok "$p: failing covered test still fails, without the zero-collection message" \
     || bad "$p: failing covered test still fails, without the zero-collection message" "rc=$rc out=$out"
 
+  # #154: format:check and lint see only the changed TS/JS files; a docs-only change skips both.
   fixture R; echo more >> "$R/README.md"; run_fast "$R" "$FAST"
-  [ "$rc" = 0 ] \
-    && ok "$p: uncommitted docs-only change is not blocked" \
-    || bad "$p: uncommitted docs-only change is not blocked" "rc=$rc out=$out"
+  [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = 'npm run typecheck' ] \
+    && has 'format:check: no changed TS/JS files — skipping' && has 'lint: no changed TS/JS files — skipping' \
+    && ok "$p: uncommitted docs-only change is not blocked and skips lint and format" \
+    || bad "$p: uncommitted docs-only change is not blocked and skips lint and format" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
+
+  fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_FORMAT_RC=1
+  [ "$rc" != 0 ] && ! grep -q '^npm run lint' "$NPM_LOG" && [ ! -s "$VITEST_LOG" ] \
+    && ok "$p: format failure stops before lint" \
+    || bad "$p: format failure stops before lint" "rc=$rc npm=$(cat "$NPM_LOG") vitest=$(cat "$VITEST_LOG")"
 
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_LINT_RC=1
-  [ "$rc" != 0 ] && [ ! -s "$VITEST_LOG" ] \
+  [ "$rc" != 0 ] && ! grep -qx 'npm run typecheck' "$NPM_LOG" && [ ! -s "$VITEST_LOG" ] \
     && ok "$p: lint failure short-circuits the test step" \
-    || bad "$p: lint failure short-circuits the test step" "rc=$rc vitest=$(cat "$VITEST_LOG")"
+    || bad "$p: lint failure short-circuits the test step" "rc=$rc npm=$(cat "$NPM_LOG") vitest=$(cat "$VITEST_LOG")"
 
-  # #1005: the burn-down ratchet runs after lint and before typecheck; a failing one stops there.
-  # A ledgered rule and no node_modules: the ratchet's fail-closed toolchain refusal.
+  # #154: the burn-down ratchet is CI's (check-drift.sh --ratchet), not validate:fast's. A ledgered
+  # rule and no node_modules would be the ratchet's fail-closed toolchain refusal if it still ran.
   fixture R; edit_sum "$R"
   printf '{"profile": "node", "ruleOverrides": {"burnDown": {"no-console": 1}}}' > "$R/.quality-kit.json"
   run_fast "$R" "$FAST"
-  [ "$rc" != 0 ] && has 'DRIFT: ratchet needs' && grep -qx 'npm run lint -- --quiet' "$NPM_LOG" \
-    && ! grep -qx 'npm run typecheck' "$NPM_LOG" && [ ! -s "$VITEST_LOG" ] \
-    && ok "$p: a failing ratchet stops validate:fast after lint, before typecheck" \
-    || bad "$p: a failing ratchet stops validate:fast after lint, before typecheck" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
+  [ "$rc" = 0 ] && ! has 'DRIFT: ratchet' && grep -qx 'npm run typecheck' "$NPM_LOG" \
+    && ok "$p: the burn-down ratchet no longer runs in validate:fast" \
+    || bad "$p: the burn-down ratchet no longer runs in validate:fast" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
 
-  # #564: lint warnings are 400KB per commit; validate:fast asks for errors only. Errors still fail (rc above).
+  # #154: one changed file is the only one format-checked and linted; #564: lint asks for errors
+  # only (--quiet), errors still fail (rc above).
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST"
-  grep -qx 'npm run lint -- --quiet' "$NPM_LOG" && ! grep -qx 'npm run lint' "$NPM_LOG" \
-    && ok "$p: validate:fast lints with --quiet" \
-    || bad "$p: validate:fast lints with --quiet" "npm=$(cat "$NPM_LOG")"
+  [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = $'npm run format:check -- src/sum.ts\nnpm run lint -- --quiet src/sum.ts\nnpm run typecheck' ] \
+    && ok "$p: a one-file TS change lints and format-checks only that file" \
+    || bad "$p: a one-file TS change lints and format-checks only that file" "rc=$rc npm=$(cat "$NPM_LOG")"
+
+  fixture R; edit_sum "$R"; printf 'export const x = 1;\n' > "$R/src/extra.ts"; printf 'src/sum.ts\0' > "$T/staged"
+  run_fast "$R" "$FAST" QK_STAGED_FILES="$T/staged"
+  [ "$(grep '^npm run lint' "$NPM_LOG")" = 'npm run lint -- --quiet src/sum.ts' ] \
+    && ok "$p: the pre-commit hook's staged list scopes the lint" \
+    || bad "$p: the pre-commit hook's staged list scopes the lint" "rc=$rc npm=$(cat "$NPM_LOG")"
 
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_VITEST_ZERO=1
   [ "$rc" = 0 ] && has 'No test files found, exiting with code 0' && no_tc \
@@ -193,11 +210,13 @@ want = {"node": base, "nextjs": base + " && npm run build", "vite": base + " && 
 problems, fast = [], set()
 for p, validate in want.items():
     s = json.load(open(f"{d}/package-scripts.{p}.json"))
-    fast.add(s.get("validate:fast"))
-    if "npm run lint -- --quiet &&" not in s.get("validate:fast", "") or "npm run lint &&" in s.get("validate:fast", ""):
-        problems.append(f"{p}: validate:fast must lint with --quiet")
-    if "npm run lint -- --quiet && bash .quality/ratchet.sh . && npm run typecheck &&" not in s.get("validate:fast", ""):
-        problems.append(f"{p}: validate:fast must run the burn-down ratchet between lint and typecheck (#1005)")
+    f = s.get("validate:fast", "")
+    fast.add(f)
+    if not f.startswith("bash .quality/run-changed.sh format:check && bash .quality/run-changed.sh lint --quiet && npm run typecheck && { out=$(vitest run --changed 2>&1);"):
+        problems.append(f"{p}: validate:fast must format-check and lint (--quiet) only the changed files, then typecheck (#154)")
+    for gone in ("ratchet.sh", "npm run lint -- --quiet &&", "npm run format:check &&"):
+        if gone in f:
+            problems.append(f"{p}: validate:fast still contains {gone!r} (#154)")
     if s.get("validate:fast") == old:
         problems.append(f"{p}: validate:fast is still the pre-change script")
     if set(s) != set(common) | {"validate", "validate:fast"}:
@@ -234,15 +253,38 @@ R=$(fresh) || { echo "FAIL stamped fixture repo was not built"; exit 1; }
 drift "$R"
 [ "$rc" = 0 ] && ok "freshly stamped repo passes the drift gate" \
   || bad "freshly stamped repo passes the drift gate" "rc=$rc out=$out"
+# #154: the stamp carries the runner validate:fast calls, byte-owned, and the scoped value.
+[ -x "$R/.quality/run-changed.sh" ] && cmp -s "$KITROOT/bin/run-changed.sh" "$R/.quality/run-changed.sh" \
+  && grep -q '  \.quality/run-changed\.sh$' "$R/.quality/manifest.sha256" \
+  && python3 -c "
+import json, sys; a = json.load(open(sys.argv[1] + '/package.json'))['scripts']['validate:fast']
+sys.exit(a != json.load(open(sys.argv[2]))['validate:fast'])" "$R" "$DIR/package-scripts.nextjs.json" \
+  && ok "fresh stamp carries the runner and the scoped validate:fast" \
+  || bad "fresh stamp carries the runner and the scoped validate:fast" "$(ls -l "$R/.quality"; cat "$R/.quality/manifest.sha256")"
+
+for how in edited deleted; do
+  R=$(fresh) || { echo "FAIL stamped fixture repo was not built"; exit 1; }
+  if [ "$how" = edited ]; then echo "exit 0" >> "$R/.quality/run-changed.sh"; else rm "$R/.quality/run-changed.sh"; fi
+  drift "$R"
+  [ "$rc" != 0 ] && has '.quality/run-changed.sh diverges from kit' \
+    && ok "$how stamped runner is drift" || bad "$how stamped runner is drift" "rc=$rc out=$out"
+done
 
 R=$(fresh) || { echo "FAIL stamped fixture repo was not built"; exit 1; }
 python3 -c "
 import json, sys; p = sys.argv[1] + '/package.json'; d = json.load(open(p))
-d['scripts']['validate:fast'] = sys.argv[2]; json.dump(d, open(p, 'w'))" "$R" "$OLD"
+d['scripts']['validate:fast'] = sys.argv[2]; json.dump(d, open(p, 'w'))" "$R" "$PREV"
 drift "$R"
 [ "$rc" != 0 ] && has 'DRIFT' && has 'scripts.validate:fast' \
   && ok "pre-change validate:fast is reported as drift" \
   || bad "pre-change validate:fast is reported as drift" "rc=$rc out=$out"
+
+# --- docs (#154): the scoped gate and its backstop ---
+grep -qF '.quality/run-changed.sh' "$KITROOT/README.md" && grep -qF 'changed TS/JS files' "$KITROOT/README.md" \
+  && ! grep -qF '**`validate:fast` runs the burn-down ratchet; `validate` does not.**' "$KITROOT/README.md" \
+  && ok "README states the scoped gate and the backstop" || bad "README states the scoped gate and the backstop" "README.md"
+awk '/^- `validate:fast`/{on=1} on&&/^$/{exit} on' "$KITROOT/agents/QUALITY.md" | grep -qF 'changed TS/JS files' \
+  && ok "agent quality section describes the scoped gate" || bad "agent quality section describes the scoped gate" "agents/QUALITY.md"
 
 # --- stop hook: a clean stamped npm repo releases the stop without running validate:fast ---
 R="$(mktemp -d "$T/sv.XXXXXX")"

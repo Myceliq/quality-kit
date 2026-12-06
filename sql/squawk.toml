@@ -1,0 +1,23 @@
+# quality-kit squawk config for Postgres / Supabase migrations. Byte-owned by the kit: change it
+# in the kit, never in a stamped repo. Rule choices and their evidence: the README's "SQL checks"
+# section. squawk ships weekly and adds default-on rules between releases, so sql/pins.json pins
+# the exact version and bin/sql-check.sh refuses any other.
+pg_version = "15.0"
+# The Supabase CLI applies each migration file in its own transaction.
+assume_in_transaction = true
+excluded_rules = [
+  # one hit per file: timeouts belong on the DB role or connection, not per-file boilerplate
+  "require-lock-timeout",
+  "require-statement-timeout",
+  # under a per-file transaction each index needs a file of its own: a per-repo decision for large hot tables
+  "require-concurrent-index-creation",
+  "require-concurrent-index-deletion",
+  # sizing opinion, not a correctness defect
+  "prefer-bigint-over-int",
+  "prefer-bigint-over-smallint",
+  # cosmetic
+  "require-enum-value-ordering",
+  # routine drop-and-recreate of functions; and the idempotent `drop constraint if exists` idiom
+  "ban-drop-function",
+  "ban-drop-constraint",
+]

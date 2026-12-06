@@ -16,8 +16,9 @@
 # in source as QUALITY_KIT_SHA = "<sha>" / QUALITY_KIT_VERSION = "<X.Y.Z>" lines
 # in <path>. That consumer is not stamped; both constants are rewritten to the
 # tag's commit and VERSION, and only after the real kit at that commit has
-# proven it stamps (see "py-pin: prove the pin resolves" below). Either way the
-# PR opens as a draft.
+# proven it stamps (see "py-pin: prove the pin resolves" below); any kit files it
+# vendors as test fixtures are refreshed with them. Either way the PR opens as a
+# draft.
 set -euo pipefail
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 usage() { echo "usage: bump-pin.sh [--py-pin <path>] <owner/repo>" >&2; exit 64; }
@@ -154,6 +155,65 @@ for name, value in (("QUALITY_KIT_SHA", sha), ("QUALITY_KIT_VERSION", version)):
         sys.exit(f"bump-pin: {path} has {n} {name} lines, need exactly 1")
 open(path, "w", encoding="utf-8").write(src)
 PY
+  # --- py-pin: refresh the consumer's vendored kit fixtures ------------------
+  # A consumer carrying tests/fixtures/quality-kit/PROVENANCE.txt tests against
+  # kit files it vendored there; a bump that left them behind would pin one kit
+  # and test another. Copy them byte-for-byte from the kit at $KIT_SHA (react-rules
+  # replaced wholesale with only the review-only rules a static export applies)
+  # and point PROVENANCE.txt's three kit-sha lines at $KIT_SHA. Every check runs
+  # before anything is written: a selected rule without exactly one body, a
+  # PROVENANCE.txt of another shape, or a destination resolving through a symlink
+  # (the untrusted-tree rule of the pin rewrite above) refuses the bump.
+  PROVENANCE="$CONSUMER_DIR/tests/fixtures/quality-kit/PROVENANCE.txt"
+  if [ -e "$PROVENANCE" ] || [ -L "$PROVENANCE" ]; then
+    python3 - "$CONSUMER_DIR" "$KITSRC" "$KIT_SHA" <<'PY'
+import json, os, re, shutil, sys
+root, kit, sha = sys.argv[1:]
+root = os.path.realpath(root)
+fix = os.path.join(root, "tests", "fixtures", "quality-kit")
+prov = os.path.join(fix, "PROVENANCE.txt")
+copies = {  # consumer path under fix <- kit path
+    "pins.json": "ts/pins.json",
+    "nextjs/oxlint.config.ts": "ts/oxlint.config.nextjs.ts",
+    "nextjs/oxlint-react-rules.mjs": "ts/oxlint-react-rules.mjs",
+    "nextjs/oxfmt.config.ts": "ts/oxfmt.config.ts",
+}
+rules = ["coverage.json", "LICENSE.agent-skills", "LICENSE.web-interface-guidelines"]
+kit_rules = os.path.join(kit, "ts", "react-rules")
+for key, entry in json.load(open(os.path.join(kit_rules, "coverage.json"))).items():
+    if entry.get("by") != "review" or entry.get("static_export") != "applies":
+        continue
+    bodies = [p for p in (f"best-practices/{key}.md", f"composition/{key}.md", f"{key}.md")
+              if os.path.isfile(os.path.join(kit_rules, p))]
+    if len(bodies) != 1:
+        sys.exit(f"bump-pin: the kit's react-rules key {key} has {len(bodies)} rule bodies, need exactly 1; not refreshing the fixtures")
+    rules.append(bodies[0])
+copies.update({f"react-rules/{p}": f"ts/react-rules/{p}" for p in rules})
+missing = [s for s in copies.values() if not os.path.isfile(os.path.join(kit, s))]
+if missing:
+    sys.exit(f"bump-pin: the kit at {sha} lacks {' '.join(missing)}; not refreshing the fixtures")
+for rel in ["", "PROVENANCE.txt", "nextjs", "react-rules", *copies]:
+    path = os.path.join(fix, rel) if rel else fix
+    if os.path.realpath(path) != path:
+        sys.exit(f"bump-pin: {os.path.relpath(path, root)} resolves through a symlink; not writing the fixtures")
+if not os.path.isfile(prov):
+    sys.exit("bump-pin: tests/fixtures/quality-kit/PROVENANCE.txt is not a regular file")
+# Bytes, not text: every other byte (line endings, trailing newline) stays as it was.
+hex40 = re.compile(rb"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
+lines, n = open(prov, "rb").read().splitlines(keepends=True), 0
+for i, line in enumerate(lines):
+    if (b"sha:" in line or b"kit-commit" in line) and hex40.search(line):
+        lines[i], n = hex40.sub(sha.encode(), line), n + 1
+if n != 3:
+    sys.exit(f"bump-pin: tests/fixtures/quality-kit/PROVENANCE.txt has {n} kit-sha lines, need exactly 3")
+if os.path.lexists(os.path.join(fix, "react-rules")):
+    shutil.rmtree(os.path.join(fix, "react-rules"))
+for dst, src in copies.items():
+    os.makedirs(os.path.dirname(os.path.join(fix, dst)), exist_ok=True)
+    shutil.copyfile(os.path.join(kit, src), os.path.join(fix, dst))
+open(prov, "wb").write(b"".join(lines))
+PY
+  fi
   BODY="Bumps the quality-kit pin from $PIN_VERSION to $LATEST_VERSION: QUALITY_KIT_SHA $KIT_SHA ($LATEST_TAG). The kit at that commit stamped every profile before this PR opened."
 else
   bash "$KITSRC/bin/stamp.sh" "$CONSUMER_DIR" --profile "$PIN_PROFILE"
