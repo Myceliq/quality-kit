@@ -26,11 +26,12 @@ echo "$first_out"
 for f in .quality/format-changed.sh .quality/stop-validate.sh .quality/suppression-baseline.json \
          .quality/manifest.sha256 .quality-kit.json oxlint.config.ts oxfmt.config.ts \
          tsconfig.quality.json .github/workflows/quality.yml .claude/settings.json \
-         .quality/ratchet.sh .quality/baseline-rules.sh; do
+         .quality/ratchet.sh .quality/baseline-rules.sh .quality/run-changed.sh; do
   [ -f "$R/$f" ] && ok "stamped $f" || bad "stamped $f" "missing"
 done
-# #1005: validate:fast runs the stamped ratchet; both files are byte-owned like the hooks.
-for f in .quality/ratchet.sh .quality/baseline-rules.sh; do
+# #1005: the stamped ratchet; #154: the changed-files runner validate:fast calls. All byte-owned
+# like the hooks.
+for f in .quality/ratchet.sh .quality/baseline-rules.sh .quality/run-changed.sh; do
   [ -x "$R/$f" ] && grep -q "  $f\$" "$R/.quality/manifest.sha256" \
     && ok "$f is executable and in the manifest" || bad "$f is executable and in the manifest" "$(cat "$R/.quality/manifest.sha256")"
 done
