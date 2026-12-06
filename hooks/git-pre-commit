@@ -253,7 +253,7 @@ if [ -n "$QK_ROOT" ] && [ -f "$QK_ROOT/.quality-kit.json" ]; then
   # staged Python) reads the real index after the scrub — which -a/pathspec commits never
   # touched — and sees nothing staged (#207).
   QK_STAGED_FILES="$(mktemp /tmp/qk-staged-files.XXXXXX)"
-  git diff --cached --name-only -z --diff-filter=ACMR >"$QK_STAGED_FILES" 2>/dev/null || true
+  git diff --cached --name-only -z --diff-filter=ACMRT >"$QK_STAGED_FILES" 2>/dev/null || true
 
   # Scrub the inherited git context, exactly as the Codex call below already does.
   # git exports GIT_DIR/GIT_INDEX_FILE to every hook, and validate:fast runs the
