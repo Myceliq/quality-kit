@@ -1,8 +1,8 @@
 <!-- quality-kit:begin -->
 ## Quality gates (quality-kit — stamped, do not edit this section by hand)
 
-Validation contract, identical local and CI (`npm run` / `make` per this repo's
-`.quality-kit.json` runner):
+Validation contract (`npm run` / `make` per this repo's `.quality-kit.json`
+runner; CI differs only as noted under `validate`):
 
 - `validate` — full gate: format:check → lint → typecheck → unit tests → repo
   extras → build. CI runs exactly this on pushes to main. On pull requests and

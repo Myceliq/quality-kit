@@ -136,7 +136,8 @@ jobs:
       #   - the base is empty, cannot be fetched, or shares no history with HEAD;
       #   - the diff touches a file `--changed` cannot see through (dependencies,
       #     lockfiles, tsconfig, vitest/vite config, the kit stamp, fixtures and
-      #     snapshots), at any depth;
+      #     snapshots), at any depth, or any file that is neither source nor docs
+      #     (it may be read at runtime, with no import edge to follow);
       #   - the selected run collects no test files although source code changed.
       # A failing selected run is reported as is, never masked by a rerun.
       # The chain runs `npm run` in both variants because the stamped `validate`
@@ -158,6 +159,12 @@ jobs:
             && git merge-base "$BASE_SHA" HEAD >/dev/null; then
             base="$BASE_SHA"
             changed="$(git diff --name-only "$base" HEAD)"
+          fi
+          # Anything that is not source or docs may be read at runtime (a JSON
+          # table, an HTML template, a .sql file) with no import edge for
+          # `--changed` to follow, so it selects the full suite too.
+          if grep -qvE <<<"$changed" -e '\.([cm]?[jt]s|[jt]sx|mdx?)$' -e '^$'; then
+            base=""
           fi
           if grep -qE <<<"$changed" \
             -e '(^|/)package\.json$' \

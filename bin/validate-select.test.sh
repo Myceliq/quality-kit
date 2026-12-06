@@ -217,6 +217,29 @@ for variant in npm pnpm; do
   done
 done
 
+# a file read at runtime (no import edge for --changed to follow) selects the full suite,
+# alone or beside an unrelated source change
+for variant in npm pnpm; do
+  for P in src/templates/welcome.html db/schema.sql test/data/users.json; do
+    fixture "$variant" nextjs nofiles - "$P"
+    step pull_request "$B"
+    check "$variant: runtime-read file $P alone selects the full suite" zero "vitest run"
+    fixture "$variant" nextjs ok - src/a.ts "$P"
+    step merge_group "$B"
+    check "$variant: runtime-read file $P with source selects the full suite" zero "vitest run"
+  done
+done
+# negative control: with the non-source rule disarmed the same diff selects again
+fixture npm nextjs ok - src/a.ts src/templates/welcome.html
+step_part "$W/.github/workflows/quality.yml" run > "$TMP/step.sh"
+sed "s/-e '^\$'/-e '.'/" "$TMP/step.sh" > "$TMP/control.sh"
+if ! cmp -s "$TMP/step.sh" "$TMP/control.sh"; then
+  run_step "$TMP/control.sh" pull_request "$B"
+  check "negative control: without the non-source rule the same diff selects" zero "vitest run --changed $B"
+else
+  bad "negative control: without the non-source rule the same diff selects" "the rule was not found to disarm"
+fi
+
 # negative control: the same fixture against the step with the vitest.config trigger
 # deleted selects again, so the full-suite arm above rests on that rule alone
 fixture npm nextjs ok - src/a.ts vitest.config.ts
