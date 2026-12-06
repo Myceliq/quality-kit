@@ -241,7 +241,7 @@ for p, validate in want.items():
     s = json.load(open(f"{d}/package-scripts.{p}.json"))
     f = s.get("validate:fast", "")
     fast.add(f)
-    if not f.startswith("bash .quality/run-changed.sh format:check && bash .quality/run-changed.sh lint --quiet && npm run typecheck && { out=$(vitest run --changed 2>&1);"):
+    if not f.startswith("bash .quality/run-changed.sh format:check && bash .quality/run-changed.sh lint --quiet && npm run typecheck && { w=$(node -e "):
         problems.append(f"{p}: validate:fast must format-check and lint (--quiet) only the changed files, then typecheck (#154)")
     for gone in ("ratchet.sh", "npm run lint -- --quiet &&", "npm run format:check &&"):
         if gone in f:
