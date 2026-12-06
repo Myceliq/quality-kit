@@ -568,7 +568,10 @@ refuses "a malformed lockfileVersion is not read as its leading digit" \
 # comments, the blank lines and the manager-specific lines, and what is left must be
 # identical. The filter names those lines exactly: dropping every line that merely
 # mentions `npm` would hide the shared `npm run test:unit` selection logic.
-qy_common() { grep -vE 'corepack|Enable pnpm|cache:|npm ci|pnpm install|exec p?npm run validate|eval "\$\{validate/' "$1" | grep -vE '^\s*(#|$)' || true; }
+qy_common() { # the eval line stays compared: only npm's pre/post hook wrapper is stripped from it
+  grep -vE 'corepack|Enable pnpm|cache:|npm ci|pnpm install|exec p?npm run validate' "$1" \
+    | sed -E 's/npm run prevalidate --if-present && //; s/ && npm run postvalidate --if-present//' \
+    | grep -vE '^\s*(#|$)' || true; }
 if [ "$(qy_common "$(dirname "$S")/../ts/quality.npm.yml")" = "$(qy_common "$(dirname "$S")/../ts/quality.pnpm.yml")" ]; then
   ok "the npm and pnpm workflows differ only in manager-specific lines"
 else

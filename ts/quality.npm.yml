@@ -5,7 +5,8 @@
 # carrying CI for a manager it does not use.
 # KEEP IN SYNC with quality.pnpm.yml: the two files must differ ONLY in the
 # manager-specific lines (the install step, the setup-node cache key and the
-# push-path `validate` call), and bin/stamp.test.sh fails the kit's own CI if
+# push-path `validate` call, and npm's by-hand prevalidate/postvalidate hooks around the
+# PR-path `eval`), and bin/stamp.test.sh fails the kit's own CI if
 # they ever differ anywhere else — two byte-owned copies drift silently otherwise.
 # Drift gate first (cheap, unforgeable), then the same `validate` chain agents
 # run locally, with the unit tests narrowed to the changed ones on pull requests
