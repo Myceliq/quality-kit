@@ -28,27 +28,46 @@ hook() { # $1=dir to run the hook from, $2=payload → rc, err (stderr only)
 }
 lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 
-# --- Reproduces the defect: an unchanged dirty tree re-runs the full gate on every turn ---
+# --- Reproduces the defect: an unchanged red tree was skipped on the second turn ---
 export WITNESS="$T/w1"
 mk "$T/r1" "$RED"; printf 'x' > "$T/r1/code.ts"
 hook "$T/r1" '{}'
 [ "$rc" = 2 ] && echo "$err" | grep -q 'validate:fast FAILED' && [ "$(lines "$WITNESS")" = 1 ] \
   && ok "first run on a dirty red tree blocks" || bad "first run on a dirty red tree blocks" "rc=$rc lines=$(lines "$WITNESS") err=$err"
 hook "$T/r1" '{}'
-[ "$rc" = 0 ] && [ -z "$err" ] && [ "$(lines "$WITNESS")" = 1 ] \
-  && ok "unchanged dirty tree is not re-validated" || bad "unchanged dirty tree is not re-validated" "rc=$rc lines=$(lines "$WITNESS") err=$err"
+[ "$rc" = 2 ] && echo "$err" | grep -q 'validate:fast FAILED' && [ "$(lines "$WITNESS")" = 2 ] \
+  && ok "unchanged red tree is re-validated and blocks again" || bad "unchanged red tree is re-validated and blocks again" "rc=$rc lines=$(lines "$WITNESS") err=$err"
 
-# --- The recorded fingerprint never shows in the working tree ---
-st=$(git -C "$T/r1" status --porcelain --untracked-files=all)
-[ "$st" = '?? code.ts' ] && ok "fingerprint is not in the working tree" || bad "fingerprint is not in the working tree" "status=$st"
+# --- A red run writes no fingerprint record ---
+[ ! -e "$(git -C "$T/r1" rev-parse --absolute-git-dir)/quality-kit-stop-fingerprint" ] \
+  && ok "a red run writes no fingerprint record" || bad "a red run writes no fingerprint record" "record exists"
 
-# --- An unchanged tree after a green run is skipped too ---
+# --- A released red round does not silence the next turn ---
+export WITNESS="$T/w8"
+mk "$T/r8" "$RED"; printf 'x' > "$T/r8/code.ts"
+hook "$T/r8" '{"stop_hook_active":true}'; rc1=$rc; err1=$err; l1=$(lines "$WITNESS")
+hook "$T/r8" '{}'
+[ "$rc1" = 0 ] && [ "$err1" = '[quality-kit] validate:fast still red after a blocked round — releasing stop; pre-commit and CI will gate.' ] \
+  && [ "$l1" = 1 ] && [ "$rc" = 2 ] && echo "$err" | grep -q 'validate:fast FAILED' && [ "$(lines "$WITNESS")" = 2 ] \
+  && ok "a released red round does not silence the next turn" \
+  || bad "a released red round does not silence the next turn" "rc1=$rc1 l1=$l1 err1=$err1 rc=$rc lines=$(lines "$WITNESS") err=$err"
+
+# --- An unchanged tree after a green run is skipped ---
 export WITNESS="$T/w2"
 mk "$T/r2" "$GREEN"; printf 'x' > "$T/r2/code.ts"
 hook "$T/r2" '{}'; rc1=$rc
 hook "$T/r2" '{}'
 [ "$rc1" = 0 ] && [ "$rc" = 0 ] && [ "$(lines "$WITNESS")" = 1 ] \
   && ok "unchanged tree after a green run is skipped" || bad "unchanged tree after a green run is skipped" "rc1=$rc1 rc=$rc lines=$(lines "$WITNESS")"
+
+# --- A green fingerprint lives in the git dir, never in the working tree ---
+export WITNESS="$T/w9"
+mk "$T/r9" "$GREEN"; printf 'x' > "$T/r9/code.ts"
+hook "$T/r9" '{}'
+st=$(git -C "$T/r9" status --porcelain --untracked-files=all)
+[ "$rc" = 0 ] && [ -f "$(git -C "$T/r9" rev-parse --absolute-git-dir)/quality-kit-stop-fingerprint" ] && [ "$st" = '?? code.ts' ] \
+  && ok "green fingerprint is in the git dir, not the working tree" \
+  || bad "green fingerprint is in the git dir, not the working tree" "rc=$rc status=$st"
 
 # --- Re-editing an already-dirty file re-runs the gate ---
 export WITNESS="$T/w3"
@@ -71,12 +90,12 @@ hook "$T/r4" '{}'
 
 # --- The fingerprint is kept per working tree ---
 export WITNESS="$T/w5"
-mk "$T/r5" "$RED"; printf 'x' > "$T/r5/code.ts"
+mk "$T/r5" "$GREEN"; printf 'x' > "$T/r5/code.ts"
 hook "$T/r5" '{}'
 git -C "$T/r5" worktree add -q --detach "$T/r5-linked"
 printf 'x' > "$T/r5-linked/code.ts"
 hook "$T/r5" "{\"cwd\":\"$T/r5-linked\"}"
-[ "$rc" = 2 ] && [ "$(lines "$WITNESS")" = 2 ] \
+[ "$rc" = 0 ] && [ "$(lines "$WITNESS")" = 2 ] \
   && ok "fingerprint is kept per working tree" || bad "fingerprint is kept per working tree" "rc=$rc lines=$(lines "$WITNESS")"
 
 # --- A failing git status still validates on every run ---

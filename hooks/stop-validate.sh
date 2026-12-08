@@ -99,7 +99,7 @@ except Exception:
   exit 0
 fi
 
-# Skip a tree this hook already validated, green or red, when nothing in it changed since: same
+# Skip a tree whose last run of this hook was green when nothing in it changed since: same
 # HEAD, same status, same content in every listed path. The record lives in this tree's own git
 # dir, so each worktree keeps its own and none of it shows in the tree. A fingerprint that cannot
 # be computed (failed status, a listed directory or special file) leaves fp_file empty and the gate
@@ -175,8 +175,9 @@ except BlockingIOError:
     fi
   fi
   out="$("${cmd[@]}" 2>&1 9>&-)"; status=$?
-  # The record is best-effort: if it cannot be written, the next run on this tree simply validates.
-  [ -z "$fp_file" ] || printf '%s\n' "$fp" 2>/dev/null > "$fp_file"
+  # Only a green run is recorded, so a red tree validates again on every turn. The record is
+  # best-effort: if it cannot be written, the next run on this tree simply validates.
+  [ "$status" -ne 0 ] || [ -z "$fp_file" ] || printf '%s\n' "$fp" 2>/dev/null > "$fp_file"
 else
   out="Invalid or unreadable .quality-kit.json configuration (runner must be npm or make)."
   status=1
