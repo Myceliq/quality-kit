@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What: tests for the turn-end gate's per-tree skip and project lock (hooks/stop-validate.sh).
-# Where: quality-kit/hooks. Why: an unchanged green tree must not re-run the full validate:fast on
-# every turn (a red tree is re-validated), and sessions sharing one project must never run two validates at once.
+# Where: quality-kit/hooks. Why: an unchanged GREEN tree must not re-run the full validate:fast on every
+# turn (a red tree is re-validated), and sessions sharing one project must never run two validates at once.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 SV="$DIR/stop-validate.sh"
@@ -28,7 +28,8 @@ hook() { # $1=dir to run the hook from, $2=payload → rc, err (stderr only)
 }
 lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 
-# --- Reproduces the defect: an unchanged red tree was skipped on the second turn ---
+# --- A red run records no fingerprint (kit#160): an unchanged red tree is re-validated and blocks
+# again. The green arm below differs only in the recipe's exit status and is skipped. ---
 export WITNESS="$T/w1"
 mk "$T/r1" "$RED"; printf 'x' > "$T/r1/code.ts"
 hook "$T/r1" '{}'
@@ -59,6 +60,10 @@ hook "$T/r2" '{}'; rc1=$rc
 hook "$T/r2" '{}'
 [ "$rc1" = 0 ] && [ "$rc" = 0 ] && [ "$(lines "$WITNESS")" = 1 ] \
   && ok "unchanged tree after a green run is skipped" || bad "unchanged tree after a green run is skipped" "rc1=$rc1 rc=$rc lines=$(lines "$WITNESS")"
+
+# --- The recorded fingerprint never shows in the working tree, after the skipped run ---
+st=$(git -C "$T/r2" status --porcelain --untracked-files=all)
+[ "$st" = '?? code.ts' ] && ok "fingerprint is not in the working tree" || bad "fingerprint is not in the working tree" "status=$st"
 
 # --- A green fingerprint lives in the git dir, never in the working tree ---
 export WITNESS="$T/w9"
