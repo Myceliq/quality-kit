@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What: tests for the turn-end gate's per-tree skip and project lock (hooks/stop-validate.sh).
-# Where: quality-kit/hooks. Why: an unchanged tree must not re-run the full validate:fast on every
-# turn, and sessions sharing one project must never run two validates at once.
+# Where: quality-kit/hooks. Why: an unchanged green tree must not re-run the full validate:fast on
+# every turn (a red tree is re-validated), and sessions sharing one project must never run two validates at once.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 SV="$DIR/stop-validate.sh"
@@ -71,21 +71,21 @@ st=$(git -C "$T/r9" status --porcelain --untracked-files=all)
 
 # --- Re-editing an already-dirty file re-runs the gate ---
 export WITNESS="$T/w3"
-mk "$T/r3" "$RED"; printf 'x' > "$T/r3/code.ts"
+mk "$T/r3" "$GREEN"; printf 'x' > "$T/r3/code.ts"
 hook "$T/r3" '{}'
 printf 'y' >> "$T/r3/code.ts"
 hook "$T/r3" '{}'
-[ "$rc" = 2 ] && [ "$(lines "$WITNESS")" = 2 ] \
+[ "$rc" = 0 ] && [ "$(lines "$WITNESS")" = 2 ] \
   && ok "re-editing a dirty file re-runs the gate" || bad "re-editing a dirty file re-runs the gate" "rc=$rc lines=$(lines "$WITNESS")"
 
 # --- A new commit re-runs the gate ---
 export WITNESS="$T/w4"
-mk "$T/r4" "$RED"; printf 'x' > "$T/r4/code.ts"
+mk "$T/r4" "$GREEN"; printf 'x' > "$T/r4/code.ts"
 hook "$T/r4" '{}'
 printf 'o' > "$T/r4/other.ts"
 git -C "$T/r4" add other.ts && git -C "$T/r4" -c user.name=t -c user.email=t@t commit -q -m other
 hook "$T/r4" '{}'
-[ "$rc" = 2 ] && [ "$(lines "$WITNESS")" = 2 ] \
+[ "$rc" = 0 ] && [ "$(lines "$WITNESS")" = 2 ] \
   && ok "a new commit re-runs the gate" || bad "a new commit re-runs the gate" "rc=$rc lines=$(lines "$WITNESS")"
 
 # --- The fingerprint is kept per working tree ---
@@ -100,7 +100,7 @@ hook "$T/r5" "{\"cwd\":\"$T/r5-linked\"}"
 
 # --- A failing git status still validates on every run ---
 export WITNESS="$T/w6"
-mk "$T/r6" "$RED"; printf 'x' > "$T/r6/code.ts"
+mk "$T/r6" "$GREEN"; printf 'x' > "$T/r6/code.ts"
 mkdir -p "$T/gitshim"
 cat > "$T/gitshim/git" <<EOF
 #!/usr/bin/env bash
@@ -112,7 +112,7 @@ set +e
 (cd "$T/r6" && echo '{}' | PATH="$T/gitshim:$PATH" bash .quality/stop-validate.sh 2>/dev/null); rc1=$?
 (cd "$T/r6" && echo '{}' | PATH="$T/gitshim:$PATH" bash .quality/stop-validate.sh 2>/dev/null); rc=$?
 set -e
-[ "$rc1" = 2 ] && [ "$rc" = 2 ] && [ "$(lines "$WITNESS")" = 2 ] \
+[ "$rc1" = 0 ] && [ "$rc" = 0 ] && [ "$(lines "$WITNESS")" = 2 ] \
   && ok "failing git status validates on every run" || bad "failing git status validates on every run" "rc1=$rc1 rc=$rc lines=$(lines "$WITNESS")"
 
 # --- Clean tree, npm runner: no runner, linter or test process starts ---
