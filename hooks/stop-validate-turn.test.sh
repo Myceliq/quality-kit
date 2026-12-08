@@ -28,15 +28,16 @@ hook() { # $1=dir to run the hook from, $2=payload → rc, err (stderr only)
 }
 lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 
-# --- Reproduces the defect: an unchanged dirty tree re-runs the full gate on every turn ---
+# --- A red run records no fingerprint (kit#160): an unchanged red tree is re-validated and blocks
+# again. The green arm below differs only in the recipe's exit status and is skipped. ---
 export WITNESS="$T/w1"
 mk "$T/r1" "$RED"; printf 'x' > "$T/r1/code.ts"
 hook "$T/r1" '{}'
 [ "$rc" = 2 ] && echo "$err" | grep -q 'validate:fast FAILED' && [ "$(lines "$WITNESS")" = 1 ] \
   && ok "first run on a dirty red tree blocks" || bad "first run on a dirty red tree blocks" "rc=$rc lines=$(lines "$WITNESS") err=$err"
 hook "$T/r1" '{}'
-[ "$rc" = 0 ] && [ -z "$err" ] && [ "$(lines "$WITNESS")" = 1 ] \
-  && ok "unchanged dirty tree is not re-validated" || bad "unchanged dirty tree is not re-validated" "rc=$rc lines=$(lines "$WITNESS") err=$err"
+[ "$rc" = 2 ] && echo "$err" | grep -q 'validate:fast FAILED' && [ "$(lines "$WITNESS")" = 2 ] \
+  && ok "unchanged red tree is re-validated and blocks again" || bad "unchanged red tree is re-validated and blocks again" "rc=$rc lines=$(lines "$WITNESS") err=$err"
 
 # --- The recorded fingerprint never shows in the working tree ---
 st=$(git -C "$T/r1" status --porcelain --untracked-files=all)
