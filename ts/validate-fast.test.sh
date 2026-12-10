@@ -31,7 +31,7 @@ cat >"$T/bin/npm" <<'EOF'
 #!/usr/bin/env bash
 echo "npm $*" >> "$NPM_LOG"
 # FAKE_UNMATCHED=1 models a changed-file list the formatter and linter both ignore (#164): oxfmt
-# 0.73 exits 2 and oxlint 1.95 exits 1 ("No files found to lint") unless the call carries
+# 0.67 (pins.json) exits 2 and oxlint 1.95 exits 1 ("No files found to lint") unless the call carries
 # --no-error-on-unmatched-pattern (measured 2026-12-10).
 if [ -n "${FAKE_UNMATCHED:-}" ] && [[ "$*" != *--no-error-on-unmatched-pattern* ]]; then
   case "$*" in
