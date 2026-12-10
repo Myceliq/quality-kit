@@ -294,6 +294,11 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   `ruleOverrides.burnDownSeeded: true` on any non-empty ledger (a legacy ledger counts as
   seeded with or without it, and emptying one must leave the marker behind); after that,
   an emptied ledger cannot be refilled at the same version and the marker cannot be removed.
+- `unitSelection.mergeGroup` — optional, never generated: `"full"` keeps the stamped CI's
+  merge-queue (`merge_group`) run on the full unit suite while pull requests still select
+  (#166), for a repo whose selection is not yet audited. Absent or `"select"` selects in the
+  queue as on a pull request; any other value, or a config that cannot be read, runs the full
+  `validate` there.
 - `ruleOverrides.permanent` — `rule → {level, why}`, never generated. `level` is
   `off` or `warn` (python: `off` only). A non-empty `why` is enforced.
 - `ruleOverrides.drift` — optional, never generated: `drift rule id → {level, why}`

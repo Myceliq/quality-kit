@@ -149,7 +149,15 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           case "$EVENT_NAME" in
-            pull_request | merge_group) ;;
+            pull_request) ;;
+            merge_group)
+              # #166: .quality-kit.json unitSelection.mergeGroup "full" keeps the merge queue
+              # on the full validate (a repo whose selection is not yet audited). Absent or
+              # "select" selects as on a pull request; any other value, or a config that
+              # cannot be read, runs the full validate.
+              queue="$(python3 -c 'import json; print((json.load(open(".quality-kit.json")).get("unitSelection") or {}).get("mergeGroup") or "select")' 2>/dev/null)" || queue=full
+              [ "$queue" = select ] || exec pnpm run validate
+              ;;
             *) exec pnpm run validate ;;
           esac
           base=""

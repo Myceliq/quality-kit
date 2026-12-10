@@ -162,6 +162,36 @@ fixture pnpm nextjs ok - src/a.ts
 step pull_request "$B"
 check "pull request runs only changed tests (pnpm variant)" zero "vitest run --changed $B"
 
+# --- #166: a repo may keep its merge queue on the full unit suite ----------------------
+queue_is() { # queue_is <W> <json for unitSelection, or RAW:<file text>>: rewrites W's .quality-kit.json
+  if [[ "$2" == RAW:* ]]; then printf '%s' "${2#RAW:}" > "$1/.quality-kit.json"; return; fi
+  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["unitSelection"]=json.loads(sys.argv[2]); json.dump(d, open(p, "w"))' \
+    "$1/.quality-kit.json" "$2"
+}
+fixture npm nextjs ok - src/a.ts; queue_is "$W" '{"mergeGroup": "full"}'
+step merge_group "$B"
+check "mergeGroup full: the merge queue runs the full unit suite" zero "vitest run"
+
+fixture pnpm nextjs ok - src/a.ts; queue_is "$W" '{"mergeGroup": "full"}'
+step merge_group "$B"
+check "mergeGroup full: the merge queue runs the full unit suite (pnpm variant)" zero "vitest run"
+
+fixture npm nextjs ok - src/a.ts; queue_is "$W" '{"mergeGroup": "full"}'
+step pull_request "$B"
+check "mergeGroup full: a pull request still selects" zero "vitest run --changed $B"
+
+fixture npm nextjs ok - src/a.ts; queue_is "$W" '{"mergeGroup": "select"}'
+step merge_group "$B"
+check "mergeGroup select: the merge queue selects" zero "vitest run --changed $B"
+
+fixture npm nextjs ok - src/a.ts; queue_is "$W" '{"mergeGroup": "Full "}'
+step merge_group "$B"
+check "mergeGroup with an unknown value runs the full unit suite" zero "vitest run"
+
+fixture npm nextjs ok - src/a.ts; queue_is "$W" 'RAW:{not json'
+step merge_group "$B"
+check "an unreadable .quality-kit.json runs the full unit suite in the queue" zero "vitest run"
+
 want_env="$(printf '%s\n' '          EVENT_NAME: ${{ github.event_name }}' \
   '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}')"
 for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
