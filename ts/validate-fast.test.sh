@@ -30,6 +30,15 @@ mkdir -p "$T/bin"
 cat >"$T/bin/npm" <<'EOF'
 #!/usr/bin/env bash
 echo "npm $*" >> "$NPM_LOG"
+# FAKE_UNMATCHED=1 models a changed-file list the formatter and linter both ignore (#164): oxfmt
+# 0.73 exits 2 and oxlint 1.95 exits 1 ("No files found to lint") unless the call carries
+# --no-error-on-unmatched-pattern (measured 2026-12-10).
+if [ -n "${FAKE_UNMATCHED:-}" ] && [[ "$*" != *--no-error-on-unmatched-pattern* ]]; then
+  case "$*" in
+    "run format:check --"*) exit 2 ;;
+    "run lint --"*) echo "No files found to lint. Please check your paths and ignore patterns."; exit 1 ;;
+  esac
+fi
 case "$*" in
   "run format:check"|"run format:check --"*) exit "${FAKE_FORMAT_RC:-0}" ;;
   "run lint"|"run lint --"*) exit "${FAKE_LINT_RC:-0}" ;;
@@ -130,6 +139,13 @@ for p in "${PROFILES[@]}"; do
     && ok "$p: failing covered test still fails, without the zero-collection message" \
     || bad "$p: failing covered test still fails, without the zero-collection message" "rc=$rc out=$out"
 
+  # #164: a change whose TS/JS files the formatter and linter all ignore (a re-stamp's own
+  # config files) is not refused for "no files found".
+  fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_UNMATCHED=1
+  [ "$rc" = 0 ] && ! has 'No files found to lint' \
+    && ok "$p: an all-ignored changed-file list passes format and lint (#164)" \
+    || bad "$p: an all-ignored changed-file list passes format and lint (#164)" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
+
   # #154: format:check and lint see only the changed TS/JS files; a docs-only change skips both.
   fixture R; echo more >> "$R/README.md"; run_fast "$R" "$FAST"
   [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = 'npm run typecheck' ] \
@@ -159,13 +175,13 @@ for p in "${PROFILES[@]}"; do
   # #154: one changed file is the only one format-checked and linted; #564: lint asks for errors
   # only (--quiet), errors still fail (rc above).
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST"
-  [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = $'npm run format:check -- src/sum.ts\nnpm run lint -- --quiet src/sum.ts\nnpm run typecheck' ] \
+  [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = $'npm run format:check -- --no-error-on-unmatched-pattern src/sum.ts\nnpm run lint -- --quiet --no-error-on-unmatched-pattern src/sum.ts\nnpm run typecheck' ] \
     && ok "$p: a one-file TS change lints and format-checks only that file" \
     || bad "$p: a one-file TS change lints and format-checks only that file" "rc=$rc npm=$(cat "$NPM_LOG")"
 
   fixture R; edit_sum "$R"; printf 'export const x = 1;\n' > "$R/src/extra.ts"; printf 'src/sum.ts\0' > "$T/staged"
   run_fast "$R" "$FAST" QK_STAGED_FILES="$T/staged"
-  [ "$(grep '^npm run lint' "$NPM_LOG")" = 'npm run lint -- --quiet src/sum.ts' ] \
+  [ "$(grep '^npm run lint' "$NPM_LOG")" = 'npm run lint -- --quiet --no-error-on-unmatched-pattern src/sum.ts' ] \
     && ok "$p: the pre-commit hook's staged list scopes the lint" \
     || bad "$p: the pre-commit hook's staged list scopes the lint" "rc=$rc npm=$(cat "$NPM_LOG")"
 
@@ -212,8 +228,8 @@ for p, validate in want.items():
     s = json.load(open(f"{d}/package-scripts.{p}.json"))
     f = s.get("validate:fast", "")
     fast.add(f)
-    if not f.startswith("bash .quality/run-changed.sh format:check && bash .quality/run-changed.sh lint --quiet && npm run typecheck && { out=$(vitest run --changed 2>&1);"):
-        problems.append(f"{p}: validate:fast must format-check and lint (--quiet) only the changed files, then typecheck (#154)")
+    if not f.startswith("bash .quality/run-changed.sh format:check --no-error-on-unmatched-pattern && bash .quality/run-changed.sh lint --quiet --no-error-on-unmatched-pattern && npm run typecheck && { out=$(vitest run --changed 2>&1);"):
+        problems.append(f"{p}: validate:fast must format-check and lint (--quiet) only the changed files, tolerating an all-ignored list, then typecheck (#154, #164)")
     for gone in ("ratchet.sh", "npm run lint -- --quiet &&", "npm run format:check &&"):
         if gone in f:
             problems.append(f"{p}: validate:fast still contains {gone!r} (#154)")
