@@ -168,7 +168,7 @@ A tree is validated once per change while it is green. After each green run the 
 records a fingerprint of the tree it validated (HEAD, the porcelain status, and
 the content of every path that status lists) in that tree's own git dir, and a
 later turn on an unchanged tree exits 0 without starting the runner. A red run records
-nothing, so an unchanged red tree is blocked on every turn end (until the one-round
+nothing, so a red tree is validated again on every turn end (until the one-round
 `stop_hook_active` release). When the
 fingerprint cannot be computed, the gate runs as before. At most one turn-end
 validate runs per project at a time: a hook that finds another one holding the
