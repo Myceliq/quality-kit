@@ -315,6 +315,12 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   default-everything sweep — sweeping the whole tree would silently count
   vendored/generated code. Not wired into stamped CI in v1; run it as an
   explicit CI step or locally.
+- `unitSelection.mergeGroup` — optional, TS profiles. `"select"` (the default
+  when absent) keeps merge-queue runs on `vitest run --changed <base>`, as pull
+  requests are; `"full"` runs the full unit suite on every merge-queue run.
+  Pull requests always select. Any other value, or a file that cannot be read
+  as one of these (not JSON, not an object, `unitSelection` not an object),
+  fails closed to the full suite on merge-queue runs.
 - `testQuarantine` — optional, never generated:
   `{"command": "<shell>", "entries": [{"test": "<classname>::<name>", "expires": "YYYY-MM-DD", "reason": "..."}]}`.
   The static drift pass enforces the shape: a non-empty `command`, a real
