@@ -188,6 +188,12 @@ fixture npm nextjs ok - src/a.ts; queue_is "$W" '{"mergeGroup": "Full "}'
 step merge_group "$B"
 check "mergeGroup with an unknown value runs the full unit suite" zero "vitest run"
 
+for v in '{"mergeGroup": ""}' '{"mergeGroup": null}' '{"mergeGroup": false}' 'false' '[]' '"select"'; do
+  fixture npm nextjs ok - src/a.ts; queue_is "$W" "$v"
+  step merge_group "$B"
+  check "unitSelection $v (falsy or not an object) runs the full unit suite in the queue" zero "vitest run"
+done
+
 fixture npm nextjs ok - src/a.ts; queue_is "$W" 'RAW:{not json'
 step merge_group "$B"
 check "an unreadable .quality-kit.json runs the full unit suite in the queue" zero "vitest run"

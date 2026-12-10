@@ -10,6 +10,8 @@ runner; CI differs only as noted under `validate`):
   to `npm run test:unit -- --changed <base>`, falling back to the full suite when
   the base is unavailable or has no shared history, the diff touches a file the
   selection cannot reliably track, or no tests are selected despite source changes.
+  A merge-queue run keeps the full chain when `.quality-kit.json` sets
+  `unitSelection.mergeGroup` to `"full"`, or to any value but `"select"`, or cannot be read.
   A failing selected run is not retried. A green PR check is not proof the full
   suite passed.
 - `validate:fast` (make: `validate-fast`) — repair loop: format:check → lint →
