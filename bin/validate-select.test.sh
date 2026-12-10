@@ -154,9 +154,12 @@ fixture npm nextjs ok - src/a.ts src/a.test.ts
 step pull_request "$B"
 check "pull request runs only changed tests (npm variant)" zero "vitest run --changed $B"
 
-fixture npm nextjs ok - src/a.ts
-step merge_group "$B"
-check "merge-queue run uses the merge group base sha" zero "vitest run --changed $B"
+# the stamped .quality-kit.json has no unitSelection key, so the merge queue still selects
+for variant in npm pnpm; do
+  fixture "$variant" nextjs ok - src/a.ts
+  step merge_group "$B"
+  check "$variant: merge-queue run uses the merge group base sha" zero "vitest run --changed $B"
+done
 
 fixture pnpm nextjs ok - src/a.ts
 step pull_request "$B"
@@ -251,6 +254,67 @@ if [ "$removed" = 1 ]; then
   check "negative control: without the vitest.config rule the same diff selects" zero "vitest run --changed $B"
 else
   bad "negative control: without the vitest.config rule the same diff selects" "removed $removed lines, want 1"
+fi
+
+# --- unitSelection.mergeGroup in the working checkout's .quality-kit.json ---------
+# Written into W after the clone, never into the diff: a diff touching .quality-kit.json
+# selects the full suite on its own and would mask the setting.
+merge_group_set() { # merge_group_set <value as JSON>: adds unitSelection.mergeGroup to W's stamp
+  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["unitSelection"]={"mergeGroup": json.loads(sys.argv[2])}; json.dump(d, open(p, "w"))' \
+    "$W/.quality-kit.json" "$1"
+}
+full_log="$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' 'vitest run' 'next build')"
+
+fixture npm nextjs ok - src/a.ts
+merge_group_set '"full"'
+step merge_group "$B"
+log_is "npm: merge group with mergeGroup \"full\" runs the whole validate" "$full_log"
+
+fixture pnpm nextjs ok - src/a.ts
+merge_group_set '"full"'
+step merge_group "$B"
+check "pnpm: merge group with mergeGroup \"full\" runs the full unit suite" zero "vitest run"
+
+for variant in npm pnpm; do
+  fixture "$variant" nextjs ok - src/a.ts
+  merge_group_set '"select"'
+  step merge_group "$B"
+  check "$variant: merge group with mergeGroup \"select\" still selects" zero "vitest run --changed $B"
+
+  fixture "$variant" nextjs ok - src/a.ts
+  merge_group_set '"full"'
+  step pull_request "$B"
+  check "$variant: pull request with mergeGroup \"full\" still selects" zero "vitest run --changed $B"
+done
+
+for C in '{not json' '[]' '{"unitSelection": "select"}' '{"unitSelection": {"mergeGroup": true}}' \
+         '{"unitSelection": {"mergeGroup": "fulll"}}'; do
+  fixture npm nextjs ok - src/a.ts
+  printf '%s\n' "$C" > "$W/.quality-kit.json"
+  step merge_group "$B"
+  log_is "npm: merge group with .quality-kit.json [$C] falls closed to the full suite" "$full_log"
+done
+
+fixture pnpm nextjs ok - src/a.ts
+printf '{not json\n' > "$W/.quality-kit.json"
+step merge_group "$B"
+check "pnpm: merge group with a malformed .quality-kit.json falls closed" zero "vitest run"
+
+fixture npm nextjs ok - src/a.ts
+rm "$W/.quality-kit.json"
+step merge_group "$B"
+check "merge group with no .quality-kit.json falls closed" zero "vitest run"
+
+# negative control: with the mergeGroup rule disarmed the same "full" fixture selects again
+fixture npm nextjs ok - src/a.ts
+merge_group_set '"full"'
+step_part "$W/.github/workflows/quality.yml" run > "$TMP/step.sh"
+sed 's/\[ "\$EVENT_NAME" = merge_group ]/false/' "$TMP/step.sh" > "$TMP/control.sh"
+if ! cmp -s "$TMP/step.sh" "$TMP/control.sh"; then
+  run_step "$TMP/control.sh" merge_group "$B"
+  check "negative control: without the mergeGroup rule a \"full\" merge group selects" zero "vitest run --changed $B"
+else
+  bad "negative control: without the mergeGroup rule a \"full\" merge group selects" "the rule was not found to disarm"
 fi
 
 fixture npm nextjs ok - src/a.ts
