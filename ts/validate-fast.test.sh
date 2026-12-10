@@ -57,7 +57,17 @@ fi
 echo "No test files found, exiting with code 0"
 exit 0
 EOF
-chmod +x "$T/bin/npm" "$T/bin/vitest"
+# node stand-in for the one `node -e` validate:fast runs: the probe that prints the maxWorkers the
+# project's own vitest config resolves to (real vitest prints `undefined` when it sets none). It
+# prints FAKE_CONFIG_WORKERS after FAKE_NODE_NOISE (a config that logs while it loads), and exits FAKE_NODE_RC (a probe that could not run). Anything else is refused.
+cat >"$T/bin/node" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in *'vitest/node'*) ;; *) exit 97 ;; esac
+[ "${FAKE_NODE_RC:-0}" = 0 ] || exit "$FAKE_NODE_RC"
+[ -z "${FAKE_NODE_NOISE:-}" ] || echo "$FAKE_NODE_NOISE"
+echo "${FAKE_CONFIG_WORKERS-undefined}"
+EOF
+chmod +x "$T/bin/npm" "$T/bin/vitest" "$T/bin/node"
 export NPM_LOG="$T/npm.log" VITEST_LOG="$T/vitest.log"
 export PATH="$T/bin:$PATH"
 unset QK_STAGED_FILES
@@ -116,9 +126,28 @@ for p in "${PROFILES[@]}"; do
   fi
 
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST"
-  [ "$rc" = 0 ] && has '✓ src/sum.test.ts (1 test)' && no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed' ] \
-    && ok "$p: unstaged edit runs vitest run --changed (no ref) and passes" \
-    || bad "$p: unstaged edit runs vitest run --changed (no ref) and passes" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  [ "$rc" = 0 ] && has '✓ src/sum.test.ts (1 test)' && no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
+    && ok "$p: unstaged edit runs vitest run --changed (no ref) bounded to 2 workers and passes" \
+    || bad "$p: unstaged edit runs vitest run --changed (no ref) bounded to 2 workers and passes" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+
+  # 2 is a ceiling, not a setting: vitest merges --maxWorkers over the project's config, so a
+  # configured 1 must reach vitest with no flag at all (the armed control, with real vitest, is in
+  # vitest-stub-crosscheck.test.sh).
+  for w in 1 2 8 undefined 0; do
+    want='run --changed --maxWorkers=2'; [ "$w" != 1 ] || want='run --changed'
+    fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_CONFIG_WORKERS="$w"
+    [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = "$want" ] \
+      && ok "$p: a config resolving to maxWorkers $w runs vitest as '$want'" \
+      || bad "$p: a config resolving to maxWorkers $w runs vitest as '$want'" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  done
+  fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_CONFIG_WORKERS=1 FAKE_NODE_NOISE='loading config'
+  [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed' ] \
+    && ok "$p: a config that logs while loading still resolves to its maxWorkers 1" \
+    || bad "$p: a config that logs while loading still resolves to its maxWorkers 1" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_NODE_RC=1
+  [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
+    && ok "$p: a probe that cannot run falls back to 2 workers" \
+    || bad "$p: a probe that cannot run falls back to 2 workers" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
 
   fixture R; edit_sum "$R"; git -C "$R" add src/sum.ts; run_fast "$R" "$FAST"
   [ "$rc" = 0 ] && no_tc \
@@ -178,7 +207,7 @@ for p in "${PROFILES[@]}"; do
   # nothing, and that is still the loud failure; with a base-ref config it has tests to run, and
   # the script must run them and exit with vitest's status, whatever `git status` says.
   fixture R; commit_sum "$R"; run_fast "$R" "$FAST"
-  [ "$rc" != 0 ] && ! no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed' ] \
+  [ "$rc" != 0 ] && ! no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
     && ok "$p: committed change on a clean tree with the stock provider fails on vitest's zero collection" \
     || bad "$p: committed change on a clean tree with the stock provider fails on vitest's zero collection" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
 
@@ -212,7 +241,7 @@ for p, validate in want.items():
     s = json.load(open(f"{d}/package-scripts.{p}.json"))
     f = s.get("validate:fast", "")
     fast.add(f)
-    if not f.startswith("bash .quality/run-changed.sh format:check && bash .quality/run-changed.sh lint --quiet && npm run typecheck && { out=$(vitest run --changed 2>&1);"):
+    if not f.startswith("bash .quality/run-changed.sh format:check && bash .quality/run-changed.sh lint --quiet && npm run typecheck && { w=$(node -e "):
         problems.append(f"{p}: validate:fast must format-check and lint (--quiet) only the changed files, then typecheck (#154)")
     for gone in ("ratchet.sh", "npm run lint -- --quiet &&", "npm run format:check &&"):
         if gone in f:
