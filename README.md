@@ -320,6 +320,12 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   default-everything sweep — sweeping the whole tree would silently count
   vendored/generated code. Not wired into stamped CI in v1; run it as an
   explicit CI step or locally.
+- `unitSelection.mergeGroup` — optional, TS profiles. `"select"` (the default
+  when absent) keeps merge-queue runs on `vitest run --changed <base>`, as pull
+  requests are; `"full"` runs the full unit suite on every merge-queue run.
+  Pull requests always select. Any other value, or a file that cannot be read
+  as one of these (not JSON, not an object, `unitSelection` not an object),
+  fails closed to the full suite on merge-queue runs.
 - `testQuarantine` — optional, never generated:
   `{"command": "<shell>", "entries": [{"test": "<classname>::<name>", "expires": "YYYY-MM-DD", "reason": "..."}]}`.
   The static drift pass enforces the shape: a non-empty `command`, a real
@@ -649,7 +655,10 @@ stamp PR — most of them BLOCK a green stamp.
 - **The ts `validate:fast` format-checks and lints only the changed TS/JS files.**
   It runs `format:check` and `lint --quiet` through `.quality/run-changed.sh`
   (stamped from `bin/run-changed.sh`), which passes the changed TS/JS files to one
-  `npm run <script> -- … <file…>` call and skips it when there are none. Changed
+  `npm run <script> -- … <file…>` call and skips it when there are none. The lint
+  call also passes `--no-error-on-unmatched-pattern`, so a change whose changed TS/JS
+  files are all lint-ignored (oxlint's own config, say) is not refused with oxlint's
+  "No files found to lint" (#164); `format:check` does not take it. Changed
   means the pre-commit hook's staged list when it hands one over (`QK_STAGED_FILES`),
   otherwise staged, unstaged and untracked files against `HEAD`; a list that cannot
   be computed falls back to the whole repo, never to "nothing changed". It no longer

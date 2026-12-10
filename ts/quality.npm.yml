@@ -132,6 +132,14 @@ jobs:
               ;;
             *) exec npm run validate ;;
           esac
+          # A merge-queue run selects only while .quality-kit.json's unitSelection.mergeGroup
+          # is absent or "select". "full", any other value, or a file that cannot be
+          # read as such runs the full unit suite: an unreadable setting fails closed.
+          if [ "$EVENT_NAME" = merge_group ] \
+            && ! python3 -c "import json, sys; sys.exit(json.load(open('.quality-kit.json')).get('unitSelection', {}).get('mergeGroup', 'select') != 'select')" 2>/dev/null; then
+            echo "Validate: unitSelection.mergeGroup in .quality-kit.json is not \"select\": running the full unit suite"
+            BASE_SHA=""
+          fi
           base=""
           changed=""
           unshallow=""
