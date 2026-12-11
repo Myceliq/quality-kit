@@ -139,6 +139,12 @@ print(h.hexdigest())
   [ "$(cat "$fp_file" 2>/dev/null)" = "$fp" ] && exit 0
 fi
 
+stop_hook_active() { # prints True when the payload says this stop was already blocked once
+  printf '%s' "$payload" | python3 -c "import json,sys
+try: print(json.load(sys.stdin).get('stop_hook_active',False))
+except Exception: print(False)" 2>/dev/null
+}
+
 if runner="$(python3 -c '
 import json, sys
 try:
@@ -159,9 +165,10 @@ except Exception:
   esac
   # One validate per project at a time (all trees share one git common dir). fd 9 holds a flock(2)
   # on a file in that dir until this hook exits, whatever the result; the runner gets fd 9 closed
-  # so nothing it leaves behind can keep the lock. A busy lock skips and records no fingerprint, so
-  # this tree validates on its next run. A lock that cannot be opened or taken for any other reason
-  # runs the gate unlocked, as before.
+  # so nothing it leaves behind can keep the lock. A busy lock does not wait: it blocks the turn
+  # (this tree went unvalidated) and records no fingerprint, released like a red run after one
+  # blocked round (kit#172). A lock that cannot be opened or taken for any other reason runs the
+  # gate unlocked, as before.
   if { exec 9>>"$own/quality-kit-validate.lock"; } 2>/dev/null; then
     python3 -c '
 import fcntl, sys
@@ -171,8 +178,12 @@ except BlockingIOError:
     sys.exit(3)
 ' 2>/dev/null
     if [ $? -eq 3 ]; then
-      echo "[quality-kit] another validate:fast is running for this project — skipping the turn-end gate." >&2
-      exit 0
+      if [ "$(stop_hook_active)" = "True" ]; then
+        echo "[quality-kit] another validate:fast is still running for this project after a blocked round — releasing stop; pre-commit and CI will gate." >&2
+        exit 0
+      fi
+      echo "[quality-kit] another validate:fast is running for this project — could not validate this tree; run validate:fast yourself before ending the turn." >&2
+      exit 2
     fi
   fi
   out="$("${cmd[@]}" 2>&1 9>&-)"; status=$?
@@ -185,10 +196,7 @@ else
 fi
 [ "$status" -eq 0 ] && exit 0
 
-active="$(printf '%s' "$payload" | python3 -c "import json,sys
-try: print(json.load(sys.stdin).get('stop_hook_active',False))
-except Exception: print(False)" 2>/dev/null)"
-if [ "$active" = "True" ]; then
+if [ "$(stop_hook_active)" = "True" ]; then
   echo "[quality-kit] validate:fast still red after a blocked round — releasing stop; pre-commit and CI will gate." >&2
   exit 0
 fi

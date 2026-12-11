@@ -135,26 +135,47 @@ set +e; (cd "$T/c" && echo '{}' | PATH="$T/cbin:$PATH" bash .quality/stop-valida
   && ok "clean tree starts no runner, linter or test process" \
   || bad "clean tree starts no runner, linter or test process" "rc=$rc log=$(cat "$T/clean-log" 2>/dev/null)"
 
-# --- A second hook in the same project skips while the first is validating ---
-mk "$T/A" 'touch started; i=0; while [ ! -e "$$RELEASE" ] && [ $$i -lt 300 ]; do sleep 0.1; i=$$((i+1)); done; exit 0'
+# --- A second hook in the same project blocks the turn while the first is validating (kit#172) ---
+HOLDER='touch started; i=0; while [ ! -e "$$RELEASE" ] && [ $$i -lt 300 ]; do sleep 0.1; i=$$((i+1)); done; exit 0'
+mk "$T/A" "$HOLDER"
 git -C "$T/A" worktree add -q --detach "$T/B"
 printf 'x' > "$T/A/code.ts"; printf 'x' > "$T/B/code.ts"
 (cd "$T/A" && echo '{}' | bash .quality/stop-validate.sh >/dev/null 2>&1) & apid=$!
 for _ in $(seq 300); do [ -e "$T/A/started" ] && break; sleep 0.1; done
 hook "$T/B" "{\"cwd\":\"$T/B\"}"
 released=$([ -e "$RELEASE" ] && echo yes || echo no)
-[ "$rc" = 0 ] && [ "$released" = no ] && [ ! -e "$T/B/started" ] \
-  && [ "$err" = '[quality-kit] another validate:fast is running for this project — skipping the turn-end gate.' ] \
-  && ok "a second hook in the same project skips while the first validates" \
-  || bad "a second hook in the same project skips while the first validates" "rc=$rc released=$released err=$err"
+[ "$rc" = 2 ] && [ "$released" = no ] && [ ! -e "$T/B/started" ] \
+  && [ "$err" = '[quality-kit] another validate:fast is running for this project — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a second hook in the same project blocks while the first validates" \
+  || bad "a second hook in the same project blocks while the first validates" "rc=$rc released=$released err=$err"
+
+# --- A busy-lock block records no fingerprint ---
+[ ! -e "$(git -C "$T/B" rev-parse --absolute-git-dir)/quality-kit-stop-fingerprint" ] \
+  && ok "a busy-lock block records no fingerprint" || bad "a busy-lock block records no fingerprint" "record exists"
 touch "$RELEASE"
 set +e; wait "$apid"; arc=$?; set -e
 [ "$arc" = 0 ] && ok "the holding hook exits 0 after release" || bad "the holding hook exits 0 after release" "rc=$arc"
 
-# --- A skipped tree validates on its next run ---
+# --- A blocked tree validates once the lock is free ---
 hook "$T/B" "{\"cwd\":\"$T/B\"}"
 [ "$rc" = 0 ] && [ -e "$T/B/started" ] \
-  && ok "a skipped tree validates on its next run" || bad "a skipped tree validates on its next run" "rc=$rc err=$err"
+  && ok "a blocked tree validates once the lock is free" || bad "a blocked tree validates once the lock is free" "rc=$rc err=$err"
+
+# --- Busy lock with stop_hook_active true releases the stop ---
+rm -f "$RELEASE"
+mk "$T/A2" "$HOLDER"
+git -C "$T/A2" worktree add -q --detach "$T/B2"
+printf 'x' > "$T/A2/code.ts"; printf 'x' > "$T/B2/code.ts"
+(cd "$T/A2" && echo '{}' | bash .quality/stop-validate.sh >/dev/null 2>&1) & apid=$!
+for _ in $(seq 300); do [ -e "$T/A2/started" ] && break; sleep 0.1; done
+hook "$T/B2" "{\"cwd\":\"$T/B2\",\"stop_hook_active\":true}"
+[ "$rc" = 0 ] && [ ! -e "$T/B2/started" ] \
+  && [ "$err" = '[quality-kit] another validate:fast is still running for this project after a blocked round — releasing stop; pre-commit and CI will gate.' ] \
+  && [ ! -e "$(git -C "$T/B2" rev-parse --absolute-git-dir)/quality-kit-stop-fingerprint" ] \
+  && ok "busy lock with stop_hook_active true releases the stop" \
+  || bad "busy lock with stop_hook_active true releases the stop" "rc=$rc err=$err"
+touch "$RELEASE"
+set +e; wait "$apid"; set -e
 
 # --- The lock is released after a red run ---
 export WITNESS="$T/w7"
