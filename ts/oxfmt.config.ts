@@ -18,5 +18,10 @@ export default defineConfig({
     "**/*.jsonc",
     "**/*.yaml",
     "**/*.yml",
+    // The stamped quality.yml checks the kit out INSIDE the repo, at
+    // .quality-kit-src/, so format:check would judge the kit's files by the
+    // repo's oxfmt: booking-platform's oxfmt 0.73 formats TOML and failed on
+    // the kit's py/ruff.toml. The oxlint configs ignore the same path.
+    ".quality-kit-src/**",
   ],
 });
