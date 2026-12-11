@@ -159,20 +159,35 @@ except Exception:
   esac
   # One validate per project at a time (all trees share one git common dir). fd 9 holds a flock(2)
   # on a file in that dir until this hook exits, whatever the result; the runner gets fd 9 closed
-  # so nothing it leaves behind can keep the lock. A busy lock skips and records no fingerprint, so
-  # this tree validates on its next run. A lock that cannot be opened or taken for any other reason
-  # runs the gate unlocked, as before.
+  # so nothing it leaves behind can keep the lock. A busy lock is waited on for QK_STOP_LOCK_WAIT
+  # seconds (default 30, under the stamped Stop hook's 120s timeout). Still busy, the turn is
+  # BLOCKED unvalidated (kit#172: exiting 0 let a red tree end its turn), with the same one-round
+  # stop_hook_active release as a red run, and no fingerprint is recorded. A lock that cannot be
+  # opened or taken for any other reason runs the gate unlocked, as before.
   if { exec 9>>"$own/quality-kit-validate.lock"; } 2>/dev/null; then
+    wait_s="${QK_STOP_LOCK_WAIT:-30}"
+    [[ "$wait_s" =~ ^[0-9]+$ ]] || wait_s=30
     python3 -c '
-import fcntl, sys
-try:
-    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    sys.exit(3)
-' 2>/dev/null
+import fcntl, sys, time
+deadline = time.monotonic() + int(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(3)
+        time.sleep(0.2)
+' "$wait_s" 2>/dev/null
     if [ $? -eq 3 ]; then
-      echo "[quality-kit] another validate:fast is running for this project — skipping the turn-end gate." >&2
-      exit 0
+      if printf '%s' "$payload" | python3 -c "import json,sys
+try: sys.exit(0 if json.load(sys.stdin).get('stop_hook_active') is True else 1)
+except Exception: sys.exit(1)" 2>/dev/null; then
+        echo "[quality-kit] validate lock still busy after a blocked round — releasing stop unvalidated; pre-commit and CI will gate." >&2
+        exit 0
+      fi
+      echo "[quality-kit] another validate:fast held this project's lock for ${wait_s}s — this tree was NOT validated. Run validate:fast yourself before ending the turn." >&2
+      exit 2
     fi
   fi
   out="$("${cmd[@]}" 2>&1 9>&-)"; status=$?

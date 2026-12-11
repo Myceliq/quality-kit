@@ -135,26 +135,38 @@ set +e; (cd "$T/c" && echo '{}' | PATH="$T/cbin:$PATH" bash .quality/stop-valida
   && ok "clean tree starts no runner, linter or test process" \
   || bad "clean tree starts no runner, linter or test process" "rc=$rc log=$(cat "$T/clean-log" 2>/dev/null)"
 
-# --- A second hook in the same project skips while the first is validating ---
+# --- A second hook in the same project never validates alongside the first (kit#172) ---
+# The holder (A) validates until $RELEASE exists. While it holds the lock, B is never validated in
+# parallel: a wait that runs out BLOCKS the turn (exit 2), never exits 0 unvalidated, with the
+# usual one-round stop_hook_active release; a lock freed within the wait is taken and B validates.
 mk "$T/A" 'touch started; i=0; while [ ! -e "$$RELEASE" ] && [ $$i -lt 300 ]; do sleep 0.1; i=$$((i+1)); done; exit 0'
 git -C "$T/A" worktree add -q --detach "$T/B"
 printf 'x' > "$T/A/code.ts"; printf 'x' > "$T/B/code.ts"
 (cd "$T/A" && echo '{}' | bash .quality/stop-validate.sh >/dev/null 2>&1) & apid=$!
 for _ in $(seq 300); do [ -e "$T/A/started" ] && break; sleep 0.1; done
-hook "$T/B" "{\"cwd\":\"$T/B\"}"
+QK_STOP_LOCK_WAIT=1 hook "$T/B" "{\"cwd\":\"$T/B\"}"
 released=$([ -e "$RELEASE" ] && echo yes || echo no)
-[ "$rc" = 0 ] && [ "$released" = no ] && [ ! -e "$T/B/started" ] \
-  && [ "$err" = '[quality-kit] another validate:fast is running for this project — skipping the turn-end gate.' ] \
-  && ok "a second hook in the same project skips while the first validates" \
-  || bad "a second hook in the same project skips while the first validates" "rc=$rc released=$released err=$err"
+[ "$rc" = 2 ] && [ "$released" = no ] && [ ! -e "$T/B/started" ] \
+  && [ "$err" = "[quality-kit] another validate:fast held this project's lock for 1s — this tree was NOT validated. Run validate:fast yourself before ending the turn." ] \
+  && ok "a busy lock past the wait blocks the turn unvalidated" \
+  || bad "a busy lock past the wait blocks the turn unvalidated" "rc=$rc released=$released err=$err"
+QK_STOP_LOCK_WAIT=1 hook "$T/B" "{\"cwd\":\"$T/B\",\"stop_hook_active\":true}"
+[ "$rc" = 0 ] && [ ! -e "$T/B/started" ] \
+  && [ "$err" = '[quality-kit] validate lock still busy after a blocked round — releasing stop unvalidated; pre-commit and CI will gate.' ] \
+  && ok "a busy lock after a blocked round releases the stop" \
+  || bad "a busy lock after a blocked round releases the stop" "rc=$rc err=$err"
+set +e
+(cd "$T/B" && printf '%s' "{\"cwd\":\"$T/B\"}" | QK_STOP_LOCK_WAIT=25 bash .quality/stop-validate.sh >/dev/null 2>&1) & bpid=$!
+set -e
+sleep 1
+[ ! -e "$T/B/started" ] && ok "a waiting hook does not validate while the lock is held" \
+  || bad "a waiting hook does not validate while the lock is held" "B started before release"
 touch "$RELEASE"
-set +e; wait "$apid"; arc=$?; set -e
+set +e; wait "$apid"; arc=$?; wait "$bpid"; brc=$?; set -e
 [ "$arc" = 0 ] && ok "the holding hook exits 0 after release" || bad "the holding hook exits 0 after release" "rc=$arc"
-
-# --- A skipped tree validates on its next run ---
-hook "$T/B" "{\"cwd\":\"$T/B\"}"
-[ "$rc" = 0 ] && [ -e "$T/B/started" ] \
-  && ok "a skipped tree validates on its next run" || bad "a skipped tree validates on its next run" "rc=$rc err=$err"
+[ "$brc" = 0 ] && [ -e "$T/B/started" ] \
+  && ok "a lock freed within the wait is taken and the tree validates" \
+  || bad "a lock freed within the wait is taken and the tree validates" "rc=$brc"
 
 # --- The lock is released after a red run ---
 export WITNESS="$T/w7"
