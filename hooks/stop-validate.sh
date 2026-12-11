@@ -166,7 +166,9 @@ except Exception:
   # opened or taken for any other reason runs the gate unlocked, as before.
   if { exec 9>>"$own/quality-kit-validate.lock"; } 2>/dev/null; then
     wait_s="${QK_STOP_LOCK_WAIT:-30}"
-    [[ "$wait_s" =~ ^[0-9]+$ ]] || wait_s=30
+    [[ "$wait_s" =~ ^[0-9]{1,3}$ ]] || wait_s=30
+    # Capped well under the Stop hook's 120s timeout, so the wait ends in this hook's own exit 2.
+    [ "$wait_s" -le 90 ] || wait_s=90
     python3 -c '
 import fcntl, sys, time
 deadline = time.monotonic() + int(sys.argv[1])
