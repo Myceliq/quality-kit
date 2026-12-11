@@ -159,16 +159,35 @@ except Exception:
   esac
   # One validate per project at a time (all trees share one git common dir). fd 9 holds a flock(2)
   # on a file in that dir until this hook exits, whatever the result; the runner gets fd 9 closed
-  # so nothing it leaves behind can keep the lock. A busy lock is waited on for QK_STOP_LOCK_WAIT
-  # seconds (default 30, under the stamped Stop hook's 120s timeout). Still busy, the turn is
-  # BLOCKED unvalidated (kit#172: exiting 0 let a red tree end its turn), with the same one-round
-  # stop_hook_active release as a red run, and no fingerprint is recorded. A lock that cannot be
-  # opened or taken for any other reason runs the gate unlocked, as before.
+  # so nothing it leaves behind can keep the lock. A lock that cannot be opened or taken for any
+  # other reason runs the gate unlocked, as before.
+  #
+  # One deadline, QK_STOP_BUDGET seconds from hook start (default 105, at most 110; with the kill's
+  # 2s grace that stays under the stamped Stop hook's 120s timeout), covers BOTH the lock wait and
+  # the validate run (kit#172).
+  # Past it the runtime would kill this hook, and a killed hook ends the turn unvalidated, which is
+  # the failure this closes. A busy lock is waited on for QK_STOP_LOCK_WAIT seconds (default 30)
+  # or until the deadline, whichever is sooner. A validate still running at the deadline is
+  # killed with its whole process group. Either way the turn is BLOCKED unvalidated, with the same
+  # one-round stop_hook_active release as a red run, and no fingerprint is recorded.
+  unvalidated() {  # $1 = why this tree was not validated
+    if printf '%s' "$payload" | python3 -c "import json,sys
+try: sys.exit(0 if json.load(sys.stdin).get('stop_hook_active') is True else 1)
+except Exception: sys.exit(1)" 2>/dev/null; then
+      echo "[quality-kit] $1 again after a blocked round — releasing stop unvalidated; pre-commit and CI will gate." >&2
+      exit 0
+    fi
+    echo "[quality-kit] $1 — this tree was NOT validated. Run validate:fast yourself before ending the turn." >&2
+    exit 2
+  }
+  budget="${QK_STOP_BUDGET:-105}"
+  [[ "$budget" =~ ^[0-9]{1,3}$ ]] || budget=105
+  [ "$budget" -le 110 ] || budget=110
+  wait_s="${QK_STOP_LOCK_WAIT:-30}"
+  [[ "$wait_s" =~ ^[0-9]{1,3}$ ]] || wait_s=30
+  [ "$wait_s" -le $((budget - SECONDS)) ] || wait_s=$((budget - SECONDS))
+  [ "$wait_s" -ge 0 ] || wait_s=0
   if { exec 9>>"$own/quality-kit-validate.lock"; } 2>/dev/null; then
-    wait_s="${QK_STOP_LOCK_WAIT:-30}"
-    [[ "$wait_s" =~ ^[0-9]{1,3}$ ]] || wait_s=30
-    # Capped well under the Stop hook's 120s timeout, so the wait ends in this hook's own exit 2.
-    [ "$wait_s" -le 90 ] || wait_s=90
     python3 -c '
 import fcntl, sys, time
 deadline = time.monotonic() + int(sys.argv[1])
@@ -181,18 +200,32 @@ while True:
             sys.exit(3)
         time.sleep(0.2)
 ' "$wait_s" 2>/dev/null
-    if [ $? -eq 3 ]; then
-      if printf '%s' "$payload" | python3 -c "import json,sys
-try: sys.exit(0 if json.load(sys.stdin).get('stop_hook_active') is True else 1)
-except Exception: sys.exit(1)" 2>/dev/null; then
-        echo "[quality-kit] validate lock still busy after a blocked round — releasing stop unvalidated; pre-commit and CI will gate." >&2
-        exit 0
-      fi
-      echo "[quality-kit] another validate:fast held this project's lock for ${wait_s}s — this tree was NOT validated. Run validate:fast yourself before ending the turn." >&2
-      exit 2
-    fi
+    [ $? -ne 3 ] || unvalidated "another validate:fast held this project's lock for ${wait_s}s"
   fi
-  out="$("${cmd[@]}" 2>&1 9>&-)"; status=$?
+  left=$((budget - SECONDS))
+  [ "$left" -gt 0 ] || unvalidated "the turn-end budget (${budget}s) ran out before validate:fast could start"
+  # Exit 124 means the deadline killed the run.
+  out="$(python3 -c '
+import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    rc = p.wait(timeout=int(sys.argv[1]))
+    sys.exit(rc if rc >= 0 else 128 - rc)
+except subprocess.TimeoutExpired:
+    # TERM, at most 2s of grace, then KILL the whole group whether or not the leader has gone:
+    # a descendant that ignores TERM must not outlive the hook.
+    for sig, grace in ((signal.SIGTERM, 2), (signal.SIGKILL, None)):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            p.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+    sys.exit(124)
+' "$left" "${cmd[@]}" 2>&1 9>&-)"; status=$?
+  [ "$status" -ne 124 ] || unvalidated "validate:fast did not finish within the turn-end budget (${budget}s)"
   # Only a green run is recorded; a red tree must keep blocking. Best-effort: if it cannot be
   # written, the next run on this tree simply validates.
   [ "$status" -ne 0 ] || [ -z "$fp_file" ] || printf '%s\n' "$fp" 2>/dev/null > "$fp_file"
