@@ -194,21 +194,24 @@ except BlockingIOError:
   # stop_hook_active release as a red run. No fingerprint is recorded.
   budget="${QK_STOP_BUDGET:-105}"
   [[ "$budget" =~ ^[0-9]{1,3}$ ]] || budget=105
+  budget=$((10#$budget))  # base 10: a zero-padded 08 is not octal
   [ "$budget" -le 110 ] || budget=110
   left=$((budget - SECONDS))
   if [ "$left" -le 0 ]; then
     out=""; status=124
   else
-    # Exit 124 means the deadline killed the run.
+    # Exit 124 means the deadline expired; the run's own 124 is reported as 1 (still red, output
+    # kept). The deadline covers the run's output too: the wrapper reads it to EOF itself, so a
+    # descendant left holding the pipe after the runner exits is an overrun, not a hang of `$(...)`.
     out="$(python3 -c '
 import os, signal, subprocess, sys
-p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+p = subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     start_new_session=True)
 try:
-    rc = p.wait(timeout=int(sys.argv[1]))
-    sys.exit(rc if rc >= 0 else 128 - rc)
+    data, _ = p.communicate(timeout=int(sys.argv[1]))
 except subprocess.TimeoutExpired:
     # TERM, at most 2s of grace, then KILL the whole group whether or not the leader has gone:
-    # a descendant that ignores TERM must not outlive the hook.
+    # a descendant that ignores TERM must not outlive the hook. The pipe is not drained again.
     for sig, grace in ((signal.SIGTERM, 2), (signal.SIGKILL, None)):
         try:
             os.killpg(p.pid, sig)
@@ -219,6 +222,9 @@ except subprocess.TimeoutExpired:
         except subprocess.TimeoutExpired:
             pass
     sys.exit(124)
+sys.stdout.buffer.write(data)
+rc = p.returncode
+sys.exit(128 - rc if rc < 0 else (1 if rc == 124 else rc))
 ' "$left" "${cmd[@]}" 2>&1 9>&-)"; status=$?
   fi
   if [ "$status" -eq 124 ]; then
