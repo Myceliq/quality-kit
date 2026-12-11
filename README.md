@@ -173,8 +173,9 @@ nothing, so a red tree is validated again on every turn end (until the one-round
 fingerprint cannot be computed, the gate runs as before. At most one turn-end
 validate runs per project at a time: a hook that finds another one holding the
 project's lock (`flock` on `quality-kit-validate.lock` in the git common dir)
-exits 0 with one stderr line and records nothing, so that tree validates on its
-next turn.
+does not wait for it: it exits 2 on the busy lock, telling the agent to run
+validate:fast itself because this tree went unvalidated, and records nothing.
+Like a red run, it is released after one blocked round (`stop_hook_active`).
 
 ## The Codex turn-end gate (`hooks/codex-stop.sh`)
 
