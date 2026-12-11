@@ -186,7 +186,55 @@ except BlockingIOError:
       exit 2
     fi
   fi
-  out="$("${cmd[@]}" 2>&1 9>&-)"; status=$?
+  # The run is bounded by QK_STOP_BUDGET seconds from hook start (default 105, at most 110; with
+  # the kill's 2s grace that stays under the stamped Stop hook's 120s timeout, kit#174). Past the
+  # timeout the runtime kills this hook, and a killed Stop hook ends the turn unvalidated. So the
+  # run gets its own session and the time left; an overrun gets TERM, then KILL for its whole
+  # process group after at most 2s, and the turn is BLOCKED unvalidated with the same one-round
+  # stop_hook_active release as a red run. No fingerprint is recorded.
+  budget="${QK_STOP_BUDGET:-105}"
+  [[ "$budget" =~ ^[0-9]{1,3}$ ]] || budget=105
+  budget=$((10#$budget))  # base 10: a zero-padded 08 is not octal
+  [ "$budget" -le 110 ] || budget=110
+  left=$((budget - SECONDS))
+  if [ "$left" -le 0 ]; then
+    out=""; status=124
+  else
+    # Exit 124 means the deadline expired; the run's own 124 is reported as 1 (still red, output
+    # kept). The deadline covers the run's output too: the wrapper reads it to EOF itself, so a
+    # descendant left holding the pipe after the runner exits is an overrun, not a hang of `$(...)`.
+    out="$(python3 -c '
+import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     start_new_session=True)
+try:
+    data, _ = p.communicate(timeout=int(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    # TERM, at most 2s of grace, then KILL the whole group whether or not the leader has gone:
+    # a descendant that ignores TERM must not outlive the hook. The pipe is not drained again.
+    for sig, grace in ((signal.SIGTERM, 2), (signal.SIGKILL, None)):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            p.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+    sys.exit(124)
+sys.stdout.buffer.write(data)
+rc = p.returncode
+sys.exit(128 - rc if rc < 0 else (1 if rc == 124 else rc))
+' "$left" "${cmd[@]}" 2>&1 9>&-)"; status=$?
+  fi
+  if [ "$status" -eq 124 ]; then
+    if [ "$(stop_hook_active)" = "True" ]; then
+      echo "[quality-kit] validate:fast overran the turn-end budget (${budget}s) again after a blocked round — releasing stop; pre-commit and CI will gate." >&2
+      exit 0
+    fi
+    echo "[quality-kit] validate:fast did not finish within the turn-end budget (${budget}s) — could not validate this tree; run validate:fast yourself before ending the turn." >&2
+    exit 2
+  fi
   # Only a green run is recorded; a red tree must keep blocking. Best-effort: if it cannot be
   # written, the next run on this tree simply validates.
   [ "$status" -ne 0 ] || [ -z "$fp_file" ] || printf '%s\n' "$fp" 2>/dev/null > "$fp_file"

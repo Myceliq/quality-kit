@@ -176,6 +176,13 @@ project's lock (`flock` on `quality-kit-validate.lock` in the git common dir)
 does not wait for it: it exits 2 on the busy lock, telling the agent to run
 validate:fast itself because this tree went unvalidated, and records nothing.
 Like a red run, it is released after one blocked round (`stop_hook_active`).
+The run itself is bounded: `QK_STOP_BUDGET` seconds from the hook's start
+(default 105, at most 110; with the kill's 2 s grace that stays under the Stop
+hook's 120 s timeout). A run still going at the deadline gets TERM, then KILL for
+its whole process group after at most 2 s, and the hook **blocks the turn**
+(exit 2), saying the tree went unvalidated. A Stop hook the runtime kills at its
+timeout would end the turn unvalidated instead (kit#174). Like a red run, an
+overrun is released after one blocked round.
 
 ## The Codex turn-end gate (`hooks/codex-stop.sh`)
 

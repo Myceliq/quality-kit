@@ -177,6 +177,72 @@ hook "$T/B2" "{\"cwd\":\"$T/B2\",\"stop_hook_active\":true}"
 touch "$RELEASE"
 set +e; wait "$apid"; set -e
 
+# --- A validate:fast slower than the budget blocks the turn and is killed (kit#174) ---
+# Without the deadline the runtime kills the hook at 120s and the turn ends unvalidated. The
+# background child ignores TERM, so only the group-wide KILL stops it writing "late".
+export WITNESS="$T/w10"
+mk "$T/r10" '( trap "" TERM; sleep 8; echo late >> "$$WITNESS" ) & echo start >> "$$WITNESS"; sleep 8; echo end >> "$$WITNESS"'
+printf 'x' > "$T/r10/code.ts"
+t0=$(date +%s)
+QK_STOP_BUDGET=3 hook "$T/r10" '{}'
+took=$(( $(date +%s) - t0 ))
+[ "$rc" = 2 ] && [ "$took" -le 6 ] \
+  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (3s) — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a validate slower than the budget blocks the turn" \
+  || bad "a validate slower than the budget blocks the turn" "rc=$rc took=${took}s err=$err"
+sleep 7
+[ "$(cat "$WITNESS" 2>/dev/null)" = start ] \
+  && ok "the overrunning validate's process group is killed" \
+  || bad "the overrunning validate's process group is killed" "witness=$(tr '\n' ' ' < "$WITNESS")"
+QK_STOP_BUDGET=3 hook "$T/r10" '{"stop_hook_active":true}'
+[ "$rc" = 0 ] \
+  && [ "$err" = '[quality-kit] validate:fast overran the turn-end budget (3s) again after a blocked round — releasing stop; pre-commit and CI will gate.' ] \
+  && ok "an overrun after a blocked round releases the stop" \
+  || bad "an overrun after a blocked round releases the stop" "rc=$rc err=$err"
+# A budget already spent at the run's start is an overrun too, not a pass, and starts nothing.
+export WITNESS="$T/w11"
+QK_STOP_BUDGET=0 hook "$T/r10" '{}'
+[ "$rc" = 2 ] && [ ! -e "$WITNESS" ] \
+  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (0s) — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a spent budget blocks the turn without starting the run" \
+  || bad "a spent budget blocks the turn without starting the run" "rc=$rc started=$([ -e "$WITNESS" ] && echo yes || echo no) err=$err"
+
+# --- A runner that exits but leaves a child holding its output is an overrun, not a hang ---
+# The child keeps stdout open past the budget; without the wrapper reading to EOF itself, the
+# hook's `$(...)` waits for it and the runtime's timeout ends the turn unvalidated.
+export WITNESS="$T/w12"
+mk "$T/r12" 'sleep 8 & echo ran >> "$$WITNESS"; exit 0'
+printf 'x' > "$T/r12/code.ts"
+t0=$(date +%s)
+QK_STOP_BUDGET=3 hook "$T/r12" '{}'
+took=$(( $(date +%s) - t0 ))
+[ "$rc" = 2 ] && [ "$took" -le 6 ] \
+  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (3s) — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a leaked child holding the output pipe is an overrun" \
+  || bad "a leaked child holding the output pipe is an overrun" "rc=$rc took=${took}s err=$err"
+
+# --- The run's own exit 124 is a red run with its output, not an overrun ---
+# make turns a recipe's 124 into its own 2, so this runner is a stub npm that exits 124 itself.
+mk "$T/r13" "$GREEN"
+printf '{"runner":"npm"}' > "$T/r13/.quality-kit.json"
+printf 'x' > "$T/r13/code.ts"
+mkdir -p "$T/bin124"
+printf '#!/usr/bin/env bash\necho own-124-output\nexit 124\n' > "$T/bin124/npm"
+chmod +x "$T/bin124/npm"
+PATH="$T/bin124:$PATH" hook "$T/r13" '{}'
+[ "$rc" = 2 ] && grep -q 'validate:fast FAILED' <<<"$err" && grep -q 'own-124-output' <<<"$err" \
+  && ok "a run exiting 124 itself is reported red with its output" \
+  || bad "a run exiting 124 itself is reported red with its output" "rc=$rc err=$err"
+
+# --- A zero-padded budget is read in base 10, not as octal ---
+export WITNESS="$T/w14"
+mk "$T/r14" "$GREEN"
+printf 'x' > "$T/r14/code.ts"
+QK_STOP_BUDGET=08 hook "$T/r14" '{}'
+[ "$rc" = 0 ] && [ "$(lines "$WITNESS")" = 1 ] \
+  && ok "a zero-padded budget validates normally" \
+  || bad "a zero-padded budget validates normally" "rc=$rc lines=$(lines "$WITNESS") err=$err"
+
 # --- The lock is released after a red run ---
 export WITNESS="$T/w7"
 mk "$T/r7" "$RED"
