@@ -135,59 +135,59 @@ set +e; (cd "$T/c" && echo '{}' | PATH="$T/cbin:$PATH" bash .quality/stop-valida
   && ok "clean tree starts no runner, linter or test process" \
   || bad "clean tree starts no runner, linter or test process" "rc=$rc log=$(cat "$T/clean-log" 2>/dev/null)"
 
-# --- A second hook in the same project never validates alongside the first (kit#172) ---
-# The holder (A) validates until $RELEASE exists. While it holds the lock, B is never validated in
-# parallel: a wait that runs out BLOCKS the turn (exit 2), never exits 0 unvalidated, with the
-# usual one-round stop_hook_active release; a lock freed within the wait is taken and B validates.
-mk "$T/A" 'touch started; i=0; while [ ! -e "$$RELEASE" ] && [ $$i -lt 300 ]; do sleep 0.1; i=$$((i+1)); done; exit 0'
+# --- A second hook in the same project blocks the turn while the first is validating (kit#172) ---
+HOLDER='touch started; i=0; while [ ! -e "$$RELEASE" ] && [ $$i -lt 300 ]; do sleep 0.1; i=$$((i+1)); done; exit 0'
+mk "$T/A" "$HOLDER"
 git -C "$T/A" worktree add -q --detach "$T/B"
 printf 'x' > "$T/A/code.ts"; printf 'x' > "$T/B/code.ts"
 (cd "$T/A" && echo '{}' | bash .quality/stop-validate.sh >/dev/null 2>&1) & apid=$!
 for _ in $(seq 300); do [ -e "$T/A/started" ] && break; sleep 0.1; done
-QK_STOP_LOCK_WAIT=1 hook "$T/B" "{\"cwd\":\"$T/B\"}"
+hook "$T/B" "{\"cwd\":\"$T/B\"}"
 released=$([ -e "$RELEASE" ] && echo yes || echo no)
 [ "$rc" = 2 ] && [ "$released" = no ] && [ ! -e "$T/B/started" ] \
-  && [ "$err" = "[quality-kit] another validate:fast held this project's lock for 1s — this tree was NOT validated. Run validate:fast yourself before ending the turn." ] \
-  && ok "a busy lock past the wait blocks the turn unvalidated" \
-  || bad "a busy lock past the wait blocks the turn unvalidated" "rc=$rc released=$released err=$err"
-QK_STOP_LOCK_WAIT=1 hook "$T/B" "{\"cwd\":\"$T/B\",\"stop_hook_active\":true}"
-[ "$rc" = 0 ] && [ ! -e "$T/B/started" ] \
-  && [ "$err" = "[quality-kit] another validate:fast held this project's lock for 1s again after a blocked round — releasing stop unvalidated; pre-commit and CI will gate." ] \
-  && ok "a busy lock after a blocked round releases the stop" \
-  || bad "a busy lock after a blocked round releases the stop" "rc=$rc err=$err"
-# The lock wait is cut to what is left of the shared budget, whatever QK_STOP_LOCK_WAIT says.
-t0=$(date +%s)
-QK_STOP_BUDGET=3 QK_STOP_LOCK_WAIT=60 hook "$T/B" "{\"cwd\":\"$T/B\"}"
-took=$(( $(date +%s) - t0 ))
-# Hook start-up counts against the budget, so the wait it reports is 0-3s, never QK_STOP_LOCK_WAIT.
-[ "$rc" = 2 ] && [ "$took" -le 6 ] && [ ! -e "$T/B/started" ] \
-  && [[ "$err" == "[quality-kit] another validate:fast held this project's lock for "[0-3]"s — this tree was NOT validated. Run validate:fast yourself before ending the turn." ]] \
-  && ok "the lock wait never outlasts the turn-end budget" \
-  || bad "the lock wait never outlasts the turn-end budget" "rc=$rc took=${took}s err=$err"
-set +e
-(cd "$T/B" && printf '%s' "{\"cwd\":\"$T/B\"}" | QK_STOP_LOCK_WAIT=25 bash .quality/stop-validate.sh >/dev/null 2>&1) & bpid=$!
-set -e
-sleep 1
-[ ! -e "$T/B/started" ] && ok "a waiting hook does not validate while the lock is held" \
-  || bad "a waiting hook does not validate while the lock is held" "B started before release"
-touch "$RELEASE"
-set +e; wait "$apid"; arc=$?; wait "$bpid"; brc=$?; set -e
-[ "$arc" = 0 ] && ok "the holding hook exits 0 after release" || bad "the holding hook exits 0 after release" "rc=$arc"
-[ "$brc" = 0 ] && [ -e "$T/B/started" ] \
-  && ok "a lock freed within the wait is taken and the tree validates" \
-  || bad "a lock freed within the wait is taken and the tree validates" "rc=$brc"
+  && [ "$err" = '[quality-kit] another validate:fast is running for this project — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a second hook in the same project blocks while the first validates" \
+  || bad "a second hook in the same project blocks while the first validates" "rc=$rc released=$released err=$err"
 
-# --- A validate:fast slower than the budget blocks the turn and is killed (kit#172) ---
-# Without the shared deadline the runtime kills the hook at 120s and the turn ends unvalidated.
+# --- A busy-lock block records no fingerprint ---
+[ ! -e "$(git -C "$T/B" rev-parse --absolute-git-dir)/quality-kit-stop-fingerprint" ] \
+  && ok "a busy-lock block records no fingerprint" || bad "a busy-lock block records no fingerprint" "record exists"
+touch "$RELEASE"
+set +e; wait "$apid"; arc=$?; set -e
+[ "$arc" = 0 ] && ok "the holding hook exits 0 after release" || bad "the holding hook exits 0 after release" "rc=$arc"
+
+# --- A blocked tree validates once the lock is free ---
+hook "$T/B" "{\"cwd\":\"$T/B\"}"
+[ "$rc" = 0 ] && [ -e "$T/B/started" ] \
+  && ok "a blocked tree validates once the lock is free" || bad "a blocked tree validates once the lock is free" "rc=$rc err=$err"
+
+# --- Busy lock with stop_hook_active true releases the stop ---
+rm -f "$RELEASE"
+mk "$T/A2" "$HOLDER"
+git -C "$T/A2" worktree add -q --detach "$T/B2"
+printf 'x' > "$T/A2/code.ts"; printf 'x' > "$T/B2/code.ts"
+(cd "$T/A2" && echo '{}' | bash .quality/stop-validate.sh >/dev/null 2>&1) & apid=$!
+for _ in $(seq 300); do [ -e "$T/A2/started" ] && break; sleep 0.1; done
+hook "$T/B2" "{\"cwd\":\"$T/B2\",\"stop_hook_active\":true}"
+[ "$rc" = 0 ] && [ ! -e "$T/B2/started" ] \
+  && [ "$err" = '[quality-kit] another validate:fast is still running for this project after a blocked round — releasing stop; pre-commit and CI will gate.' ] \
+  && [ ! -e "$(git -C "$T/B2" rev-parse --absolute-git-dir)/quality-kit-stop-fingerprint" ] \
+  && ok "busy lock with stop_hook_active true releases the stop" \
+  || bad "busy lock with stop_hook_active true releases the stop" "rc=$rc err=$err"
+touch "$RELEASE"
+set +e; wait "$apid"; set -e
+
+# --- A validate:fast slower than the budget blocks the turn and is killed (kit#174) ---
+# Without the deadline the runtime kills the hook at 120s and the turn ends unvalidated. The
+# background child ignores TERM, so only the group-wide KILL stops it writing "late".
 export WITNESS="$T/w10"
-# The background child ignores TERM, so only the group-wide KILL stops it writing "late".
 mk "$T/r10" '( trap "" TERM; sleep 8; echo late >> "$$WITNESS" ) & echo start >> "$$WITNESS"; sleep 8; echo end >> "$$WITNESS"'
 printf 'x' > "$T/r10/code.ts"
 t0=$(date +%s)
 QK_STOP_BUDGET=3 hook "$T/r10" '{}'
 took=$(( $(date +%s) - t0 ))
 [ "$rc" = 2 ] && [ "$took" -le 6 ] \
-  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (3s) — this tree was NOT validated. Run validate:fast yourself before ending the turn.' ] \
+  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (3s) — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
   && ok "a validate slower than the budget blocks the turn" \
   || bad "a validate slower than the budget blocks the turn" "rc=$rc took=${took}s err=$err"
 sleep 7
@@ -195,11 +195,16 @@ sleep 7
   && ok "the overrunning validate's process group is killed" \
   || bad "the overrunning validate's process group is killed" "witness=$(tr '\n' ' ' < "$WITNESS")"
 QK_STOP_BUDGET=3 hook "$T/r10" '{"stop_hook_active":true}'
-# Either budget message may fire (start-up can use the whole budget under load); both release.
 [ "$rc" = 0 ] \
-  && [[ "$err" == "[quality-kit] "*"turn-end budget (3s)"*" again after a blocked round — releasing stop unvalidated; pre-commit and CI will gate." ]] \
+  && [ "$err" = '[quality-kit] validate:fast overran the turn-end budget (3s) again after a blocked round — releasing stop; pre-commit and CI will gate.' ] \
   && ok "an overrun after a blocked round releases the stop" \
   || bad "an overrun after a blocked round releases the stop" "rc=$rc err=$err"
+# A budget already spent at the run's start is an overrun too, not a pass.
+QK_STOP_BUDGET=0 hook "$T/r10" '{}'
+[ "$rc" = 2 ] \
+  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (0s) — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a spent budget blocks the turn without starting the run" \
+  || bad "a spent budget blocks the turn without starting the run" "rc=$rc err=$err"
 
 # --- The lock is released after a red run ---
 export WITNESS="$T/w7"
