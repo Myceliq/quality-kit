@@ -150,6 +150,11 @@ jobs:
       # that defers its own pull-request run still meets the full Validate in the queue.
       # Event and branch arrive through GitHub's default environment, never as
       # expressions spliced into the script.
+      # Deferring push removes the only CI run of the FULL unit suite: pull requests
+      # and merge-queue runs select tests with `--changed`. A repo that lists push
+      # should set unitSelection.mergeGroup to "full", so the queue's run is the
+      # full-suite run, unless it accepts selected tests as its only CI run. Not
+      # enforced: whether that trade is acceptable is the repo's call.
       - name: Plan - defer Validate to the merge queue?
         id: defer
         env:

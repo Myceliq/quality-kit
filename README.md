@@ -343,7 +343,12 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   check wherever a queue is active, still validates every change before it
   merges; the drift gate, kit self-test, install and burn-down ratchet still run
   on every event. Use it when the queue's run makes the pull-request and push
-  runs repeat work.
+  runs repeat work. Deferring `push` removes the only CI run of the full unit
+  suite: pull requests and merge-queue runs select tests with `--changed`
+  unless `unitSelection.mergeGroup` is `"full"`. A repo that lists `push`
+  should therefore set `unitSelection.mergeGroup` to `"full"`, which makes the
+  queue's run the full-suite run, unless it accepts selected tests as its only
+  CI run. The kit does not enforce this.
 - `testQuarantine` — optional, never generated:
   `{"command": "<shell>", "entries": [{"test": "<classname>::<name>", "expires": "YYYY-MM-DD", "reason": "..."}]}`.
   The static drift pass enforces the shape: a non-empty `command`, a real
