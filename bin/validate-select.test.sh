@@ -355,35 +355,69 @@ step pull_request "$B"
 check "a failing full-suite fallback fails the step" nonzero "vitest run"
 
 # --- deferValidate: the plan step leaves Validate to the merge queue ------------------
-# The plan step runs against a stub gh whose GH_MODE picks the rules API answer; it logs
-# every call so a test can tell which branch was read, and whether the API was asked at all.
+# The plan step runs against a stub gh. GH_MODE picks the rules API answer, GH_RUNS the
+# answer of the workflow-runs endpoint; it logs every call so a test can tell which path was
+# read, and whether the API was asked at all. Like gh, it drops a `#...` fragment from the
+# path before answering, so a branch name sent unencoded is asked about as a shorter one.
 PLAN="Plan - defer Validate to the merge queue?"
 DEFERRED="Validate deferred to the merge queue"
+SHA=0123456789abcdef0123456789abcdef01234567
+RUNS_PATH="repos/o/r/actions/workflows/quality.yml/runs?head_sha=$SHA&event=merge_group&per_page=100"
 mkdir -p "$TMP/gh-bin"
 cat > "$TMP/gh-bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "gh $*" >> "$GH_LOG"
-case "$GH_MODE" in
-  active) echo '[{"type":"pull_request","parameters":{}},{"type":"merge_queue","parameters":{}}]' ;;
-  empty) echo '[]' ;;
-  garbage) echo 'not json {' ;;
-  other) echo '[{"type":"pull_request"},{"type":"required_status_checks"}]' ;;
-  object) echo '{"type":"merge_queue"}' ;;
-  # a refused read whose body would otherwise pass: only the exit status may decide
-  fail) echo '[{"type":"merge_queue"}]'; exit 1 ;;
+path="${2%%#*}"
+run() { printf '{"head_sha":"%s","event":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3" "$4"; }
+ok_run="$(run "$GITHUB_SHA" merge_group completed '"success"')"
+case "$path" in
+  */rules/branches/*)
+    case "$GH_MODE" in
+      active) echo '[{"type":"pull_request","parameters":{}},{"type":"merge_queue","parameters":{}}]' ;;
+      main-only) case "$path" in */branches/main) echo '[{"type":"merge_queue"}]' ;; *) echo '[]' ;; esac ;;
+      empty) echo '[]' ;;
+      garbage) echo 'not json {' ;;
+      other) echo '[{"type":"pull_request"},{"type":"required_status_checks"}]' ;;
+      object) echo '{"type":"merge_queue"}' ;;
+      # a refused read whose body would otherwise pass: only the exit status may decide
+      fail) echo '[{"type":"merge_queue"}]'; exit 1 ;;
+    esac ;;
+  */actions/workflows/quality.yml/runs*)
+    case "$GH_RUNS" in
+      success) echo "{\"total_count\":1,\"workflow_runs\":[$ok_run]}" ;;
+      two-success) echo "{\"total_count\":2,\"workflow_runs\":[$ok_run,$ok_run]}" ;;
+      none) echo '{"total_count":0,"workflow_runs":[]}' ;;
+      in-progress) echo "{\"total_count\":1,\"workflow_runs\":[$(run "$GITHUB_SHA" merge_group in_progress null)]}" ;;
+      # status decides on its own, even beside a conclusion that reads success
+      queued-success) echo "{\"total_count\":1,\"workflow_runs\":[$(run "$GITHUB_SHA" merge_group queued '"success"')]}" ;;
+      failure) echo "{\"total_count\":1,\"workflow_runs\":[$(run "$GITHUB_SHA" merge_group completed '"failure"')]}" ;;
+      cancelled) echo "{\"total_count\":1,\"workflow_runs\":[$(run "$GITHUB_SHA" merge_group completed '"cancelled"')]}" ;;
+      mixed) echo "{\"total_count\":2,\"workflow_runs\":[$ok_run,$(run "$GITHUB_SHA" merge_group completed '"failure"')]}" ;;
+      # the API ignoring a filter must not count another commit's or another event's run
+      other-sha) echo "{\"total_count\":1,\"workflow_runs\":[$(run ffff merge_group completed '"success"')]}" ;;
+      other-event) echo "{\"total_count\":1,\"workflow_runs\":[$(run "$GITHUB_SHA" push completed '"success"')]}" ;;
+      # more runs exist than were returned: the unseen ones cannot be vouched for
+      truncated) echo "{\"total_count\":2,\"workflow_runs\":[$ok_run]}" ;;
+      garbage) echo 'not json {' ;;
+      list) echo "[$ok_run]" ;;
+      fail) echo "{\"total_count\":1,\"workflow_runs\":[$ok_run]}"; exit 1 ;;
+    esac ;;
+  *) echo "stub gh: unexpected path $path" >&2; exit 2 ;;
 esac
 EOF
 chmod +x "$TMP/gh-bin/gh"
 
-run_plan() { # run_plan <script> <event> <.quality-kit.json text|-> <gh mode> — sets PRC, DEFER, GH_CALLS
+# run_plan <script> <event> <.quality-kit.json text|-> <rules mode> [runs mode] [base ref]
+#   — sets PRC, DEFER, GH_CALLS
+run_plan() {
   local d="$TMP/plan"
   rm -rf "$d"; mkdir -p "$d"
   [ "$3" = - ] || printf '%s\n' "$3" > "$d/.quality-kit.json"
   : > "$d/output"; : > "$d/gh.log"
   PRC=0
-  (cd "$d" && GITHUB_EVENT_NAME="$2" GITHUB_BASE_REF=base-br GITHUB_REF_NAME=push-br \
-    GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$d/output" GH_MODE="$4" GH_LOG="$d/gh.log" \
-    PATH="$TMP/gh-bin:$PATH" bash -e "$1") >"$TMP/plan.out" 2>&1 || PRC=$?
+  (cd "$d" && GITHUB_EVENT_NAME="$2" GITHUB_BASE_REF="${6:-base-br}" GITHUB_REF_NAME=main \
+    GITHUB_SHA="$SHA" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$d/output" GH_MODE="$4" \
+    GH_RUNS="${5:-none}" GH_LOG="$d/gh.log" PATH="$TMP/gh-bin:$PATH" bash -e "$1") >"$TMP/plan.out" 2>&1 || PRC=$?
   DEFER="$(cat "$d/output")"
   GH_CALLS="$(cat "$d/gh.log")"
 }
@@ -400,29 +434,55 @@ for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
   v="$(basename "$wf")"
   step_part "$wf" run "$PLAN" > "$TMP/plan.sh"
 
-  run_plan "$TMP/plan.sh" pull_request '{"version": "0.7.19"}' active
-  expect_plan "$v: deferValidate absent never defers, and never reads the rules" false ""
+  run_plan "$TMP/plan.sh" pull_request '{"version": "0.7.19"}' active success
+  expect_plan "$v: deferValidate absent never defers, and never reads the API" false ""
+  run_plan "$TMP/plan.sh" push '{"version": "0.7.19"}' active success
+  expect_plan "$v: deferValidate absent never defers a push, and never reads the API" false ""
 
+  # pull_request: an active queue on the base
   run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' active
   expect_plan "$v: pull request listed with an active queue on the base defers" true \
     "gh api repos/o/r/rules/branches/base-br"
-
-  run_plan "$TMP/plan.sh" push '{"deferValidate": ["push"]}' active
-  expect_plan "$v: push listed with an active queue on the pushed branch defers" true \
-    "gh api repos/o/r/rules/branches/push-br"
 
   for mode in fail empty garbage other object; do
     run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request", "push"]}' "$mode"
     expect_plan "$v: rules read '$mode' means no deferral" false
   done
 
-  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["push"]}' active
-  expect_plan "$v: a pull request is not deferred by a list naming only push" false ""
+  # a `#` in the base branch is percent-encoded, so the read is about that branch and not
+  # about the branch named by the text before the `#`
+  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' main-only none 'main#hotfix'
+  expect_plan "$v: base main#hotfix is not deferred by main's queue" false \
+    "gh api repos/o/r/rules/branches/main%23hotfix"
+  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' active none 'main#hotfix'
+  expect_plan "$v: base main#hotfix with its own queue defers, read by its encoded name" true \
+    "gh api repos/o/r/rules/branches/main%23hotfix"
 
-  run_plan "$TMP/plan.sh" merge_group "{$ALL}" active
+  # push: this commit's own merge-queue run(s) of quality.yml, all completed/success
+  run_plan "$TMP/plan.sh" push '{"deferValidate": ["push"]}' empty success
+  expect_plan "$v: push listed whose commit carries a passed merge-queue run defers" true "gh api $RUNS_PATH"
+  run_plan "$TMP/plan.sh" push '{"deferValidate": ["push"]}' empty two-success
+  expect_plan "$v: push whose commit carries two passed merge-queue runs defers" true "gh api $RUNS_PATH"
+
+  # the bypass: a queue rule on the branch, but no queue run on the commit
+  run_plan "$TMP/plan.sh" push '{"deferValidate": ["push"]}' active none
+  expect_plan "$v: push with an active queue rule but no queue run on the commit runs Validate" false \
+    "gh api $RUNS_PATH"
+
+  for runs in in-progress queued-success failure cancelled mixed other-sha other-event truncated garbage list fail; do
+    run_plan "$TMP/plan.sh" push '{"deferValidate": ["pull_request", "push"]}' active "$runs"
+    expect_plan "$v: push with runs read '$runs' means no deferral" false
+  done
+
+  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["push"]}' active success
+  expect_plan "$v: a pull request is not deferred by a list naming only push" false ""
+  run_plan "$TMP/plan.sh" push '{"deferValidate": ["pull_request"]}' active success
+  expect_plan "$v: a push is not deferred by a list naming only pull_request" false ""
+
+  run_plan "$TMP/plan.sh" merge_group "{$ALL}" active success
   expect_plan "$v: a merge-queue run never defers, whatever the list says" false ""
 
-  run_plan "$TMP/plan.sh" workflow_dispatch "{$ALL}" active
+  run_plan "$TMP/plan.sh" workflow_dispatch "{$ALL}" active success
   expect_plan "$v: an event other than pull_request or push never defers" false ""
 
   for C in '{not json' '[]' '[{"deferValidate": ["pull_request"]}]' '{"deferValidate": "pull_request"}' \
@@ -433,6 +493,14 @@ for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
 
   run_plan "$TMP/plan.sh" pull_request - active
   expect_plan "$v: no .quality-kit.json means no deferral" false ""
+
+  # the job token can read the runs endpoint, and gains nothing writable
+  perms="$(sed -n '/^permissions:/,/^$/p' "$wf" | grep -vE '^\s*(#|$)')"
+  if [ "$perms" = "$(printf '%s\n' 'permissions:' '  contents: read' '  actions: read')" ]; then
+    ok "$v: the workflow grants contents: read and actions: read, nothing else"
+  else
+    bad "$v: the workflow grants contents: read and actions: read, nothing else" "permissions: [$perms]"
+  fi
 
   # the wiring around the script: ids, conditions, token, order, and no spliced expressions
   plan_run="$(step_part "$wf" run "$PLAN")"
@@ -480,6 +548,16 @@ if ! cmp -s "$TMP/plan.sh" "$TMP/control.sh"; then
   expect_plan "negative control: without the merge_queue type test a queueless base defers" true
 else
   bad "negative control: without the merge_queue type test a queueless base defers" "the test was not found to disarm"
+fi
+
+# negative control: with the conclusion test disarmed, a failed queue run on the commit defers,
+# so the "failure" case above rests on that test alone
+sed 's/x.get("conclusion") == "success"/True/' "$TMP/plan.sh" > "$TMP/control.sh"
+if ! cmp -s "$TMP/plan.sh" "$TMP/control.sh"; then
+  run_plan "$TMP/control.sh" push '{"deferValidate": ["push"]}' active failure
+  expect_plan "negative control: without the conclusion test a failed queue run defers" true
+else
+  bad "negative control: without the conclusion test a failed queue run defers" "the test was not found to disarm"
 fi
 
 
