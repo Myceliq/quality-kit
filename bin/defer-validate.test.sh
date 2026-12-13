@@ -141,7 +141,7 @@ PY
   expect "$v: unlisted event does not defer" false no-gh
 
   run_defer pull_request '{"version":"0.7.18","deferValidate":["pull_request"]}' \
-    '{"message":"Resource not accessible by integration"}' 1
+    '[{"type":"merge_queue"}]' 1
   expect "$v: refused or failed rules read does not defer" false
 
   for R in 'not json' '[]' '[{"type":"pull_request"},{"type":"required_status_checks"}]' '{"type":"merge_queue"}'; do

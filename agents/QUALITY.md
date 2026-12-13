@@ -11,7 +11,9 @@ runner; CI differs only as noted under `validate`):
   the base is unavailable or has no shared history, the diff touches a file the
   selection cannot reliably track, or no tests are selected despite source changes.
   A failing selected run is not retried. A green PR check is not proof the full
-  suite passed.
+  suite passed. When `.quality-kit.json`'s `deferValidate` lists the event and
+  the branch has a merge queue, CI skips Validate on that pull request or push
+  and leaves validation to the queue run.
 - `validate:fast` (make: `validate-fast`) — repair loop: format:check → lint →
   typecheck → affected tests. On npm it format-checks and lints only the
   changed TS/JS files (`.quality/run-changed.sh`); make adds the burn-down
