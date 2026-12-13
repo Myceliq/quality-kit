@@ -329,16 +329,44 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   Pull requests always select. Any other value, or a file that cannot be read
   as one of these (not JSON, not an object, `unitSelection` not an object),
   fails closed to the full suite on merge-queue runs.
-- `deferValidate` — optional, opt-in, never generated, TS profiles: a list of
-  events, `"pull_request"` and/or `"push"`. A listed event skips the `Validate`
-  step while its branch has a merge queue (a `merge_queue` rule in
-  `gh api repos/<owner>/<repo>/rules/branches/<branch>`); the step
-  `Validate deferred to the merge queue` runs in its place and the queue's own
-  run validates the merged commit. A merge-queue run never defers. Every other
-  gate still runs. Anything that cannot be read as such (no list, an unlisted
-  event, a failed or refused rules read, no `merge_queue` rule) fails closed to
-  running `Validate`. A repo that lists `push` loses its only full-suite run
-  unless `unitSelection.mergeGroup` is `"full"`.
+- `deferValidate` — optional, opt-in, never generated, TS profiles. A list of
+  event names, of which `"pull_request"` and `"push"` have an effect, e.g.
+  `["pull_request", "push"]`. On a listed event the `Quality` workflow skips its
+  `Validate` step and runs a step named `Validate deferred to the merge queue`
+  instead, when the merge queue covers the change. Each event has its own
+  condition:
+  - `pull_request`: a merge queue is active on the pull request's base branch
+    AND the base is `main`, the branch whose pushes this workflow also runs on.
+    The queue is read live from the rules API with the job's token. This assumes
+    the change will merge through the queue, whose run validates it. A pull
+    request that later bypasses the queue is validated by its push run (below),
+    and the push trigger covers only `main`, so a pull request into any other
+    branch never defers: bypassing the queue there would land it with no
+    `Quality` run at all.
+  - `push`: this exact commit already carries merge-queue runs of the `Quality`
+    workflow, at least one, every one completed with conclusion success. That is
+    evidence the queue validated the commit, since a merge-queue run never
+    defers. A commit that reached the branch without the queue (a ruleset bypass
+    actor pushing or merging directly) has no such run and runs `Validate`.
+
+  Absent (the default), empty, or any value that is not a list changes nothing.
+  It fails closed to running `Validate`: a `.quality-kit.json` that is not a JSON
+  object, an API read that is refused, fails or cannot be parsed, a base other
+  than `main`, a base with no `merge_queue` rule, and a pushed commit with no
+  merge-queue run, or any
+  run not completed/success, all mean no deferral. The drift gate, kit
+  self-test, install and burn-down ratchet still run on every event. Use it when
+  the queue's run makes the pull-request and push runs repeat work.
+  Deferring `push` removes the only CI run of the full unit suite: pull requests
+  and merge-queue runs select tests with `--changed` unless
+  `unitSelection.mergeGroup` is `"full"`. A repo that lists `push` should
+  therefore set `unitSelection.mergeGroup` to `"full"`, which makes the queue's
+  run the full-suite run, unless it accepts selected tests as its only CI run.
+  The kit does not enforce this.
+  The stamped TS workflow's `quality` job grants `actions: read` (read-only,
+  beside `contents: read`) for the push check, so a repo gains that permission on
+  re-stamp whether or not it opts in: the drift gate byte-compares the stamped
+  workflow with the kit's template, so it cannot depend on `.quality-kit.json`.
 - `testQuarantine` — optional, never generated:
   `{"command": "<shell>", "entries": [{"test": "<classname>::<name>", "expires": "YYYY-MM-DD", "reason": "..."}]}`.
   The static drift pass enforces the shape: a non-empty `command`, a real
