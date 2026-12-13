@@ -407,7 +407,7 @@ esac
 EOF
 chmod +x "$TMP/gh-bin/gh"
 
-# run_plan <script> <event> <.quality-kit.json text|-> <rules mode> [runs mode] [base ref]
+# run_plan <script> <event> <.quality-kit.json text|-> <rules mode> [runs mode] [base ref, default main]
 #   — sets PRC, DEFER, GH_CALLS
 run_plan() {
   local d="$TMP/plan"
@@ -415,7 +415,7 @@ run_plan() {
   [ "$3" = - ] || printf '%s\n' "$3" > "$d/.quality-kit.json"
   : > "$d/output"; : > "$d/gh.log"
   PRC=0
-  (cd "$d" && GITHUB_EVENT_NAME="$2" GITHUB_BASE_REF="${6:-base-br}" GITHUB_REF_NAME=main \
+  (cd "$d" && GITHUB_EVENT_NAME="$2" GITHUB_BASE_REF="${6-main}" GITHUB_REF_NAME=main \
     GITHUB_SHA="$SHA" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$d/output" GH_MODE="$4" \
     GH_RUNS="${5:-none}" GH_LOG="$d/gh.log" PATH="$TMP/gh-bin:$PATH" bash -e "$1") >"$TMP/plan.out" 2>&1 || PRC=$?
   DEFER="$(cat "$d/output")"
@@ -442,21 +442,52 @@ for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
   # pull_request: an active queue on the base
   run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' active
   expect_plan "$v: pull request listed with an active queue on the base defers" true \
-    "gh api repos/o/r/rules/branches/base-br"
+    "gh api repos/o/r/rules/branches/main"
 
   for mode in fail empty garbage other object; do
     run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request", "push"]}' "$mode"
     expect_plan "$v: rules read '$mode' means no deferral" false
   done
 
-  # a `#` in the base branch is percent-encoded, so the read is about that branch and not
-  # about the branch named by the text before the `#`
-  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' main-only none 'main#hotfix'
-  expect_plan "$v: base main#hotfix is not deferred by main's queue" false \
-    "gh api repos/o/r/rules/branches/main%23hotfix"
-  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' active none 'main#hotfix'
-  expect_plan "$v: base main#hotfix with its own queue defers, read by its encoded name" true \
-    "gh api repos/o/r/rules/branches/main%23hotfix"
+  # a pull request defers only into main, the one branch the push trigger covers: the push
+  # run is the fallback for a pull request that bypasses the queue. Any other base, even
+  # with an active queue of its own, never defers and never reads the rules; `main#hotfix`
+  # (which an unencoded path would read as main) is compared raw and refused the same way
+  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' active none release
+  expect_plan "$v: base release with an active queue is not deferred, and reads no rules" false ""
+  for base in 'main#hotfix' Main refs/heads/main ''; do
+    run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' main-only none "$base"
+    expect_plan "$v: base [$base] is not deferred, and reads no rules" false ""
+  done
+  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' main-only none main
+  expect_plan "$v: base main with main's queue defers" true "gh api repos/o/r/rules/branches/main"
+
+  # the coupling: on.push.branches is exactly [main], and the pull_request arm compares the
+  # base with that same one name, so widening either alone fails here
+  push_branches="$(python3 - "$wf" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+on = lines.index("on:")
+body = []
+for l in lines[on + 1:]:
+    if l and not l.startswith(" "):
+        break
+    body.append(l)
+push = body.index("  push:")
+for l in body[push + 1:]:
+    if l.strip() and not l.startswith("    "):
+        break
+    if l.strip().startswith("branches:"):
+        print(l.split(":", 1)[1].strip())
+PY
+)" || push_branches=""
+  arm_base="$(sed -nE 's/^ *if \[ "\$GITHUB_BASE_REF" = ([^ ]+) \] \\$/\1/p' "$TMP/plan.sh")"
+  if [ "$push_branches" = "[main]" ] && [ "$arm_base" = main ]; then
+    ok "$v: the pull_request arm defers only into on.push.branches, which is exactly [main]"
+  else
+    bad "$v: the pull_request arm defers only into on.push.branches, which is exactly [main]" \
+      "on.push.branches: [$push_branches] arm compares with: [$arm_base]"
+  fi
 
   # push: this commit's own merge-queue run(s) of quality.yml, all completed/success
   run_plan "$TMP/plan.sh" push '{"deferValidate": ["push"]}' empty success
@@ -582,7 +613,7 @@ bullet = any(l.startswith("- `deferValidate` — optional, opt-in, never generat
 joined = " ".join(l.strip() for l in section)
 sys.exit(not (bullet
     and "`Validate deferred to the merge queue`" in joined
-    and "a merge queue is active on the pull request's base branch" in joined
+    and "a merge queue is active on the pull request's base branch AND the base is `main`" in joined
     and "this exact commit already carries merge-queue runs" in joined
     and "Deferring `push` removes the only CI run of the full unit suite" in joined))
 PY

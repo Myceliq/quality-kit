@@ -13,8 +13,9 @@
 # and merge-queue runs. Spec: cockpit docs/specs/2026-07-17-*.md (private).
 # Opt-in, `.quality-kit.json` `deferValidate` (a list of event names, e.g.
 # ["pull_request", "push"]) skips the Validate step on those events when the merge
-# queue covers the change: a pull request whose base has an active queue, or a push
-# of a commit whose own merge-queue run of this workflow passed. The queue re-runs
+# queue covers the change: a pull request into `main` (the branch whose pushes this
+# workflow also runs on) while a merge queue is active there, or a push of a commit
+# whose own merge-queue run of this workflow passed. The queue re-runs
 # this workflow on its own commit and never defers there, so those runs only repeat
 # what the queue's run proves. Absent, empty or unreadable, nothing defers: the
 # default is today's behaviour for every repo. The cheap steps before Validate run
@@ -30,8 +31,11 @@ on:
   merge_group:
     types: [checks_requested]
   # pull_request and push skip Validate only when deferValidate lists the event
-  # AND the queue covers it: an active queue on the base (pull_request), or a
+  # AND the queue covers it: an active queue on a `main` base (pull_request), or a
   # passed merge-queue run on the pushed commit (push). See "Plan - defer".
+  # These branches are the pull_request deferral's fallback: a pull request that
+  # bypasses the queue is validated by the push run, so the plan step defers a pull
+  # request only into a branch listed here. Change both together (a kit test pins it).
   push:
     branches: [main]
 
@@ -121,9 +125,11 @@ jobs:
       # otherwise (fails closed):
       #   - .quality-kit.json reads as an object whose deferValidate is a list naming
       #     this event;
-      #   - pull_request: a merge queue is active on the base branch, read live from
-      #     the rules API (the branch name percent-encoded, so a `#` in it cannot cut
-      #     the path short);
+      #   - pull_request: the base is `main`, the branch whose pushes this workflow
+      #     also runs on (on.push.branches), AND a merge queue is active on it, read
+      #     live from the rules API (the branch name percent-encoded, so a `#` in it
+      #     cannot cut the path short). The base is compared, raw, before any read, so
+      #     `main#hotfix`, `release`, `Main` or an empty base never defer;
       #   - push: this exact commit (GITHUB_SHA) already carries merge-queue runs of
       #     this workflow, at least one, every one completed with conclusion success.
       #     The runs are read from actions/workflows/quality.yml, the path stamp.sh
@@ -138,8 +144,11 @@ jobs:
       # The pull_request deferral ASSUMES the change will merge through the queue,
       # whose run validates it. A pull request that later bypasses the queue is
       # validated by its push run, which defers only when the queue's run on that
-      # exact commit passed. The repo's own setting is read from the change under
-      # review, which is safe for the same reason.
+      # exact commit passed. That fallback exists only for branches the push trigger
+      # covers, which is why the base must be `main`: a pull request into any other
+      # branch could bypass the queue and land with no Quality run at all. The repo's
+      # own setting is read from the change under review, which is safe for the same
+      # reason.
       # Event, branch and sha arrive through GitHub's default environment, never as
       # expressions spliced into the script.
       # Deferring push removes the only CI run of the FULL unit suite: pull requests
@@ -156,7 +165,10 @@ jobs:
           if python3 -c "import json, sys; v = json.load(open('.quality-kit.json')).get('deferValidate'); sys.exit(not (isinstance(v, list) and sys.argv[1] in v))" "$GITHUB_EVENT_NAME" 2>/dev/null; then
             case "$GITHUB_EVENT_NAME" in
               pull_request)
-                if branch="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$GITHUB_BASE_REF")" \
+                # `main` must name the same branches as on.push.branches: the push run is the
+                # fallback that validates a pull request which bypasses the queue.
+                if [ "$GITHUB_BASE_REF" = main ] \
+                  && branch="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$GITHUB_BASE_REF")" \
                   && [ -n "$branch" ] \
                   && rules="$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/$branch")" \
                   && python3 -c 'import json, sys; r = json.load(sys.stdin); sys.exit(0 if isinstance(r, list) and any(isinstance(x, dict) and x.get("type") == "merge_queue" for x in r) else 1)' <<<"$rules" 2>/dev/null; then
@@ -179,7 +191,7 @@ jobs:
       # deferred runs by that text in a step that ran (bin/validate-select.test.sh).
       - name: Validate deferred to the merge queue
         if: steps.defer.outputs.defer == 'true'
-        run: echo "Validate deferred to the merge queue - deferValidate lists $GITHUB_EVENT_NAME; a pull request's base has an active queue, or a pushed commit's own merge-queue run passed" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: echo "Validate deferred to the merge queue - deferValidate lists $GITHUB_EVENT_NAME; a pull request into main has an active queue there, or a pushed commit's own merge-queue run passed" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # A push to main runs the full `validate`. A pull request or merge-queue run
       # runs the repo's own `validate` chain, read from package.json so a profile

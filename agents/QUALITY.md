@@ -13,8 +13,10 @@ runner; CI differs only as noted under `validate`):
   A failing selected run is not retried. A green PR check is not proof the full
   suite passed. A repo whose `.quality-kit.json` `deferValidate` lists
   `pull_request` or `push` skips that event's `validate` while its condition
-  holds: for a pull request, an active merge queue on the base; for a push, a
-  passed merge-queue run on that exact commit. With both listed, the queue's own
+  holds: for a pull request, an active merge queue on the base AND a base of
+  `main`, the branch whose pushes CI also runs on and so the fallback if the queue
+  is bypassed; for a push, a passed merge-queue run on that exact commit. With
+  both listed, the queue's own
   run is the only CI `validate` for changes that merge through it.
 - `validate:fast` (make: `validate-fast`) — repair loop: format:check → lint →
   typecheck → affected tests. On npm it format-checks and lints only the

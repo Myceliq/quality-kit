@@ -335,10 +335,14 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   `Validate` step and runs a step named `Validate deferred to the merge queue`
   instead, when the merge queue covers the change. Each event has its own
   condition:
-  - `pull_request`: a merge queue is active on the pull request's base branch,
-    read live from the rules API with the job's token. This assumes the change
-    will merge through the queue, whose run validates it. A pull request that
-    later bypasses the queue is validated by its push run (below).
+  - `pull_request`: a merge queue is active on the pull request's base branch
+    AND the base is `main`, the branch whose pushes this workflow also runs on.
+    The queue is read live from the rules API with the job's token. This assumes
+    the change will merge through the queue, whose run validates it. A pull
+    request that later bypasses the queue is validated by its push run (below),
+    and the push trigger covers only `main`, so a pull request into any other
+    branch never defers: bypassing the queue there would land it with no
+    `Quality` run at all.
   - `push`: this exact commit already carries merge-queue runs of the `Quality`
     workflow, at least one, every one completed with conclusion success. That is
     evidence the queue validated the commit, since a merge-queue run never
@@ -347,8 +351,9 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
 
   Absent (the default), empty, or any value that is not a list changes nothing.
   It fails closed to running `Validate`: a `.quality-kit.json` that is not a JSON
-  object, an API read that is refused, fails or cannot be parsed, a base branch
-  with no `merge_queue` rule, and a pushed commit with no merge-queue run, or any
+  object, an API read that is refused, fails or cannot be parsed, a base other
+  than `main`, a base with no `merge_queue` rule, and a pushed commit with no
+  merge-queue run, or any
   run not completed/success, all mean no deferral. The drift gate, kit
   self-test, install and burn-down ratchet still run on every event. Use it when
   the queue's run makes the pull-request and push runs repeat work.
