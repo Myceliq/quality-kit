@@ -474,6 +474,11 @@ for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
     expect_plan "$v: push with runs read '$runs' means no deferral" false
   done
 
+  for e in pull_request push; do
+    run_plan "$TMP/plan.sh" "$e" '{"deferValidate": ["pull_request", "push"]}' active success
+    expect_plan "$v: both events listed, $e defers on its own condition" true
+  done
+
   run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["push"]}' active success
   expect_plan "$v: a pull request is not deferred by a list naming only push" false ""
   run_plan "$TMP/plan.sh" push '{"deferValidate": ["pull_request"]}' active success
@@ -522,6 +527,17 @@ for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
       "order: [$order] validate if: [$(step_part "$wf" if)]"
   fi
 
+  # the cheap checks and the plan step run on every event: none of them carries an if:
+  for st in "Drift gate" "Kit self-test" "Install dependencies" "Drift ratchet (burn-down counts)" "$PLAN"; do
+    if ! step_part "$wf" run "$st" >/dev/null 2>&1; then
+      bad "$v: $st runs on every event (no if:)" "step not found"
+    elif cond="$(step_part "$wf" if "$st" 2>/dev/null)"; then
+      bad "$v: $st runs on every event (no if:)" "if: [$cond]"
+    else
+      ok "$v: $st runs on every event (no if:)"
+    fi
+  done
+
   # contract: exactly one step name carries the text a merge tool looks for, and it is the
   # step that runs only on deferral
   carriers="$(grep -F 'deferred to the merge queue' <<<"$names" || true)"
@@ -542,6 +558,39 @@ for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
       "summary: [$(cat "$TMP/summary")] log: [$(cat "$TMP/deferred.out")]"
   fi
 done
+
+# a fresh stamp writes no deferValidate: the setting is opt-in, never generated
+if python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(not (isinstance(d, dict) and "version" in d and "deferValidate" not in d))' \
+  "$TMP/tpl-npm-nextjs/.quality-kit.json"; then
+  ok "a fresh stamp carries no deferValidate"
+else
+  bad "a fresh stamp carries no deferValidate" "$(cat "$TMP/tpl-npm-nextjs/.quality-kit.json")"
+fi
+
+# the README documents the setting in its .quality-kit.json section: the contract step name,
+# both conditions, and the full-suite warning for a repo that defers push
+if python3 - "$DIR/../README.md" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+start = lines.index("## .quality-kit.json (written into each stamped repo)")
+section = []
+for l in lines[start + 1:]:
+    if l.startswith("## "):
+        break
+    section.append(l)
+bullet = any(l.startswith("- `deferValidate` — optional, opt-in, never generated") for l in section)
+joined = " ".join(l.strip() for l in section)
+sys.exit(not (bullet
+    and "`Validate deferred to the merge queue`" in joined
+    and "a merge queue is active on the pull request's base branch" in joined
+    and "this exact commit already carries merge-queue runs" in joined
+    and "Deferring `push` removes the only CI run of the full unit suite" in joined))
+PY
+then
+  ok "README documents deferValidate, both conditions and the full-suite warning"
+else
+  bad "README documents deferValidate, both conditions and the full-suite warning" "README.md section lacks it"
+fi
 
 # negative control: with the merge_queue type test disarmed, a base whose rules list no
 # queue defers, so the "other" case above rests on that test alone

@@ -329,8 +329,8 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   Pull requests always select. Any other value, or a file that cannot be read
   as one of these (not JSON, not an object, `unitSelection` not an object),
   fails closed to the full suite on merge-queue runs.
-- `deferValidate` — optional, TS profiles. A list of event names, of which
-  `"pull_request"` and `"push"` have an effect, e.g.
+- `deferValidate` — optional, opt-in, never generated, TS profiles. A list of
+  event names, of which `"pull_request"` and `"push"` have an effect, e.g.
   `["pull_request", "push"]`. On a listed event the `Quality` workflow skips its
   `Validate` step and runs a step named `Validate deferred to the merge queue`
   instead, when the merge queue covers the change. Each event has its own
