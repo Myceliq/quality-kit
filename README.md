@@ -329,6 +329,16 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   Pull requests always select. Any other value, or a file that cannot be read
   as one of these (not JSON, not an object, `unitSelection` not an object),
   fails closed to the full suite on merge-queue runs.
+- `deferValidate` — optional, opt-in, never generated, TS profiles: a list of
+  events, `"pull_request"` and/or `"push"`. A listed event skips the `Validate`
+  step while its branch has a merge queue (a `merge_queue` rule in
+  `gh api repos/<owner>/<repo>/rules/branches/<branch>`); the step
+  `Validate deferred to the merge queue` runs in its place and the queue's own
+  run validates the merged commit. A merge-queue run never defers. Every other
+  gate still runs. Anything that cannot be read as such (no list, an unlisted
+  event, a failed or refused rules read, no `merge_queue` rule) fails closed to
+  running `Validate`. A repo that lists `push` loses its only full-suite run
+  unless `unitSelection.mergeGroup` is `"full"`.
 - `testQuarantine` — optional, never generated:
   `{"command": "<shell>", "entries": [{"test": "<classname>::<name>", "expires": "YYYY-MM-DD", "reason": "..."}]}`.
   The static drift pass enforces the shape: a non-empty `command`, a real
