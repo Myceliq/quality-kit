@@ -126,6 +126,35 @@ jobs:
       - name: Drift ratchet (burn-down counts)
         run: KIT_DIR="$PWD/.quality-kit-src" bash .quality-kit-src/bin/check-drift.sh . --ratchet
 
+      # Opt-in: a pull request or push skips Validate only when .quality-kit.json's
+      # deferValidate lists the event AND the branch has a merge_queue rule, so the
+      # queue's own run validates the merged commit instead. A merge-queue run never
+      # defers. Anything unreadable (the setting, the rules read, its response)
+      # FAILS CLOSED to defer=false, and the API is not called unless the event is
+      # listed. Event fields reach the script through `env:` only.
+      - name: Merge queue deferral
+        id: defer
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BRANCH: ${{ github.event.pull_request.base.ref || github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          defer=false
+          case "$EVENT_NAME" in
+            pull_request | push)
+              if python3 -c "import json, os, sys; d = json.load(open('.quality-kit.json')); v = d.get('deferValidate') if isinstance(d, dict) else None; sys.exit(not (isinstance(v, list) and os.environ['EVENT_NAME'] in v))" 2>/dev/null; then
+                if rules="$(gh api "repos/$REPOSITORY/rules/branches/$BRANCH")" \
+                  && python3 -c "import json, sys; r = json.load(sys.stdin); sys.exit(not (isinstance(r, list) and any(isinstance(x, dict) and x.get('type') == 'merge_queue' for x in r)))" <<<"$rules" 2>/dev/null; then
+                  defer=true
+                else
+                  echo "Merge queue deferral: no merge_queue rule could be read for $BRANCH: running Validate"
+                fi
+              fi
+              ;;
+          esac
+          echo "defer=$defer" >> "$GITHUB_OUTPUT"
+
       # A push to main runs the full `validate`. A pull request or merge-queue run
       # runs the repo's own `validate` chain, read from package.json so a profile
       # without `build` does not gain one, with only `npm run test:unit` swapped for
@@ -144,6 +173,7 @@ jobs:
       # The chain runs `npm run` in both variants because the stamped `validate`
       # script itself does.
       - name: Validate
+        if: steps.defer.outputs.defer != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -200,3 +230,8 @@ jobs:
           }
           validate="$(python3 -c "import json; print(json.load(open('package.json'))['scripts']['validate'])")"
           eval "${validate/npm run test:unit/unit_tests}"
+
+      - name: Validate deferred to the merge queue
+        if: steps.defer.outputs.defer == 'true'
+        run: |
+          echo "Validate deferred to the merge queue: deferValidate in .quality-kit.json lists this event and the branch has a merge queue, whose run validates the merged commit."
