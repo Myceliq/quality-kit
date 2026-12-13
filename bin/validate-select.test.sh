@@ -494,12 +494,16 @@ for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
   run_plan "$TMP/plan.sh" pull_request - active
   expect_plan "$v: no .quality-kit.json means no deferral" false ""
 
-  # the job token can read the runs endpoint, and gains nothing writable
+  # the job token can read the runs endpoint and gains nothing writable: the workflow keeps
+  # contents: read alone, and the quality job's own block (which replaces it) adds actions: read
   perms="$(sed -n '/^permissions:/,/^$/p' "$wf" | grep -vE '^\s*(#|$)')"
-  if [ "$perms" = "$(printf '%s\n' 'permissions:' '  contents: read' '  actions: read')" ]; then
-    ok "$v: the workflow grants contents: read and actions: read, nothing else"
+  job_perms="$(sed -n '/^  quality:$/,/^    steps:$/p' "$wf" | grep -vE '^\s*(#|$)')"
+  if [ "$perms" = "$(printf '%s\n' 'permissions:' '  contents: read')" ] \
+    && [ "$job_perms" = "$(printf '%s\n' '  quality:' '    runs-on: ubuntu-latest' '    permissions:' '      contents: read' '      actions: read' '    steps:')" ]; then
+    ok "$v: workflow grants contents: read; the quality job adds actions: read, nothing else"
   else
-    bad "$v: the workflow grants contents: read and actions: read, nothing else" "permissions: [$perms]"
+    bad "$v: workflow grants contents: read; the quality job adds actions: read, nothing else" \
+      "workflow: [$perms] job: [$job_perms]"
   fi
 
   # the wiring around the script: ids, conditions, token, order, and no spliced expressions

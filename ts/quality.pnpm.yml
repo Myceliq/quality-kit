@@ -37,10 +37,6 @@ on:
 
 permissions:
   contents: read
-  # Read-only. The deferValidate plan step reads this workflow's merge-queue runs
-  # on a pushed commit (actions/workflows/quality.yml/runs); the runs endpoint
-  # needs it. Granted whether or not a repo opts in, so the file stays one shape.
-  actions: read
 
 concurrency:
   group: quality-${{ github.ref }}
@@ -49,6 +45,14 @@ concurrency:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    # A job-level block replaces the workflow-level one, so contents: read is
+    # restated. actions: read (read-only) lets the deferValidate plan step read this
+    # workflow's merge-queue runs on a pushed commit (actions/workflows/quality.yml/
+    # runs). Every stamped repo gets it, opted in or not: check-drift.sh byte-compares
+    # this file with the kit's template, so it cannot vary with .quality-kit.json.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 

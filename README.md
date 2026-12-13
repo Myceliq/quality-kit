@@ -358,9 +358,10 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   therefore set `unitSelection.mergeGroup` to `"full"`, which makes the queue's
   run the full-suite run, unless it accepts selected tests as its only CI run.
   The kit does not enforce this.
-  Every stamped TS workflow grants its job `actions: read` (read-only) for the
-  push check, so a repo gains that permission on re-stamp whether or not it opts
-  in.
+  The stamped TS workflow's `quality` job grants `actions: read` (read-only,
+  beside `contents: read`) for the push check, so a repo gains that permission on
+  re-stamp whether or not it opts in: the drift gate byte-compares the stamped
+  workflow with the kit's template, so it cannot depend on `.quality-kit.json`.
 - `testQuarantine` — optional, never generated:
   `{"command": "<shell>", "entries": [{"test": "<classname>::<name>", "expires": "YYYY-MM-DD", "reason": "..."}]}`.
   The static drift pass enforces the shape: a non-empty `command`, a real
