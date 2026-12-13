@@ -99,18 +99,24 @@ fixture() {
   mk_stubs "$W" "$LOG" "$failing" "$mode"
 }
 
-step_part() { # step_part <workflow> <run|env>: that key of the Validate step; run is dedented
-  python3 - "$1" "$2" <<'PY'
+step_part() { # step_part <workflow> <key> [step name, default Validate]: that key of the step;
+  # a block (run is dedented) prints its lines, a scalar key its value
+  python3 - "$1" "$2" "${3:-Validate}" <<'PY'
 import sys
 lines = open(sys.argv[1]).read().split("\n")
 indent = lambda l: len(l) - len(l.lstrip(" "))
 step = []
-for l in lines[lines.index("      - name: Validate") + 1:]:
+for l in lines[lines.index("      - name: " + sys.argv[3]) + 1:]:
     if l.strip() and indent(l) <= 6:
         break
     step.append(l)
 head = "        " + sys.argv[2] + ":"
-start = next(i for i, l in enumerate(step) if l == head or l.startswith(head + " ")) + 1
+start = next(i for i, l in enumerate(step) if l == head or l.startswith(head + " "))
+scalar = step[start][len(head):].strip()
+if scalar and scalar != "|":
+    print(scalar)
+    sys.exit()
+start += 1
 body = []
 for l in step[start:]:
     if l.strip() and indent(l) <= 8:
@@ -347,5 +353,134 @@ check "a failing selected run fails the step without a masking rerun" nonzero "v
 fixture npm nextjs failfull - src/a.ts vitest.config.ts
 step pull_request "$B"
 check "a failing full-suite fallback fails the step" nonzero "vitest run"
+
+# --- deferValidate: the plan step leaves Validate to the merge queue ------------------
+# The plan step runs against a stub gh whose GH_MODE picks the rules API answer; it logs
+# every call so a test can tell which branch was read, and whether the API was asked at all.
+PLAN="Plan - defer Validate to the merge queue?"
+DEFERRED="Validate deferred to the merge queue"
+mkdir -p "$TMP/gh-bin"
+cat > "$TMP/gh-bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "gh $*" >> "$GH_LOG"
+case "$GH_MODE" in
+  active) echo '[{"type":"pull_request","parameters":{}},{"type":"merge_queue","parameters":{}}]' ;;
+  empty) echo '[]' ;;
+  garbage) echo 'not json {' ;;
+  other) echo '[{"type":"pull_request"},{"type":"required_status_checks"}]' ;;
+  object) echo '{"type":"merge_queue"}' ;;
+  # a refused read whose body would otherwise pass: only the exit status may decide
+  fail) echo '[{"type":"merge_queue"}]'; exit 1 ;;
+esac
+EOF
+chmod +x "$TMP/gh-bin/gh"
+
+run_plan() { # run_plan <script> <event> <.quality-kit.json text|-> <gh mode> — sets PRC, DEFER, GH_CALLS
+  local d="$TMP/plan"
+  rm -rf "$d"; mkdir -p "$d"
+  [ "$3" = - ] || printf '%s\n' "$3" > "$d/.quality-kit.json"
+  : > "$d/output"; : > "$d/gh.log"
+  PRC=0
+  (cd "$d" && GITHUB_EVENT_NAME="$2" GITHUB_BASE_REF=base-br GITHUB_REF_NAME=push-br \
+    GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$d/output" GH_MODE="$4" GH_LOG="$d/gh.log" \
+    PATH="$TMP/gh-bin:$PATH" bash -e "$1") >"$TMP/plan.out" 2>&1 || PRC=$?
+  DEFER="$(cat "$d/output")"
+  GH_CALLS="$(cat "$d/gh.log")"
+}
+expect_plan() { # expect_plan <name> <true|false> [expected gh calls]
+  if [ "$PRC" = 0 ] && [ "$DEFER" = "defer=$2" ] && { [ $# -lt 3 ] || [ "$GH_CALLS" = "$3" ]; }; then
+    ok "$1"
+  else
+    bad "$1" "rc=$PRC output: [$DEFER] gh: [$GH_CALLS] log: $(cat "$TMP/plan.out")"
+  fi
+}
+
+ALL='"deferValidate": ["pull_request", "push", "merge_group", "workflow_dispatch"]'
+for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
+  v="$(basename "$wf")"
+  step_part "$wf" run "$PLAN" > "$TMP/plan.sh"
+
+  run_plan "$TMP/plan.sh" pull_request '{"version": "0.7.19"}' active
+  expect_plan "$v: deferValidate absent never defers, and never reads the rules" false ""
+
+  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' active
+  expect_plan "$v: pull request listed with an active queue on the base defers" true \
+    "gh api repos/o/r/rules/branches/base-br"
+
+  run_plan "$TMP/plan.sh" push '{"deferValidate": ["push"]}' active
+  expect_plan "$v: push listed with an active queue on the pushed branch defers" true \
+    "gh api repos/o/r/rules/branches/push-br"
+
+  for mode in fail empty garbage other object; do
+    run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request", "push"]}' "$mode"
+    expect_plan "$v: rules read '$mode' means no deferral" false
+  done
+
+  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["push"]}' active
+  expect_plan "$v: a pull request is not deferred by a list naming only push" false ""
+
+  run_plan "$TMP/plan.sh" merge_group "{$ALL}" active
+  expect_plan "$v: a merge-queue run never defers, whatever the list says" false ""
+
+  run_plan "$TMP/plan.sh" workflow_dispatch "{$ALL}" active
+  expect_plan "$v: an event other than pull_request or push never defers" false ""
+
+  for C in '{not json' '[]' '[{"deferValidate": ["pull_request"]}]' '{"deferValidate": "pull_request"}' \
+           '{"deferValidate": {"pull_request": true}}' '{"deferValidate": []}' '{"deferValidate": null}'; do
+    run_plan "$TMP/plan.sh" pull_request "$C" active
+    expect_plan "$v: .quality-kit.json [$C] means no deferral" false ""
+  done
+
+  run_plan "$TMP/plan.sh" pull_request - active
+  expect_plan "$v: no .quality-kit.json means no deferral" false ""
+
+  # the wiring around the script: ids, conditions, token, order, and no spliced expressions
+  plan_run="$(step_part "$wf" run "$PLAN")"
+  names="$(grep -E '^      - (name|uses):' "$wf" | sed -E 's/^      - (name|uses): //')"
+  order="$(grep -xF -e 'Drift ratchet (burn-down counts)' -e "$PLAN" -e "$DEFERRED" -e Validate <<<"$names" || true)"
+  if [ "$(step_part "$wf" id "$PLAN")" = defer ] \
+    && [ "$(step_part "$wf" env "$PLAN")" = '          GH_TOKEN: ${{ github.token }}' ] \
+    && [[ "$plan_run" != *'${{'* ]] \
+    && [ "$(step_part "$wf" if "$DEFERRED")" = "steps.defer.outputs.defer == 'true'" ] \
+    && [ "$(step_part "$wf" if)" = "steps.defer.outputs.defer != 'true'" ] \
+    && [ "$order" = "$(printf '%s\n' 'Drift ratchet (burn-down counts)' "$PLAN" "$DEFERRED" Validate)" ]; then
+    ok "$v: the plan step sits before Validate, which runs only when defer is not true"
+  else
+    bad "$v: the plan step sits before Validate, which runs only when defer is not true" \
+      "order: [$order] validate if: [$(step_part "$wf" if)]"
+  fi
+
+  # contract: exactly one step name carries the text a merge tool looks for, and it is the
+  # step that runs only on deferral
+  carriers="$(grep -F 'deferred to the merge queue' <<<"$names" || true)"
+  if [ "$carriers" = "$DEFERRED" ]; then
+    ok "$v: only the deferral step's name carries \"deferred to the merge queue\""
+  else
+    bad "$v: only the deferral step's name carries \"deferred to the merge queue\"" "names: [$carriers]"
+  fi
+
+  step_part "$wf" run "$DEFERRED" > "$TMP/deferred.sh" || true
+  : > "$TMP/summary"
+  if (GITHUB_EVENT_NAME=pull_request GITHUB_STEP_SUMMARY="$TMP/summary" bash -e "$TMP/deferred.sh") >"$TMP/deferred.out" 2>&1 \
+    && [ "$(wc -l < "$TMP/summary")" = 1 ] && grep -q 'deferred to the merge queue' "$TMP/summary" \
+    && cmp -s "$TMP/summary" "$TMP/deferred.out"; then
+    ok "$v: the deferral step prints one line to the log and the step summary"
+  else
+    bad "$v: the deferral step prints one line to the log and the step summary" \
+      "summary: [$(cat "$TMP/summary")] log: [$(cat "$TMP/deferred.out")]"
+  fi
+done
+
+# negative control: with the merge_queue type test disarmed, a base whose rules list no
+# queue defers, so the "other" case above rests on that test alone
+step_part "$DIR/../ts/quality.npm.yml" run "$PLAN" > "$TMP/plan.sh"
+sed 's/x.get("type") == "merge_queue"/True/' "$TMP/plan.sh" > "$TMP/control.sh"
+if ! cmp -s "$TMP/plan.sh" "$TMP/control.sh"; then
+  run_plan "$TMP/control.sh" pull_request '{"deferValidate": ["pull_request"]}' other
+  expect_plan "negative control: without the merge_queue type test a queueless base defers" true
+else
+  bad "negative control: without the merge_queue type test a queueless base defers" "the test was not found to disarm"
+fi
+
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

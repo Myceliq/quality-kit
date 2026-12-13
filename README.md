@@ -329,6 +329,21 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   Pull requests always select. Any other value, or a file that cannot be read
   as one of these (not JSON, not an object, `unitSelection` not an object),
   fails closed to the full suite on merge-queue runs.
+- `deferValidate` — optional, TS profiles. A list of event names, of which
+  `"pull_request"` and `"push"` have an effect, e.g.
+  `["pull_request", "push"]`. On a listed event the `Quality` workflow skips its
+  `Validate` step and runs a step named `Validate deferred to the merge queue`
+  instead, but only while a merge queue is active on the branch concerned (the
+  pull request's base, or the pushed branch), read live from the rules API with
+  the job's token. Absent (the default), empty, or any value that is not a list
+  changes nothing. It fails closed to running `Validate`: a `.quality-kit.json`
+  that is not a JSON object, a rules read that is refused, fails or cannot be
+  parsed, and a branch with no `merge_queue` rule all mean no deferral. A
+  merge-queue run never defers, so the queue's own run, which is the required
+  check wherever a queue is active, still validates every change before it
+  merges; the drift gate, kit self-test, install and burn-down ratchet still run
+  on every event. Use it when the queue's run makes the pull-request and push
+  runs repeat work.
 - `testQuarantine` — optional, never generated:
   `{"command": "<shell>", "entries": [{"test": "<classname>::<name>", "expires": "YYYY-MM-DD", "reason": "..."}]}`.
   The static drift pass enforces the shape: a non-empty `command`, a real

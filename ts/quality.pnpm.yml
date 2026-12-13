@@ -11,6 +11,13 @@
 # Drift gate first (cheap, unforgeable), then the same `validate` chain agents
 # run locally, with the unit tests narrowed to the changed ones on pull requests
 # and merge-queue runs. Spec: cockpit docs/specs/2026-07-17-*.md (private).
+# Opt-in, `.quality-kit.json` `deferValidate` (a list of event names, e.g.
+# ["pull_request", "push"]) skips the Validate step on those events while a merge
+# queue is active on the branch concerned: the queue re-runs this workflow on its
+# own commit, never defers there, and where a queue is active `quality` is the
+# check it waits for, so the pull-request and push runs only repeat what the queue's
+# run proves. Absent, empty or unreadable, nothing defers: the default is today's
+# behaviour for every repo. The cheap steps before Validate run on every event.
 ##
 name: Quality
 
@@ -18,9 +25,11 @@ on:
   pull_request: {}
   # A merge queue builds its own commit and waits for the required checks on
   # it; without this trigger `quality` never reports there and every queued
-  # merge stalls. Inert in a repo with no queue.
+  # merge stalls. Inert in a repo with no queue. This run never defers Validate.
   merge_group:
     types: [checks_requested]
+  # pull_request and push skip Validate only when deferValidate lists the event
+  # AND a merge queue is active on the base / pushed branch (see "Plan - defer").
   push:
     branches: [main]
 
@@ -126,6 +135,47 @@ jobs:
       - name: Drift ratchet (burn-down counts)
         run: KIT_DIR="$PWD/.quality-kit-src" bash .quality-kit-src/bin/check-drift.sh . --ratchet
 
+      # deferValidate in .quality-kit.json lists the events (pull_request, push) whose
+      # Validate is left to the merge queue. defer=true only when ALL hold, false
+      # otherwise (fails closed):
+      #   - the event is pull_request or push (merge_group and anything else never defer);
+      #   - .quality-kit.json reads as an object whose deferValidate is a list naming it;
+      #   - a merge queue is active on the branch concerned (the pull request's base,
+      #     or the pushed branch), read live from the rules API with the job's token:
+      #     a refused or failed read, unparseable output, or no merge_queue rule means
+      #     no deferral.
+      # The queue's own run validates every change before it reaches the branch, so a
+      # deferred run loses nothing that a merge depends on. The repo's own setting is
+      # read from the change under review, which is safe for the same reason: a change
+      # that defers its own pull-request run still meets the full Validate in the queue.
+      # Event and branch arrive through GitHub's default environment, never as
+      # expressions spliced into the script.
+      - name: Plan - defer Validate to the merge queue?
+        id: defer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          defer=false
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) branch="$GITHUB_BASE_REF" ;;
+            push) branch="$GITHUB_REF_NAME" ;;
+            *) branch="" ;;
+          esac
+          if [ -n "$branch" ] \
+            && python3 -c "import json, sys; v = json.load(open('.quality-kit.json')).get('deferValidate'); sys.exit(not (isinstance(v, list) and sys.argv[1] in v))" "$GITHUB_EVENT_NAME" 2>/dev/null \
+            && rules="$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/$branch")" \
+            && python3 -c 'import json, sys; r = json.load(sys.stdin); sys.exit(0 if isinstance(r, list) and any(isinstance(x, dict) and x.get("type") == "merge_queue" for x in r) else 1)' <<<"$rules" 2>/dev/null; then
+            defer=true
+          fi
+          echo "deferValidate: event $GITHUB_EVENT_NAME, branch ${branch:-none}, defer=$defer"
+          echo "defer=$defer" >> "$GITHUB_OUTPUT"
+
+      # The step name's "deferred to the merge queue" is a contract: a merge tool finds
+      # deferred runs by that text in a step that ran (bin/validate-select.test.sh).
+      - name: Validate deferred to the merge queue
+        if: steps.defer.outputs.defer == 'true'
+        run: echo "Validate deferred to the merge queue - deferValidate lists $GITHUB_EVENT_NAME and a merge queue is active; the queue's own run validates this change" | tee -a "$GITHUB_STEP_SUMMARY"
+
       # A push to main runs the full `validate`. A pull request or merge-queue run
       # runs the repo's own `validate` chain, read from package.json so a profile
       # without `build` does not gain one, with only `npm run test:unit` swapped for
@@ -144,6 +194,7 @@ jobs:
       # The chain runs `npm run` in both variants because the stamped `validate`
       # script itself does.
       - name: Validate
+        if: steps.defer.outputs.defer != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
