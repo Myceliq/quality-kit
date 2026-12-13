@@ -332,9 +332,9 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
 - `deferValidate` — optional, opt-in, never generated, TS profiles. A list of
   event names, of which `"pull_request"` and `"push"` have an effect, e.g.
   `["pull_request", "push"]`. On a listed event the `Quality` workflow skips its
-  `Validate` step and runs a step named `Validate deferred to the merge queue`
-  instead, when the merge queue covers the change. Each event has its own
-  condition:
+  `Kit self-test` and `Validate` steps and runs a step named
+  `Validate deferred to the merge queue` instead, when the merge queue covers the
+  change. Each event has its own condition:
   - `pull_request`: a merge queue is active on the pull request's base branch
     AND the base is `main`, the branch whose pushes this workflow also runs on.
     The queue is read live from the rules API with the job's token. This assumes
@@ -354,9 +354,14 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   object, an API read that is refused, fails or cannot be parsed, a base other
   than `main`, a base with no `merge_queue` rule, and a pushed commit with no
   merge-queue run, or any
-  run not completed/success, all mean no deferral. The drift gate, kit
-  self-test, install and burn-down ratchet still run on every event. Use it when
-  the queue's run makes the pull-request and push runs repeat work.
+  run not completed/success, all mean no deferral, and such a run runs both the
+  kit self-test and `Validate`. The drift gate, install and burn-down ratchet
+  still run on every event. The kit self-test is most of a deferred run's time and
+  its result changes only when the kit pin or the runner image changes; on a
+  deferred run the drift gate and ratchet run without that run's self-test
+  vouching for them, and the merge queue's run, which never defers, is what proves
+  the kit's gates work on this runner, on every change before it merges. Use it
+  when the queue's run makes the pull-request and push runs repeat work.
   Deferring `push` removes the only CI run of the full unit suite: pull requests
   and merge-queue runs select tests with `--changed` unless
   `unitSelection.mergeGroup` is `"full"`. A repo that lists `push` should

@@ -12,14 +12,17 @@
 # run locally, with the unit tests narrowed to the changed ones on pull requests
 # and merge-queue runs. Spec: cockpit docs/specs/2026-07-17-*.md (private).
 # Opt-in, `.quality-kit.json` `deferValidate` (a list of event names, e.g.
-# ["pull_request", "push"]) skips the Validate step on those events when the merge
-# queue covers the change: a pull request into `main` (the branch whose pushes this
-# workflow also runs on) while a merge queue is active there, or a push of a commit
-# whose own merge-queue run of this workflow passed. The queue re-runs
-# this workflow on its own commit and never defers there, so those runs only repeat
-# what the queue's run proves. Absent, empty or unreadable, nothing defers: the
-# default is today's behaviour for every repo. The cheap steps before Validate run
-# on every event.
+# ["pull_request", "push"]) skips the Kit self-test and Validate steps on those
+# events when the merge queue covers the change: a pull request into `main` (the
+# branch whose pushes this workflow also runs on) while a merge queue is active
+# there, or a push of a commit whose own merge-queue run of this workflow passed.
+# The queue re-runs this workflow on its own commit and never defers there, so
+# those runs only repeat what the queue's run proves, the self-test included.
+# Absent, empty or unreadable, nothing defers: the default is today's behaviour
+# for every repo. The drift gate, install and burn-down ratchet run on every event;
+# on a deferred run they run without that run's self-test vouching for them, and
+# the queue's run is what proves the kit's gates work on this runner, on every
+# change before it merges.
 ##
 name: Quality
 
@@ -30,9 +33,10 @@ on:
   # merge stalls. Inert in a repo with no queue. This run never defers Validate.
   merge_group:
     types: [checks_requested]
-  # pull_request and push skip Validate only when deferValidate lists the event
-  # AND the queue covers it: an active queue on a `main` base (pull_request), or a
-  # passed merge-queue run on the pushed commit (push). See "Plan - defer".
+  # pull_request and push skip Kit self-test and Validate only when deferValidate
+  # lists the event AND the queue covers it: an active queue on a `main` base
+  # (pull_request), or a passed merge-queue run on the pushed commit (push). See
+  # "Plan - defer".
   # These branches are the pull_request deferral's fallback: a pull request that
   # bypasses the queue is validated by the push run, so the plan step defers a pull
   # request only into a branch listed here. Change both together (a kit test pins it).
@@ -81,48 +85,9 @@ jobs:
       - name: Drift gate
         run: KIT_DIR="$PWD/.quality-kit-src" bash .quality-kit-src/bin/check-drift.sh .
 
-      # Drift proves the stamped files ARE the pinned ones. It does not prove they
-      # WORK here. The kit's own CI proves they work in the kit's CI image — not in
-      # this repo's image, and not in the factory gate container, which injects
-      # FACTORY_GATE and once silently ungated a suite for a reason unrelated to the
-      # code under test. Running the pinned checkout's own suites here closes that
-      # gap: pinned gates, and they function on this runner. quality-kit#22.
-      # Before install on purpose — it needs only bash, git and python3, so a red
-      # kit is reported without spending an install first. KIT_SELFTEST_NO_TOOLCHAIN=1
-      # is the explicit opt-out of selftest's toolchain guard: this step can never
-      # have a toolchain (nothing is installed yet), so it keeps the skip semantics
-      # for the ts/*.test.sh suites rather than refusing. Absence of OXLINT_BIN alone
-      # is NOT the opt-out — that refuses, which is what the kit's own gate relies on.
-      #
-      # The git identity is set for the same reason the kit's own tests.yml sets it:
-      # two fixture commits in hooks/hooks.test.sh do not pass `-c user.name/-c
-      # user.email` inline the way every sibling suite does, and a GitHub runner has
-      # no global identity and a domainless hostname, so git cannot auto-detect one.
-      # Measured with an empty HOME: the commit dies with "unable to auto-detect
-      # email address" — and the suite still reports ALL PASS, which is the worse
-      # half. Supplying the identity here means these suites test what they claim
-      # rather than running against a repo that was never built.
-      - name: Kit self-test
-        run: |
-          git config --global user.email ci@example.com
-          git config --global user.name ci
-          git config --global init.defaultBranch main
-          KIT_SELFTEST_NO_TOOLCHAIN=1 bash .quality-kit-src/bin/selftest.sh
-
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: '24'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Drift ratchet (burn-down counts)
-        run: KIT_DIR="$PWD/.quality-kit-src" bash .quality-kit-src/bin/check-drift.sh . --ratchet
-
       # deferValidate in .quality-kit.json lists the events (pull_request, push) whose
-      # Validate is left to the merge queue. defer=true only when ALL hold, false
-      # otherwise (fails closed):
+      # Kit self-test and Validate are left to the merge queue. defer=true only when
+      # ALL hold, false otherwise (fails closed, so every other case runs both):
       #   - .quality-kit.json reads as an object whose deferValidate is a list naming
       #     this event;
       #   - pull_request: the base is `main`, the branch whose pushes this workflow
@@ -156,6 +121,10 @@ jobs:
       # should set unitSelection.mergeGroup to "full", so the queue's run is the
       # full-suite run, unless it accepts selected tests as its only CI run. Not
       # enforced: whether that trade is acceptable is the repo's call.
+      # Position: right after the drift gate and before Kit self-test, which it gates.
+      # It needs only python3, gh and .quality-kit.json from the first checkout (no
+      # node, no install, no kit checkout), and the drift gate has already proved the
+      # stamped files are the pinned kit's.
       - name: Plan - defer Validate to the merge queue?
         id: defer
         env:
@@ -187,11 +156,58 @@ jobs:
           echo "deferValidate: event $GITHUB_EVENT_NAME, defer=$defer"
           echo "defer=$defer" >> "$GITHUB_OUTPUT"
 
+      # Drift proves the stamped files ARE the pinned ones. It does not prove they
+      # WORK here. The kit's own CI proves they work in the kit's CI image — not in
+      # this repo's image, and not in the factory gate container, which injects
+      # FACTORY_GATE and once silently ungated a suite for a reason unrelated to the
+      # code under test. Running the pinned checkout's own suites here closes that
+      # gap: pinned gates, and they function on this runner. quality-kit#22.
+      # Before install on purpose — it needs only bash, git and python3, so a red
+      # kit is reported without spending an install first. KIT_SELFTEST_NO_TOOLCHAIN=1
+      # is the explicit opt-out of selftest's toolchain guard: this step can never
+      # have a toolchain (nothing is installed yet), so it keeps the skip semantics
+      # for the ts/*.test.sh suites rather than refusing. Absence of OXLINT_BIN alone
+      # is NOT the opt-out — that refuses, which is what the kit's own gate relies on.
+      #
+      # The git identity is set for the same reason the kit's own tests.yml sets it:
+      # two fixture commits in hooks/hooks.test.sh do not pass `-c user.name/-c
+      # user.email` inline the way every sibling suite does, and a GitHub runner has
+      # no global identity and a domainless hostname, so git cannot auto-detect one.
+      # Measured with an empty HOME: the commit dies with "unable to auto-detect
+      # email address" — and the suite still reports ALL PASS, which is the worse
+      # half. Supplying the identity here means these suites test what they claim
+      # rather than running against a repo that was never built.
+      #
+      # A run that defers Validate (see "Plan - defer") skips this step too: it is
+      # almost all of a deferred run's time, and its result changes only when the kit
+      # pin or the runner image changes. The merge-queue run never defers, is the
+      # required check wherever a queue is active, and runs it on every change before
+      # it merges. On a deferred run the drift gate and the ratchet therefore run
+      # without this run's self-test vouching for them; the queue's run is the proof.
+      - name: Kit self-test
+        if: steps.defer.outputs.defer != 'true'
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          git config --global init.defaultBranch main
+          KIT_SELFTEST_NO_TOOLCHAIN=1 bash .quality-kit-src/bin/selftest.sh
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Drift ratchet (burn-down counts)
+        run: KIT_DIR="$PWD/.quality-kit-src" bash .quality-kit-src/bin/check-drift.sh . --ratchet
+
       # The step name's "deferred to the merge queue" is a contract: a merge tool finds
       # deferred runs by that text in a step that ran (bin/validate-select.test.sh).
       - name: Validate deferred to the merge queue
         if: steps.defer.outputs.defer == 'true'
-        run: echo "Validate deferred to the merge queue - deferValidate lists $GITHUB_EVENT_NAME; a pull request into main has an active queue there, or a pushed commit's own merge-queue run passed" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: echo "Validate deferred to the merge queue - Kit self-test and Validate skipped; deferValidate lists $GITHUB_EVENT_NAME, and a pull request into main has an active queue there, or a pushed commit's own merge-queue run passed; the queue's run runs both on every change before it merges" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # A push to main runs the full `validate`. A pull request or merge-queue run
       # runs the repo's own `validate` chain, read from package.json so a profile

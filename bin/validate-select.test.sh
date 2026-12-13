@@ -128,6 +128,28 @@ print("\n".join(l[10:] if sys.argv[2] == "run" else l for l in body))
 PY
 }
 
+step_table() { # step_table <workflow>: one "<step>\t<if:>" line per step, in order; a step
+  # is its name, or its uses (actions/setup-node@... reads setup-node); no if: prints empty
+  python3 - "$1" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+rows = []
+for l in lines:
+    if l.startswith("      - name: ") or l.startswith("      - uses: "):
+        ident = l[len("      - name: "):]
+        if ident.startswith("actions/setup-node@"):
+            ident = "setup-node"
+        elif l.startswith("      - uses: "):
+            ident = ident.split(" #")[0]
+        rows.append([ident, ""])
+    elif rows and l.startswith("        if: "):
+        rows[-1][1] = l[len("        if: "):]
+    elif rows and l.startswith("        name: "):
+        rows[-1][0] = l[len("        name: "):]
+print("\n".join(f"{a}\t{b}" for a, b in rows))
+PY
+}
+
 run_step() { # run_step <script> <EVENT_NAME> <BASE_SHA> — sets RC
   RC=0
   (cd "$W" && EVENT_NAME="$2" BASE_SHA="$3" PATH="$TMP/pm-bin:$PATH" bash -e "$1") >"$TMP/step.out" 2>&1 || RC=$?
@@ -545,29 +567,84 @@ PY
   # the wiring around the script: ids, conditions, token, order, and no spliced expressions
   plan_run="$(step_part "$wf" run "$PLAN")"
   names="$(grep -E '^      - (name|uses):' "$wf" | sed -E 's/^      - (name|uses): //')"
-  order="$(grep -xF -e 'Drift ratchet (burn-down counts)' -e "$PLAN" -e "$DEFERRED" -e Validate <<<"$names" || true)"
+  table="$(step_table "$wf")"
+  order="$(cut -f1 <<<"$table" | grep -xF -e 'Drift gate' -e "$PLAN" -e 'Kit self-test' -e setup-node \
+    -e 'Install dependencies' -e 'Drift ratchet (burn-down counts)' -e "$DEFERRED" -e Validate || true)"
   if [ "$(step_part "$wf" id "$PLAN")" = defer ] \
     && [ "$(step_part "$wf" env "$PLAN")" = '          GH_TOKEN: ${{ github.token }}' ] \
     && [[ "$plan_run" != *'${{'* ]] \
     && [ "$(step_part "$wf" if "$DEFERRED")" = "steps.defer.outputs.defer == 'true'" ] \
     && [ "$(step_part "$wf" if)" = "steps.defer.outputs.defer != 'true'" ] \
-    && [ "$order" = "$(printf '%s\n' 'Drift ratchet (burn-down counts)' "$PLAN" "$DEFERRED" Validate)" ]; then
-    ok "$v: the plan step sits before Validate, which runs only when defer is not true"
+    && [ "$order" = "$(printf '%s\n' 'Drift gate' "$PLAN" 'Kit self-test' setup-node 'Install dependencies' \
+         'Drift ratchet (burn-down counts)' "$DEFERRED" Validate)" ]; then
+    ok "$v: the plan step sits after the drift gate, before Kit self-test and Validate"
   else
-    bad "$v: the plan step sits before Validate, which runs only when defer is not true" \
+    bad "$v: the plan step sits after the drift gate, before Kit self-test and Validate" \
       "order: [$order] validate if: [$(step_part "$wf" if)]"
   fi
 
-  # the cheap checks and the plan step run on every event: none of them carries an if:
-  for st in "Drift gate" "Kit self-test" "Install dependencies" "Drift ratchet (burn-down counts)" "$PLAN"; do
-    if ! step_part "$wf" run "$st" >/dev/null 2>&1; then
+  # a deferring run skips Kit self-test too: its condition is exactly Validate's
+  if [ "$(step_part "$wf" if 'Kit self-test' 2>/dev/null)" = "steps.defer.outputs.defer != 'true'" ]; then
+    ok "$v: Kit self-test runs only when defer is not true"
+  else
+    bad "$v: Kit self-test runs only when defer is not true" "if: [$(step_part "$wf" if 'Kit self-test' 2>/dev/null || true)]"
+  fi
+
+  # the drift gate, setup-node, install, ratchet and the plan step run on every event: each
+  # is present and carries no if:
+  for st in "Drift gate" setup-node "Install dependencies" "Drift ratchet (burn-down counts)" "$PLAN"; do
+    row="$(awk -F '\t' -v s="$st" '$1 == s' <<<"$table")"
+    if [ -z "$row" ]; then
       bad "$v: $st runs on every event (no if:)" "step not found"
-    elif cond="$(step_part "$wf" if "$st" 2>/dev/null)"; then
-      bad "$v: $st runs on every event (no if:)" "if: [$cond]"
+    elif [ -n "$(cut -f2 <<<"$row")" ]; then
+      bad "$v: $st runs on every event (no if:)" "if: [$(cut -f2 <<<"$row")]"
     else
       ok "$v: $st runs on every event (no if:)"
     fi
   done
+  # and no other step gains a condition: exactly three steps carry an if:
+  conditioned="$(awk -F '\t' '$2 != ""' <<<"$table")"
+  if [ "$conditioned" = "$(printf '%s\t%s\n' 'Kit self-test' "steps.defer.outputs.defer != 'true'" \
+       "$DEFERRED" "steps.defer.outputs.defer == 'true'" Validate "steps.defer.outputs.defer != 'true'")" ]; then
+    ok "$v: only Kit self-test, the deferral step and Validate carry an if:"
+  else
+    bad "$v: only Kit self-test, the deferral step and Validate carry an if:" "[$conditioned]"
+  fi
+
+  # a run that does not defer still runs the self-test: the plan answers defer=false for a
+  # merge-queue run and for a pull request with deferValidate absent, and the self-test's
+  # if: evaluated against that output is true (and false for a run that defers). The
+  # evaluator reads only the one shape `steps.defer.outputs.defer (==|!=) '<value>'`; any
+  # other condition is refused, so a reshaped if: fails here rather than being guessed at.
+  selftest_if="$(step_part "$wf" if 'Kit self-test' 2>/dev/null || true)"
+  if_holds() { # if_holds <condition> <plan output line, e.g. defer=false>: exit 0 iff it holds
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+m = re.fullmatch(r"steps\.defer\.outputs\.defer (==|!=) '([^']*)'", sys.argv[1])
+if not m:
+    sys.exit(2)
+out = sys.argv[2][len("defer="):] if sys.argv[2].startswith("defer=") else ""
+sys.exit(0 if (out == m.group(2)) == (m.group(1) == "==") else 1)
+PY
+  }
+  run_plan "$TMP/plan.sh" merge_group "{$ALL}" active success
+  mq="$DEFER"
+  run_plan "$TMP/plan.sh" pull_request '{"version": "0.7.20"}' active success
+  absent="$DEFER"
+  run_plan "$TMP/plan.sh" pull_request '{"deferValidate": ["pull_request"]}' active
+  deferring="$DEFER"
+  if [ "$mq" = defer=false ] && if_holds "$selftest_if" "$mq" \
+    && [ "$absent" = defer=false ] && if_holds "$selftest_if" "$absent"; then
+    ok "$v: a run that does not defer still runs the self-test (merge queue; setting absent)"
+  else
+    bad "$v: a run that does not defer still runs the self-test (merge queue; setting absent)" \
+      "merge queue: [$mq] absent: [$absent] if: [$selftest_if]"
+  fi
+  if [ "$deferring" = defer=true ] && { if_holds "$selftest_if" "$deferring"; [ $? = 1 ]; }; then
+    ok "$v: a run that defers skips the self-test"
+  else
+    bad "$v: a run that defers skips the self-test" "plan: [$deferring] if: [$selftest_if]"
+  fi
 
   # contract: exactly one step name carries the text a merge tool looks for, and it is the
   # step that runs only on deferral
@@ -613,6 +690,7 @@ bullet = any(l.startswith("- `deferValidate` — optional, opt-in, never generat
 joined = " ".join(l.strip() for l in section)
 sys.exit(not (bullet
     and "`Validate deferred to the merge queue`" in joined
+    and "skips its `Kit self-test` and `Validate` steps" in joined
     and "a merge queue is active on the pull request's base branch AND the base is `main`" in joined
     and "this exact commit already carries merge-queue runs" in joined
     and "Deferring `push` removes the only CI run of the full unit suite" in joined))
