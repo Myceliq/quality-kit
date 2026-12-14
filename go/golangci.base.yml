@@ -1,6 +1,7 @@
-# What: the go profile's golangci-lint v2 rules. Every linter is on and the shipped
-#       disable list is empty; a repo's exception is one `//nolint:<linter> // <reason>`
-#       at a time, which nolintlint holds to that shape.
+# What: the go profile's golangci-lint v2 rules. Every linter is on, bar the three
+#       deprecated ones `default: all` also enables beside their replacements; a repo's
+#       exception is one `//nolint:<linter> // <reason>` at a time, which nolintlint
+#       holds to that shape.
 # Where: quality-kit/go. The stamped .golangci.yml is generated from this file plus
 #       the repo's .quality/go-contract.json (depguard rules); never edit it by hand.
 # Why:  a rule turned on after code exists costs a burn-down, so the profile starts
@@ -10,23 +11,28 @@ version: "2"
 
 linters:
   default: all
-  disable: []
+  disable:
+    - exhaustruct # superseded by exhaustruct_v5, which is on — operator ruling 2026-12-14
+    - wsl # superseded by wsl_v5, which is on — operator ruling 2026-12-14
+    - gomodguard # superseded by gomodguard_v2, which is on — operator ruling 2026-12-14
   settings:
     govet:
       # fieldalignment included. Reorder structs by hand: its auto-fix drops comments.
       enable-all: true
     forbidigo:
-      # Type-aware, so an aliased import (`x "os/exec"`) is caught too. Replaces
-      # forbidigo's default print ban: these two are the profile's whole list.
+      # Type-aware, so an aliased import (`x "os/exec"`) is caught too. Setting `forbid`
+      # replaces forbidigo's default list, so the first pattern restores it verbatim.
+      # exec.Command is not here: noctx reports it (use exec.CommandContext).
       analyze-types: true
       forbid:
-        - pattern: ^exec\.Command$
-          pkg: ^os/exec$
-          msg: use exec.CommandContext, so the child process ends with its context.
+        - pattern: ^(fmt\.Print(|f|ln)|print|println)$
         - pattern: ^io\.ReadAll$
           pkg: ^io$
-          # forbidigo sees the name, not the argument: a LimitReader-wrapped call is reported too.
-          msg: bound the read with io.LimitReader and name the bound in //nolint:forbidigo // <reason>.
+          # forbidigo sees the name, not the argument, so a wrapped call is reported too.
+          msg: >-
+            read with io.CopyN into a bytes.Buffer, which bounds the size. A
+            ReadAll(io.LimitReader(...)) is acceptable only with
+            //nolint:forbidigo // bounded by io.LimitReader(<n>).
     nolintlint:
       require-specific: true
       require-explanation: true
