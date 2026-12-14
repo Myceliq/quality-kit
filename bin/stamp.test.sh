@@ -188,6 +188,16 @@ rc=0; out="$(cd "$PV" && PATH="$PV/.stubs:$PATH" make --no-print-directory valid
 rc=0; bash "$S" "$R" --profile bogus 2>/dev/null || rc=$?
 [ "$rc" = 64 ] && ok "unknown profile usage error" || bad "unknown profile usage error" "rc=$rc"
 
+# The usage line and the README name every profile the stamper accepts, go included.
+rc=0; out="$(bash "$S" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 64 ] && grep -qF '<nextjs|vite|node|python|go>' <<<"$out" \
+  && ok "usage names the go profile" || bad "usage names the go profile" "rc=$rc $out"
+grep -qF -- '--profile <nextjs|vite|node|python|go>' "$DIR/../README.md" \
+  && ok "README names the go profile" || bad "README names the go profile" "no --profile <nextjs|vite|node|python|go> in README.md"
+# The go profile ships as kit 0.8.0.
+python3 -c "import sys; sys.exit(open(sys.argv[1], 'rb').read() != b'0.8.0\n')" "$DIR/../VERSION" \
+  && ok "VERSION reads 0.8.0" || bad "VERSION reads 0.8.0" "$(cat "$DIR/../VERSION")"
+
 # repo-owned override keys survive a re-stamp byte-exact (same contract as
 # pendingFlags) — a reset here would wipe the ratchet's memory
 O="$(mktemp -d)"

@@ -595,6 +595,44 @@ def js_lines(lines, is_jsx=False):
     return counted
 
 
+def go_lines(lines):
+    """What: counted lines of Go. Where: the .go branch of count().
+    Why: '//' and '/* */' comments and blank lines are free, but a raw string is
+    payload to its last line, blank ones included, and a comment marker inside a
+    "string", `raw string` or 'rune' literal is not a comment. Go has no nested
+    comments, no regex literals and no templates, so one state machine is exact."""
+    counted, in_block, in_raw = 0, False, False
+    for line in lines:
+        has_code, quote, i = in_raw, "", 0
+        while i < len(line):
+            c = line[i]
+            if in_block:
+                if line.startswith("*/", i):
+                    in_block = False
+                    i += 1
+            elif in_raw:
+                in_raw = c != "`"
+            elif quote:
+                if c == "\\":
+                    i += 1
+                elif c == quote:
+                    quote = ""
+            elif line.startswith("//", i):
+                break
+            elif line.startswith("/*", i):
+                in_block = True
+                i += 1
+            elif not c.isspace():
+                has_code = True
+                if c == "`":
+                    in_raw = True
+                elif c in "\"'":
+                    quote = c
+            i += 1
+        counted += has_code
+    return counted
+
+
 def count(path, src):
     """What: countable lines in one file. Where: called per tracked file below.
     Why: an unknown extension raises KeyError into the raw-count fallback."""
@@ -603,7 +641,7 @@ def count(path, src):
         return len(src.splitlines())
     if ext == "py":
         return py_lines(src)
-    return {"sh": sh_lines, "js": js_lines, "ts": js_lines,
+    return {"sh": sh_lines, "js": js_lines, "ts": js_lines, "go": go_lines,
             "tsx": lambda lines: js_lines(lines, is_jsx=True),
             "jsx": lambda lines: js_lines(lines, is_jsx=True)}[ext](src.splitlines())
 

@@ -1,0 +1,9 @@
+{
+  "systems": {
+    "all": {
+      "files": ["$all"],
+      "allow": ["$gostd"]
+    }
+  },
+  "modules": {}
+}

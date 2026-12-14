@@ -666,6 +666,74 @@ for f in "$T"/interp_*.tsx; do
 done
 rm -r "$T"
 
+# --- go: line comments are free ---
+R="$(mkrepo)"
+cat > "$R/a.go" <<'EOF'
+// Package a is documented.
+package a
+
+// F returns one.
+func F() int { return 1 } // trailing comment
+EOF
+git -C "$R" add -A
+out="$(LOC_PATHS='*.go' bash "$LB" "$R")"
+# package a and func F counted -> 2 counted lines
+echo "$out" | grep -q "^2 tracked source lines" && ok "go line comments free" || bad "go line comments free" "$out"
+
+# --- go: block comments are free, code after a close counts ---
+R="$(mkrepo)"
+cat > "$R/b.go" <<'EOF'
+/*
+Package b is documented
+across several lines.
+*/
+package b
+
+/* a single-line block comment */
+var X = 1
+
+/* a closing block */ var Y = 2
+EOF
+git -C "$R" add -A
+out="$(LOC_PATHS='*.go' bash "$LB" "$R")"
+# package b, var X, var Y counted -> 3 counted lines
+echo "$out" | grep -q "^3 tracked source lines" && ok "go block comments free, code after a close counted" || bad "go block comments free, code after a close counted" "$out"
+
+# --- go: every line of a raw string counts, blank ones included ---
+R="$(mkrepo)"
+cat > "$R/r.go" <<'EOF'
+package r
+
+var Q = `
+// not a comment
+/* not a block comment
+
+SELECT 1
+`
+var Z = 2
+EOF
+git -C "$R" add -A
+out="$(LOC_PATHS='*.go' bash "$LB" "$R")"
+# package r, then lines 3-9 (the raw string, its blank line included, and var Z) -> 8 counted lines
+echo "$out" | grep -q "^8 tracked source lines" && ok "go raw string lines counted" || bad "go raw string lines counted" "$out"
+
+# --- go: comment markers inside strings and runes are code ---
+R="$(mkrepo)"
+cat > "$R/s.go" <<'EOF'
+package s
+
+var U = "https://example.com/path" // trailing
+var V = "// not a comment"
+var W = "/* not a block comment"
+var E = "say \"// hi\""
+var R = '"'
+var Z = 1
+EOF
+git -C "$R" add -A
+out="$(LOC_PATHS='*.go' bash "$LB" "$R")"
+# package s and the six var lines counted -> 7 counted lines
+echo "$out" | grep -q "^7 tracked source lines" && ok "go comment markers in strings and runes counted" || bad "go comment markers in strings and runes counted" "$out"
+
 # --- over budget: exit 1 ---
 R="$(mkrepo)"
 printf 'x = 1\ny = 2\nz = 3\n' > "$R/d.py"

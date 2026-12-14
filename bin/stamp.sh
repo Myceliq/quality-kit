@@ -13,8 +13,8 @@ while [ $# -gt 0 ]; do case "$1" in
   -*)        echo "unknown flag $1" >&2; exit 64 ;;
   *)         REPO="$1"; shift ;;
 esac; done
-[ -n "$REPO" ] && [ -d "$REPO" ] || { echo "usage: stamp.sh <repo> --profile <nextjs|vite|node|python> [--force]" >&2; exit 64; }
-case "$PROFILE" in nextjs|vite|node|python) ;; *) echo "unknown profile: $PROFILE" >&2; exit 64 ;; esac
+[ -n "$REPO" ] && [ -d "$REPO" ] || { echo "usage: stamp.sh <repo> --profile <nextjs|vite|node|python|go> [--force]" >&2; exit 64; }
+case "$PROFILE" in nextjs|vite|node|python|go) ;; *) echo "unknown profile: $PROFILE" >&2; exit 64 ;; esac
 REPO="$(cd "$REPO" && pwd)"
 VERSION="$(cat "$KIT/VERSION")"
 
@@ -54,7 +54,7 @@ command -v python3 >/dev/null 2>&1 || {
 }
 
 MANAGER=npm
-if [ "$PROFILE" != python ]; then
+if [ "$PROFILE" != python ] && [ "$PROFILE" != go ]; then
   DETECTED="$(bash "$KIT/bin/detect-manager.sh" "$REPO")"
   case "$DETECTED" in
     ""|"npm") MANAGER=npm ;;
@@ -253,6 +253,20 @@ if [ -f "$REPO/.quality/manifest.sha256" ] && grep -q '  \.codex/hooks\.json$' "
   echo "→ removed .codex/hooks.json (stamped by an earlier kit; the Codex turn-end gate is now a user-level hook)"
 fi
 
+# go: .golangci.yml is rendered from the kit base and the repo's .quality/go-contract.json.
+# The contract is repo-owned: written as the stdlib-only skeleton only where none exists, never
+# overwritten, never hashed into the manifest. Rendered BEFORE any stamped file is copied, so a
+# contract the renderer refuses leaves the stamped files as they were; the skeleton is the one
+# write that can precede that refusal, and it only ever lands where nothing stood.
+if [ "$PROFILE" = go ]; then
+  mkdir -p "$REPO/.quality"
+  [ -e "$REPO/.quality/go-contract.json" ] || install -m 644 "$KIT/go/go-contract.skeleton.json" "$REPO/.quality/go-contract.json"
+  GOLANGCI="$(mktemp)"
+  trap 'rm -f "$GOLANGCI"' EXIT
+  bash "$KIT/bin/render-golangci.sh" "$REPO" > "$GOLANGCI" \
+    || { echo "stamp: .golangci.yml not rendered — fix .quality/go-contract.json as named above, then re-stamp" >&2; exit 1; }
+fi
+
 mkdir -p "$REPO/.quality" "$REPO/.github/workflows" "$REPO/.claude"
 STAMPED=()
 put() { install -m "$2" "$KIT/$1" "$REPO/$3"; STAMPED+=("$3"); }
@@ -270,8 +284,10 @@ if [ "$PROFILE" = python ]; then
   STAMPED+=(ruff.toml)
   put py/pyrightconfig.json 644 pyrightconfig.json
   put py/Makefile.quality  644 Makefile.quality
-  touch "$REPO/Makefile"
-  grep -q '^include Makefile.quality$' "$REPO/Makefile" || printf '\ninclude Makefile.quality\n' >> "$REPO/Makefile"
+elif [ "$PROFILE" = go ]; then
+  RUNNER=make
+  install -m 644 "$GOLANGCI" "$REPO/.golangci.yml"; STAMPED+=(.golangci.yml)
+  put go/Makefile.quality 644 Makefile.quality
 else
   put "ts/oxlint.config.$PROFILE.ts" 644 oxlint.config.ts
   # the nextjs config's jsPlugins entry: the kit rules for its custom React rules
@@ -280,6 +296,10 @@ else
   put bin/run-changed.sh             755 .quality/run-changed.sh
   put ts/tsconfig.strict.json        644 tsconfig.quality.json
   put "ts/quality.$MANAGER.yml"      644 .github/workflows/quality.yml
+fi
+if [ "$RUNNER" = make ]; then
+  touch "$REPO/Makefile"
+  grep -q '^include Makefile.quality$' "$REPO/Makefile" || printf '\ninclude Makefile.quality\n' >> "$REPO/Makefile"
 fi
 
 # python3 stdlib merges for shared files
@@ -312,7 +332,7 @@ qk.update({
 })
 w(qk_path, qk)
 
-if profile != "python":
+if profile not in ("python", "go"):
     # package.json: canonical scripts win; other scripts and fields preserved
     pkg_path = os.path.join(repo, "package.json")
     pkg = j(pkg_path) or {"name": os.path.basename(repo), "private": True}
@@ -463,7 +483,9 @@ FIRST_BURNDOWN="$(python3 -c "
 import json,sys
 d=json.load(open(sys.argv[1]))
 print('1' if not (d.get('ruleOverrides') or {}).get('burnDown') else '0')" "$REPO/.quality-kit.json")"
-if [ "$FIRST_BURNDOWN" = 1 ]; then
+# The go profile seeds no burn-down: baseline-rules.sh counts oxlint and ruff, and a go repo's
+# only exception is a //nolint:<linter> // <reason> on the line.
+if [ "$FIRST_BURNDOWN" = 1 ] && [ "$PROFILE" != go ]; then
   # seed_burn <ledger> [<recount>]: write the ledger. Given the recount, record
   # the recount's numbers for the ledger's rules instead, and name every rule
   # the recount measures at zero as it is dropped.

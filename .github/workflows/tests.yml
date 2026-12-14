@@ -56,6 +56,15 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/squawk"
           "$RUNNER_TEMP/squawk/bin/pip" install --quiet squawk-cli==2.74.0
           echo "SQUAWK_BIN=$RUNNER_TEMP/squawk/bin/squawk" >> "$GITHUB_ENV"
+      # go/pins.json's golangci-lint, built by the runner image's go through the Go module system
+      # with Go's checksum database left on, so the go/ suites EXECUTE here instead of skipping.
+      # go/golangci-rules.test.sh and the stamped go/Makefile.quality refuse any other version,
+      # and go/pins.test.sh fails if this step and the pin disagree.
+      - name: Install the pinned golangci-lint for the Go rule fixtures
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.1.6
+          gobin="$(go env GOBIN)"
+          echo "GOLANGCI_LINT_BIN=${gobin:-$(go env GOPATH)/bin}/golangci-lint" >> "$GITHUB_ENV"
       - name: Run all kit test suites
         run: |
           set -euo pipefail

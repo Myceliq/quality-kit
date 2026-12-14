@@ -45,7 +45,7 @@ KITV="$(cat "$KIT/VERSION")"
 # into `fail`: every remaining manager-dependent check would be reading the wrong
 # file, and a pile of consequential DRIFT lines buries the one real remedy.
 MANAGER=npm
-if [ "$PROFILE" != python ]; then
+if [ "$PROFILE" != python ] && [ "$PROFILE" != go ]; then
   DETECTED="$(bash "$KIT/bin/detect-manager.sh" "$REPO")"
   case "$DETECTED" in
     ""|"npm") MANAGER=npm ;;
@@ -85,8 +85,24 @@ if [ "$PROFILE" = python ]; then
   same py/Makefile.quality Makefile.quality
   grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"
+elif [ "$PROFILE" = go ]; then
+  [ -f "$REPO/.github/workflows/quality.yml" ] && err "profile=go but .github/workflows/quality.yml (ts-profile artifact) is present — profile field does not match the repo's actual stamped file set"
+  # .golangci.yml is rendered, not copied — compare against a fresh render of the kit base and
+  # this repo's contract. A contract the renderer refuses is named by the renderer itself.
+  RENDERED="$(mktemp)" RENDER_ERR="$(mktemp)"
+  if bash "$KIT/bin/render-golangci.sh" "$REPO" > "$RENDERED" 2> "$RENDER_ERR"; then
+    cmp -s "$RENDERED" "$REPO/.golangci.yml" \
+      || err ".golangci.yml does not match a fresh render of the kit's go/golangci.base.yml and .quality/go-contract.json — re-stamp after a contract edit, or revert the hand edit; lint policy belongs in the contract or the kit"
+  else
+    while IFS= read -r line; do err "$line"; done < "$RENDER_ERR"
+    [ -s "$RENDER_ERR" ] || err ".golangci.yml cannot be verified: bin/render-golangci.sh failed without a message"
+  fi
+  rm -f "$RENDERED" "$RENDER_ERR"
+  same go/Makefile.quality Makefile.quality
+  grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
+    || err "root Makefile no longer includes Makefile.quality — restore the include line"
 else
-  [ -f "$REPO/Makefile.quality" ] && err "profile=$PROFILE but Makefile.quality (python-profile artifact) is present — profile field does not match the repo's actual stamped file set"
+  [ -f "$REPO/Makefile.quality" ] && err "profile=$PROFILE but Makefile.quality (python/go-profile artifact) is present — profile field does not match the repo's actual stamped file set"
   same "ts/oxlint.config.$PROFILE.ts" oxlint.config.ts
   same bin/run-changed.sh .quality/run-changed.sh
   if [ "$PROFILE" = nextjs ]; then same ts/oxlint-react-rules.mjs oxlint-react-rules.mjs; fi
@@ -1400,9 +1416,12 @@ def check_secret_argv(levels, scripts):
 def main():
     check_overrides()
     levels = check_drift_overrides()
-    check_test_files()
+    # `go test ./...` exits 0 on a module with no test file, so a go repo has no day-one
+    # empty-collection red for this check to catch.
+    if profile != "go":
+        check_test_files()
     scripts = {}
-    if profile != "python":
+    if profile not in ("python", "go"):
         pkg = json.load(open(os.path.join(repo, "package.json")))
         check_engines_node(pkg)
         canon = json.load(open(os.path.join(kit, f"ts/package-scripts.{profile}.json")))
@@ -1440,7 +1459,7 @@ def main():
                 err(f"tsconfig relaxes protected flag {flag} — revert, or stage it via .quality-kit.json pendingFlags")
         check_vitest_workers(levels)
         check_script_workers(levels, scripts)
-    else:
+    elif profile == "python":
         check_xdist_workers(levels)
     check_secret_argv(levels, scripts)
 

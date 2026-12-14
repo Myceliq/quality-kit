@@ -1,0 +1,29 @@
+# quality-kit go profile: the golangci-lint v2 base. A stamped repo never carries this file as
+# it is: bin/render-golangci.sh renders the repo's .golangci.yml from it plus the depguard rules
+# its .quality/go-contract.json declares.
+#
+# Every linter and every govet analyzer is on and nothing is turned off. The only exception
+# mechanism is a //nolint:<linter> // <reason> directive on the line, which nolintlint holds to
+# naming its linter and its reason. Every linter configured under linters.settings is proved on
+# a fixture pair in go/rule-fixtures/<linter>/ (go/golangci-rules.test.sh).
+version: "2"
+
+linters:
+  default: all
+  settings:
+    forbidigo:
+      forbid:
+        - pattern: '^exec\.Command$'
+          msg: use exec.CommandContext, so a context bounds the child process
+        - pattern: '^io\.ReadAll$'
+          msg: read through io.LimitReader, so an untrusted stream cannot exhaust memory
+    govet:
+      enable-all: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports

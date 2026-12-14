@@ -1,7 +1,7 @@
 # quality-kit
 
 Fleet validation standard. Stamp it into a repo with
-`bin/stamp.sh <repo> --profile <nextjs|vite|node|python>`; the repo's CI runs
+`bin/stamp.sh <repo> --profile <nextjs|vite|node|python|go>`; the repo's CI runs
 `bin/check-drift.sh` against this kit at the repo's pinned version tag
 (`quality-kit-v<VERSION>`), then runs the repo's own `validate`.
 
@@ -776,6 +776,44 @@ stamp PR — most of them BLOCK a green stamp.
   weakening — every entry is counted, ratcheted, and must reach zero. Do not trim
   it by hand to look smaller; a count lower than reality fails the ratchet on the
   very next CI run.
+
+## The go profile
+
+`--profile go` stamps a repo with the `make` runner. It runs no JavaScript
+package-manager detection and stamps no TypeScript or Python artifact:
+
+- `Makefile.quality` (byte-owned, `go/Makefile.quality`): `format` and
+  `format-check` (gofumpt and goimports, through `golangci-lint fmt`), `lint`,
+  `vuln` (govulncheck), `test-unit` (`go test -race -shuffle=on ./...`), `fuzz`
+  (every `Fuzz*` target for `FUZZTIME`, default `10s`), `ratchet`, `validate`
+  and `validate-fast`. `lint`, `format` and `format-check` refuse any
+  golangci-lint but the one `go/pins.json` pins.
+- `.golangci.yml`, rendered by `bin/render-golangci.sh` from the kit's
+  `go/golangci.base.yml` and the repo's `.quality/go-contract.json`. The base
+  enables every linter and every govet analyzer and turns nothing off. The only
+  exception is a `//nolint:<linter> // <reason>` on the line, which nolintlint
+  holds to naming both.
+- `.quality/go-contract.json`, **repo-owned**: written as a stdlib-only
+  skeleton when absent, never overwritten, never in the manifest. Each entry
+  under `systems` becomes one depguard rule in strict mode, scoped to its
+  `files` and allowing its `allow` list plus every key of `modules`, and every
+  `modules` entry states why that dependency is allowed:
+
+  ```json
+  {"systems": {"all": {"files": ["$all"], "allow": ["$gostd"]}},
+   "modules": {"example.com/dep": "why this dependency is allowed"}}
+  ```
+
+  Edit the contract, then re-stamp. `bin/check-drift.sh` compares
+  `.golangci.yml` with a fresh render, so a contract edit that was not
+  re-stamped and a hand edit to `.golangci.yml` both fail it, and a contract
+  it cannot parse, or a module without a reason, is refused by name.
+
+`go/pins.json` pins the Go floor, golangci-lint and govulncheck. Both tools
+are fetched only through the Go module system (`go install` / `go run
+<module>@v<version>`), with Go's checksum database left on. A `sum` of `null`
+means the go.sum `h1:` checksum has not been pinned yet. `go/pins.test.sh`
+says so with a SKIP line rather than accepting an unverified value.
 
 ## Releasing
 

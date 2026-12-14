@@ -1,0 +1,5 @@
+{
+  "go": "1.23",
+  "golangci-lint": { "version": "2.1.6", "sum": null },
+  "govulncheck": { "version": "1.1.4", "sum": null }
+}
