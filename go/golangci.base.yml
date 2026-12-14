@@ -15,8 +15,10 @@ linters:
       analyze-types: true
       forbid:
         - pattern: '^exec\.Command$'
+          pkg: '^os/exec$'
           msg: use exec.CommandContext, so a context bounds the child process
         - pattern: '^io\.ReadAll$'
+          pkg: '^io$'
           msg: read through io.LimitReader, so an untrusted stream cannot exhaust memory
     govet:
       enable-all: true

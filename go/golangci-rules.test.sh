@@ -197,6 +197,16 @@ if "nolintlint" in dirs and len(texts("nolintlint")) < 2:
 PY
 }
 
+# Same-named packages must not be mistaken for the standard library, including aliases.
+mkdir -p "$TMP/names/exec" "$TMP/names/io" "$TMP/names/caller"
+printf 'module example.com/names\n\ngo %s\n' "$GO_FLOOR" >"$TMP/names/go.mod"
+printf 'package exec\nfunc Command() {}\n' >"$TMP/names/exec/exec.go"
+printf 'package io\nfunc ReadAll() {}\n' >"$TMP/names/io/io.go"
+printf 'package caller\nimport ( e "example.com/names/exec"; i "example.com/names/io" )\nfunc Call() { e.Command(); i.ReadAll() }\n' >"$TMP/names/caller/caller.go"
+rc=0
+(cd "$TMP/names" && "$GL" run --config "$CFG" --enable-only=forbidigo ./... >"$TMP/names.out" 2>&1) || rc=$?
+if [ "$rc" = 0 ]; then ok "same-named non-stdlib packages are allowed"; else bad "same-named non-stdlib packages are allowed" "$(cat "$TMP/names.out")"; fi
+
 out="$(check "$CFG" "$FX")"
 LABEL="every configured linter fails its incorrect example and passes its correct one"
 if [ -z "$out" ]; then ok "$LABEL"; else
