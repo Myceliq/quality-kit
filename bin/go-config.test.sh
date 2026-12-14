@@ -47,9 +47,18 @@ b="$(grep -A3 '^        "internal/b":' "$T/two.yml" | grep allow:)"
 
 # --- a nested system is carved out of its parent's files ---
 printf '{"module": "m.io/x", "systems": {"p": {}, "p/q": {}}}\n' >"$T/nest.json"
-gen "$T/nest.json" | grep -qx '          files: \["\*\*/p/\*\*", "!\*\*/p/q/\*\*"\]' \
-  && ok "a nested system is excluded from its parent's files" \
-  || bad "a nested system is excluded from its parent's files" "no negated child glob"
+gen "$T/nest.json" >"$T/nest.yml"
+grep -qxF '          files: ["${base-path}/p/**", "!${base-path}/p/q/**"]' "$T/nest.yml" \
+  && ok "a nested system is excluded from its parent's files, anchored at the module dir" \
+  || bad "a nested system is excluded from its parent's files, anchored at the module dir" "no anchored negated child glob"
+grep -q '\*\*/' "$T/nest.yml" && bad "no system glob is unanchored" "$(grep -n '\*\*/' "$T/nest.yml" | head -3)" || ok "no system glob is unanchored"
+grep -qx 'run:' "$T/nest.yml" && grep -qx '  relative-path-mode: gomod' "$T/nest.yml" \
+  && ok "the config makes \${base-path} the go.mod directory" || bad "the config makes \${base-path} the go.mod directory" "run.relative-path-mode: gomod is missing"
+# a parent is denied its nested system unless it lists it
+[ "$(grep -c 'pkg: "m.io/x/p/q' "$T/nest.yml")" = 2 ] && grep -q 'system p/q is not in may_import of p' "$T/nest.yml" \
+  && ok "a parent system denies its nested system" || bad "a parent system denies its nested system" "no deny entries"
+printf '{"module": "m.io/x", "systems": {"p": {"may_import": ["p/q"]}, "p/q": {}}}\n' >"$T/nest-ok.json"
+gen "$T/nest-ok.json" | grep -q 'deny:' && bad "a listed nested system is not denied" "deny entries present" || ok "a listed nested system is not denied"
 
 # --- determinism ---
 gen "$T/two.json" >"$T/two2.yml"
@@ -70,6 +79,8 @@ refuses "an unknown system key exits 2 and names it" '{"module": "m", "systems":
 refuses "systems without a module exit 2" '{"systems": {"a": {}}}' "need a module"
 refuses "an external module without a reason exits 2" '{"modules": {"golang.org/x/sys": ""}}' "needs a reason"
 refuses "a glob in a system path exits 2" '{"module": "m", "systems": {"a/**": {}}}' "'a/**'"
+refuses "a dot path segment exits 2" '{"module": "m", "systems": {"a/./b": {}}}' "'a/./b'"
+refuses "an external module key is called an external module" '{"modules": {"a b": "why"}}' "external module 'a b'"
 refuses "a parent-directory path exits 2" '{"module": "m", "systems": {"a": {"may_import": ["../b"]}}}' "'../b'"
 refuses "an empty contract file exits 2" '' "cannot read the contract"
 refuses "a contract that is not an object exits 2" '[]' "not a JSON object"
@@ -78,6 +89,9 @@ printf '{}\n' >"$T/partial.json"
 gen "$T/partial.json" | cmp -s - "$T/skel.yml" \
   && ok "an empty object is the skeleton: every key defaults" \
   || bad "an empty object is the skeleton: every key defaults" "output differs from the skeleton's"
+rc=0; out="$(python3 -I "$GEN" "$T/no-such-kit" "$T" "$T/two.json" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"cannot read the base config"* && "$out" != *Traceback* ]] \
+  && ok "a wrong kit dir exits 2 with a message, not a traceback" || bad "a wrong kit dir exits 2 with a message, not a traceback" "exit $rc: $out"
 rc=0; python3 -I "$GEN" "$KIT" "$T/none" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && ok "a repo without .quality/go-contract.json exits 2" || bad "a repo without .quality/go-contract.json exits 2" "exit $rc"
 mkdir -p "$T/repo/.quality"
@@ -107,35 +121,65 @@ gen "$T/two.json" >"$T/verify.yml"
   && ok "golangci-lint config verify accepts the generated config" \
   || bad "golangci-lint config verify accepts the generated config" "$(tr '\n' ' ' <"$T/verify.out")"
 
-# Armed control: the fixture's incorrect.go (a store importing the sibling system cache) is
-# reported by depguard under the generated config; adding cache to store's may_import silences it.
-FXD="$KIT/go/rule-fixtures"
-M="$T/mod"
-mkdir -p "$M/$(head -n 1 "$FXD/depguard/place")"
-cp -R "$FXD/depguard/internal" "$M/"
-cp "$FXD/depguard/incorrect.go" "$M/$(head -n 1 "$FXD/depguard/place")/"
-module="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["module"])' "$FXD/contract.json")"
-printf 'module %s\n\ngo %s\n' "$module" "$GO_VERSION" >"$M/go.mod"
-# depguard_count <contract> — depguard issues golangci-lint reports on $M; fails on a tool error.
-depguard_count() {
+# gofile <dir> <package> <file> [import] — a Go file, blank-importing <import> when given.
+gofile() {
+  mkdir -p "$1"
+  { printf '// Package %s is a depguard test file.\npackage %s\n' "$2" "$2"
+    [ -z "${4:-}" ] || printf '\nimport _ "%s"\n' "$4"; } >"$1/$3"
+}
+# reported <module-dir> <contract> — the sorted files depguard reports there under the config
+# generated from <contract>; a golangci-lint failure prints its stderr and fails.
+reported() {
   local rc=0
-  gen "$1" >"$T/armed.yml"
-  (cd "$M" && "$GL" run --config "$T/armed.yml" --enable-only depguard --issues-exit-code 0 \
+  gen "$2" >"$T/armed.yml"
+  (cd "$1" && "$GL" run --config "$T/armed.yml" --enable-only depguard --issues-exit-code 0 \
     --show-stats=false --output.text.path "$T/armed.out" ./... >"$T/armed.err" 2>&1) || rc=$?
   [ "$rc" = 0 ] || { echo "golangci-lint exited $rc: $(tr '\n' ' ' <"$T/armed.err")" >&2; return 1; }
-  grep -c '(depguard)' "$T/armed.out" || true
+  cut -d: -f1 "$T/armed.out" | { grep '\.go$' || true; } | sort -u | paste -sd' ' -
 }
-n0="$(depguard_count "$FXD/contract.json")" || n0=error
+armed() { # armed <name> <got> <want>
+  [ "$2" = "$3" ] && ok "armed control: $1" || bad "armed control: $1" "reported [$2], want [$3]"
+}
+
+# Armed control: the fixture's incorrect.go (a store importing the sibling system cache) is
+# reported by depguard under the generated config; adding cache to store's may_import silences it.
+# The module sits under a path that itself contains internal/store, and holds a NON-system
+# x/internal/store: neither may fall under the system internal/store's rule (the globs are
+# anchored at the go.mod directory, not matched anywhere in the path).
+FXD="$KIT/go/rule-fixtures"
+M="$T/internal/store/mod"
+place="$(head -n 1 "$FXD/depguard/place")"
+mkdir -p "$M/$place"
+cp -R "$FXD/depguard/internal" "$M/"
+cp "$FXD/depguard/incorrect.go" "$M/$place/"
+gofile "$M/x/internal/store" store s.go example.com/fixture/internal/cache
+module="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["module"])' "$FXD/contract.json")"
+printf 'module %s\n\ngo %s\n' "$module" "$GO_VERSION" >"$M/go.mod"
+got="$(reported "$M" "$FXD/contract.json")" || got="error: $got"
 grep -q "internal/cache' is not allowed from list 'internal/store'" "$T/armed.out" && named=1 || named=0
+armed "depguard reports the sibling-system import, and only in the system's own directory" "$got" "$place/incorrect.go"
+[ "$named" = 1 ] && ok "armed control: the report names the rule that fired" || bad "armed control: the report names the rule that fired" "$(tr '\n' ' ' <"$T/armed.out")"
 python3 -I - "$FXD/contract.json" "$T/allowed.json" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
 c["systems"]["internal/store"]["may_import"].append("internal/cache")
 json.dump(c, open(sys.argv[2], "w"))
 PY
-n1="$(depguard_count "$T/allowed.json")" || n1=error
-[ "$n0" = 1 ] && [ "$named" = 1 ] && [ "$n1" = 0 ] \
-  && ok "armed control: depguard reports the sibling-system import, may_import silences it" \
-  || bad "armed control: depguard reports the sibling-system import, may_import silences it" "reported $n0 before, $n1 after listing it"
+got="$(reported "$M" "$T/allowed.json")" || got="error: $got"
+armed "listing the sibling in may_import silences it" "$got" ""
+
+# Nested systems: p, p/q (may import c) and c. p/z/p/q is NOT the system p/q: it is part of p.
+N="$T/nest"
+printf 'module example.com/n\n\ngo %s\n' "$GO_VERSION" >"$N.mod" && mkdir -p "$N" && mv "$N.mod" "$N/go.mod"
+gofile "$N/c" c c.go
+gofile "$N/p/q" q f.go example.com/n/c
+gofile "$N/p/z/p/q" q f.go example.com/n/c
+gofile "$N/p" p f.go example.com/n/p/q
+printf '{"module": "example.com/n", "systems": {"p": {}, "p/q": {"may_import": ["c"]}, "c": {}}}\n' >"$T/nest.json"
+got="$(reported "$N" "$T/nest.json")" || got="error: $got"
+armed "a deep p/z/p/q file is governed by p, and a parent may not import its nested system unless listed" "$got" "p/f.go p/z/p/q/f.go"
+printf '{"module": "example.com/n", "systems": {"p": {"may_import": ["p/q"]}, "p/q": {"may_import": ["c"]}, "c": {}}}\n' >"$T/nest2.json"
+got="$(reported "$N" "$T/nest2.json")" || got="error: $got"
+armed "listing the nested system in the parent's may_import silences the parent's import" "$got" "p/z/p/q/f.go"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

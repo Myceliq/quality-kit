@@ -9,6 +9,11 @@
 #       ...) are left at each linter's own default on purpose: no number here.
 version: "2"
 
+run:
+  # The base of the ${base-path} globs the generated depguard rules use: the go.mod directory,
+  # wherever the checkout sits and wherever this config file does.
+  relative-path-mode: gomod
+
 linters:
   default: all
   disable:

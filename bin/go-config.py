@@ -11,9 +11,10 @@ Exit:  0 printed, 2 bad usage, a missing or invalid contract, or a base without 
 Contract (see go/go-contract.json): {"module": "example.com/x",
   "systems": {"internal/store": {"may_import": ["internal/clock"]}},
   "modules": {"golang.org/x/sys": "<reason this external module is allowed>"}}
-One depguard rule per system (its directory, recursively, minus any system nested in it) allows
-$gostd, its own packages, its may_import and the modules; "main" covers every other file and allows
-$gostd, the whole module and the modules.
+One depguard rule per system (its directory under the go.mod directory, recursively, minus any system
+nested in it) allows $gostd, its own packages, its may_import and the modules; a system nested under
+the system itself or under a may_import entry is denied unless listed in may_import. "main" covers
+every other file and allows $gostd, the whole module and the modules.
 """
 import json
 import os
@@ -33,7 +34,7 @@ def die(msg) -> NoReturn:
 
 
 def check_path(what, p):
-    if not isinstance(p, str) or not PATH.match(p) or ".." in p.split("/"):
+    if not isinstance(p, str) or not PATH.match(p) or {".", ".."} & set(p.split("/")):
         die(f"{what} {p!r} is not a plain relative path")
     return p
 
@@ -71,9 +72,9 @@ def load(path):
         for p in mi:
             check_path(f"may_import of {name!r}:", p)
     for name, reason in modules.items():
-        check_path("module", name)
+        check_path("external module", name)
         if not isinstance(reason, str) or not reason.strip():
-            die(f"module {name!r} needs a reason")
+            die(f"external module {name!r} needs a reason")
     return module, systems, modules
 
 
@@ -88,22 +89,34 @@ def render(module, systems, modules):
     ext = [m for name in sorted(modules) for m in pkgs(name)]
     own = lambda p: pkgs(f"{module}/{p}")  # noqa: E731
     names = sorted(systems)
+    # ${base-path} is the go.mod directory (the base config sets relative-path-mode: gomod), so a
+    # glob names a directory of THIS module, never a lookalike deeper in the tree or the checkout.
+    where = lambda n: f"${{base-path}}/{n}/**"  # noqa: E731
     rules = []
     for n in names:
-        nested = [f"!**/{m}/**" for m in names if m.startswith(n + "/")]
+        nested = [f"!{where(m)}" for m in names if m.startswith(n + "/")]
         mi = sorted(set(systems[n].get("may_import", [])))
         allow = ["$gostd", *own(n), *[x for p in mi for x in own(p)], *ext]
-        rules.append((n, [f"**/{n}/**", *nested], allow))
-    top = [f"!**/{n}/**" for n in names]
-    rules.append(("main", ["$all", *top], ["$gostd", *(pkgs(module) if module else []), *ext]))
+        # An allowed prefix covers its whole subtree, nested systems included. A system under one
+        # that is not itself listed in may_import is denied; deny beats the shorter allow entry.
+        covered = [n, *mi]
+        deny = [m for m in names if m != n and m not in mi and any(m.startswith(c + "/") for c in covered)]
+        rules.append((n, [where(n), *nested], allow, deny))
+    rules.append(("main", ["$all", *[f"!{where(n)}" for n in names]],
+                  ["$gostd", *(pkgs(module) if module else []), *ext], []))
     out = ["    depguard:", "      rules:"]
-    for n, files, allow in rules:
+    for n, files, allow, deny in rules:
         out += [
             f"        {q(n)}:",
             f"          files: [{', '.join(map(q, files))}]",
             "          list-mode: strict",
             f"          allow: [{', '.join(map(q, allow))}]",
         ]
+        if deny:
+            out.append("          deny:")
+            for m in deny:
+                for pk in own(m):
+                    out += [f"            - pkg: {q(pk)}", f"              desc: {q(f'system {m} is not in may_import of {n}')}"]
     return out
 
 
@@ -112,8 +125,12 @@ def main(argv):
         die("usage: go-config.py <kit-dir> <repo-dir> [contract.json]")
     kit, repo = argv[1], argv[2]
     contract = argv[3] if len(argv) == 4 else os.path.join(repo, ".quality", "go-contract.json")
-    with open(os.path.join(kit, "go", "golangci.base.yml"), encoding="utf-8") as f:
-        base = f.read().split("\n")
+    base_path = os.path.join(kit, "go", "golangci.base.yml")
+    try:
+        with open(base_path, encoding="utf-8") as f:
+            base = f.read().split("\n")
+    except OSError as e:
+        die(f"cannot read the base config (is {kit!r} the kit?): {e}")
     hits = [i for i, line in enumerate(base) if line.strip() == MARKER]
     if len(hits) != 1:
         die(f"the base config needs exactly one {MARKER} line, found {len(hits)}")
