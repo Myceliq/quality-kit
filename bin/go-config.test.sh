@@ -71,7 +71,13 @@ refuses "systems without a module exit 2" '{"systems": {"a": {}}}' "need a modul
 refuses "an external module without a reason exits 2" '{"modules": {"golang.org/x/sys": ""}}' "needs a reason"
 refuses "a glob in a system path exits 2" '{"module": "m", "systems": {"a/**": {}}}' "'a/**'"
 refuses "a parent-directory path exits 2" '{"module": "m", "systems": {"a": {"may_import": ["../b"]}}}' "'../b'"
+refuses "an empty contract file exits 2" '' "cannot read the contract"
+refuses "a contract that is not an object exits 2" '[]' "not a JSON object"
 refuses "invalid JSON exits 2" '{' "cannot read the contract"
+printf '{}\n' >"$T/partial.json"
+gen "$T/partial.json" | cmp -s - "$T/skel.yml" \
+  && ok "an empty object is the skeleton: every key defaults" \
+  || bad "an empty object is the skeleton: every key defaults" "output differs from the skeleton's"
 rc=0; python3 -I "$GEN" "$KIT" "$T/none" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && ok "a repo without .quality/go-contract.json exits 2" || bad "a repo without .quality/go-contract.json exits 2" "exit $rc"
 mkdir -p "$T/repo/.quality"

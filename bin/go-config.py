@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+from typing import NoReturn
 
 MARKER = "# @depguard@"  # a line in the base config, alone, indented like the settings it joins
 TOP = {"module", "systems", "modules"}
@@ -26,7 +27,7 @@ SYSTEM = {"may_import"}
 PATH = re.compile(r"^[A-Za-z0-9_.~-]+(/[A-Za-z0-9_.~-]+)*$")  # no glob, `$` or YAML-significant byte
 
 
-def die(msg):
+def die(msg) -> NoReturn:
     print(f"go-config.py: {msg}", file=sys.stderr)
     sys.exit(2)
 
