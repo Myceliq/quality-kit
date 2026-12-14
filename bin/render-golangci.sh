@@ -64,7 +64,7 @@ at = next(i for i in range(top + 1, len(base)) if base[i] == "  settings:")
 block = ["    depguard:", "      rules:"]
 for name in sorted(systems):
     s = systems[name]
-    allow = list(dict.fromkeys(s["allow"] + sorted(modules)))
+    allow = list(dict.fromkeys(s["allow"] + [entry for mod in sorted(modules) for entry in (mod + "$", mod + "/")]))
     block += [f"        {q(name)}:", "          list-mode: strict", "          files:"]
     block += [f"            - {q(f)}" for f in s["files"]]
     block += ["          allow:"] + [f"            - {q(a)}" for a in allow]

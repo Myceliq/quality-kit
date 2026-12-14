@@ -43,7 +43,7 @@ func Twice(n int) int {
 EOF
 }
 stamp() { bash "$S" "$1" --profile go "${@:2}"; }
-stamp_quiet() { local log; log="$(mktemp -p "$TMP")"; stamp "$@" >"$log" 2>&1 || cat "$log" >&2; }
+stamp_quiet() { local log; log="$(mktemp -p "$TMP")"; stamp "$@" >"$log" 2>&1 || { cat "$log" >&2; return 1; }; }
 drift() { KIT_DIR="$KIT" bash "$KIT/bin/check-drift.sh" "$1" 2>&1; }
 contract() { printf '%s\n' "$2" >"$1/.quality/go-contract.json"; }
 drift_line() { # drift_line OUTPUT NEEDLE...: a DRIFT: line holding every needle
@@ -291,6 +291,15 @@ hits="$(depguard "$D")"
 contract "$D" '{"systems": {"all": {"files": ["$all"], "allow": ["$gostd"]}}, "modules": {"example.com/m/b": "sibling package standing in for a dependency"}}'; stamp_quiet "$D"
 hits="$(depguard "$D")"
 [ -z "$hits" ] && ok "a contract module lifts the denial" || bad "a contract module lifts the denial" "depguard: [$hits]"
+pkg "$D" bother
+mkdir -p "$D/b/sub"
+printf 'package sub\n\nfunc Value() int { return 1 }\n' >"$D/b/sub/sub.go"
+mkdir -p "$D/prefix" "$D/nested"
+printf 'package prefix\nimport "example.com/m/bother"\nvar _ = bother.Value\n' >"$D/prefix/prefix.go"
+printf 'package nested\nimport "example.com/m/b/sub"\nvar _ = sub.Value\n' >"$D/nested/nested.go"
+hits="$(depguard "$D")"
+grep -qx 'prefix/prefix.go' <<<"$hits" && ! grep -qx 'nested/nested.go' <<<"$hits" && ! grep -qx 'a/a.go' <<<"$hits" \
+  && ok "a module allows its root and subpackages but not a sibling prefix" || bad "a module allows its root and subpackages but not a sibling prefix" "depguard: [$hits]"
 pkg "$D" c example.com/m/b
 contract "$D" '{"systems": {"alpha": {"files": ["**/a/*.go"], "allow": ["$gostd", "example.com/m/b"]}, "gamma": {"files": ["**/c/*.go"], "allow": ["$gostd"]}}, "modules": {}}'; stamp_quiet "$D"
 hits="$(depguard "$D")"
@@ -314,17 +323,19 @@ rc=0; out="$(cd "$M" && PATH="$GLPATH" make --no-print-directory validate 2>&1)"
 # format-check detects, format fixes.
 P="$(repo example.com/f)"; stamp_quiet "$P"
 printf '// Package f is formatted by make format.\npackage f\n\n// F prints a line.\nfunc F() {\n\n\tprintln()\n}\n' >"$P/f.go"
-printf 'package f\n\nimport (\n\t"strings"\n\t"fmt"\n)\n\n// G prints g.\nfunc G() { fmt.Println(strings.ToUpper("g")) }\n' >"$P/g.go"
+printf 'package f\n\nimport (\n\t"strings"\n\t"fmt"\n\t"os"\n)\n\n// G prints g.\nfunc G() { fmt.Println(strings.ToUpper("g")) }\n' >"$P/g.go"
 cp "$P/f.go" "$TMP/f.go"; cp "$P/g.go" "$TMP/g.go"
 rc=0; out="$(cd "$P" && PATH="$GLPATH" make --no-print-directory format-check 2>&1)" || rc=$?
 [ "$rc" != 0 ] && cmp -s "$P/f.go" "$TMP/f.go" && cmp -s "$P/g.go" "$TMP/g.go" \
   && ok "format-check refuses unformatted files and leaves them alone" || bad "format-check refuses unformatted files and leaves them alone" "rc=$rc $out"
 rc=0; (cd "$P" && PATH="$GLPATH" make --no-print-directory format >/dev/null 2>&1) || rc=$?
-python3 - "$P/f.go" "$P/g.go" <<'PY' && ok "format applies gofumpt and goimports" || bad "format applies gofumpt and goimports" "rc=$rc $(cat "$P/f.go" "$P/g.go")"
+python3 - "$P/f.go" "$P/g.go" "$rc" <<'PY' && ok "format applies gofumpt and goimports" || bad "format applies gofumpt and goimports" "rc=$rc $(cat "$P/f.go" "$P/g.go")"
 import sys
 f, g = (open(p).read() for p in sys.argv[1:3])
+assert sys.argv[3] == "0", sys.argv[3]
 assert "func F() {\n\n" not in f, f
 assert g.index('"fmt"') < g.index('"strings"'), g
+assert '"os"' not in g, g
 PY
 rc=0; out="$(cd "$P" && PATH="$GLPATH" make --no-print-directory format-check 2>&1)" || rc=$?
 [ "$rc" = 0 ] && ok "format-check passes after make format" || bad "format-check passes after make format" "rc=$rc $out"

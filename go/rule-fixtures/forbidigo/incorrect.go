@@ -3,13 +3,13 @@ package forbidigo
 
 import (
 	"fmt"
-	"io"
-	"os/exec"
+	stream "io"
+	process "os/exec"
 )
 
 // Slurp returns everything r yields, however much that is.
-func Slurp(r io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(r)
+func Slurp(r stream.Reader) ([]byte, error) {
+	data, err := stream.ReadAll(r)
 	if err != nil {
 		return nil, fmt.Errorf("slurp: %w", err)
 	}
@@ -18,6 +18,6 @@ func Slurp(r io.Reader) ([]byte, error) {
 }
 
 // Truth builds a command that runs true, with no context to stop it.
-func Truth() *exec.Cmd {
-	return exec.Command("true")
+func Truth() *process.Cmd {
+	return process.Command("true")
 }

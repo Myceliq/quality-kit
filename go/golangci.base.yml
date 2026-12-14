@@ -12,6 +12,7 @@ linters:
   default: all
   settings:
     forbidigo:
+      analyze-types: true
       forbid:
         - pattern: '^exec\.Command$'
           msg: use exec.CommandContext, so a context bounds the child process

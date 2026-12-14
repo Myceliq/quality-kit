@@ -194,9 +194,9 @@ rc=0; out="$(bash "$S" 2>&1 >/dev/null)" || rc=$?
   && ok "usage names the go profile" || bad "usage names the go profile" "rc=$rc $out"
 grep -qF -- '--profile <nextjs|vite|node|python|go>' "$DIR/../README.md" \
   && ok "README names the go profile" || bad "README names the go profile" "no --profile <nextjs|vite|node|python|go> in README.md"
-# The go profile ships as kit 0.8.0.
-python3 -c "import sys; sys.exit(open(sys.argv[1], 'rb').read() != b'0.8.0\n')" "$DIR/../VERSION" \
-  && ok "VERSION reads 0.8.0" || bad "VERSION reads 0.8.0" "$(cat "$DIR/../VERSION")"
+# VERSION is a single newline-terminated release version, independent of the current release.
+python3 -c "import re,sys; sys.exit(re.fullmatch(rb'[0-9]+\\.[0-9]+\\.[0-9]+\\n', open(sys.argv[1], 'rb').read()) is None)" "$DIR/../VERSION" \
+  && ok "VERSION is a newline-terminated release version" || bad "VERSION is a newline-terminated release version" "$(cat "$DIR/../VERSION")"
 
 # repo-owned override keys survive a re-stamp byte-exact (same contract as
 # pendingFlags) — a reset here would wipe the ratchet's memory
