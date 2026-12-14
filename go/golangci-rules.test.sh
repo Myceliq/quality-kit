@@ -107,30 +107,65 @@ check_dir() {
 # The rules the config sets beyond a linter's defaults, each needing its fixture dir: every
 # linter with a settings block, forbidigo once per forbid pattern, and govet as fieldalignment
 # (the enable-all analyzer behind hand-ordered structs). funlen, gocognit, cyclop, nestif and
-# dupl run at their defaults, so they are not here. A settings block for a linter missing from
-# this list, or a forbid pattern without its forbidigo-* entry, fails the run.
-CONFIGURED=(depguard forbidigo-print forbidigo-readall govet-fieldalignment nolintlint)
+# dupl run at their defaults, so they are not here. nolintlint has one entry per setting.
+# A settings block for a linter missing from this list, or a forbid pattern without its
+# forbidigo-* entry, fails the run; so does any exclusion (linters.exclusions or a top-level
+# issues: block), since one would switch a rule off without a fixture noticing.
+CONFIGURED=(depguard forbidigo-print forbidigo-readall govet-fieldalignment nolintlint nolintlint-specific)
 
-# cross_check CFG FX — "<name>|<why>" per CONFIGURED entry with no fixture dir in FX, and per
-# settings block or forbid pattern in CFG that CONFIGURED does not account for.
+# cross_check CFG FX — "<name>|<why>" per CONFIGURED entry with no fixture dir in FX, per
+# settings block or forbid pattern in CFG that CONFIGURED does not account for, and per
+# exclusion block. CFG is read as block-style YAML by indentation (the stdlib has no YAML
+# parser); flow style under linters.settings is reported rather than misread.
 cross_check() {
   python3 -I - "$1" "$2" "${CONFIGURED[@]}" 2>/dev/null <<'PY' || echo "error|cannot read linters.settings of $1"
 import os, re, sys
 cfg, fx, want = sys.argv[1], sys.argv[2], sys.argv[3:]
-blocks, patterns, cur, seen, inside = set(), 0, None, False, False
-for line in open(cfg):
-    if line.rstrip() == "  settings:":
-        seen = inside = True
-    elif inside and line.strip() and not line.lstrip().startswith("#"):
-        if not line.startswith("    "):  # back at linters: or the top level
-            inside = False
-        elif m := re.match(r"    ([A-Za-z0-9_]+):", line):
-            cur = m.group(1)
-            blocks.add(cur)
-        elif cur == "forbidigo" and re.match(r"\s+- pattern:", line):
+# A mapping key, plain or quoted, then ":" and the end of the line or a value.
+KEY = re.compile(r"""(?:"([^"]*)"|'([^']*)'|([^\s'"#][^:#]*?))\s*:(?:\s+(.*))?$""")
+SETTINGS, FORBID = ["linters", "settings"], ["linters", "settings", "forbidigo", "forbid"]
+stack, blocks, patterns, seen, scalar, out = [], set(), 0, False, None, []
+for raw in open(cfg):
+    line = raw.rstrip("\n")
+    body = line.lstrip(" ")
+    ind = len(line) - len(body)
+    if scalar is not None:  # inside a | or > block scalar: its lines are text, not keys
+        if not body or ind > scalar:
+            continue
+        scalar = None
+    if not body or body.startswith("#"):
+        continue
+    if body == "-" or body.startswith("- "):  # a list item: count it, then read what follows "- "
+        while stack and stack[-1][0] > ind:
+            stack.pop()
+        if [k for _, k in stack] == FORBID:
             patterns += 1
+        body = body[1:].lstrip(" ")
+        ind = len(line) - len(body)
+        if not body or body.startswith("#"):
+            continue
+    m = KEY.match(body)
+    if not m:
+        continue  # a scalar list item
+    while stack and stack[-1][0] >= ind:
+        stack.pop()
+    stack.append((ind, next(g for g in m.groups()[:3] if g is not None)))
+    path, value = [k for _, k in stack], (m.group(4) or "").strip()
+    if path == SETTINGS:
+        seen = True
+    if path[:2] == SETTINGS and len(path) == 3:
+        blocks.add(path[2])
+    # Flow style where it would hide a settings block or a forbid pattern (depguard's lists may be flow).
+    if (path[:2] == SETTINGS and len(path) <= 3 or path == FORBID) and value[:1] in ("{", "["):
+        out.append(f"{'.'.join(path)}|is flow style, which this check does not read; write it as block YAML")
+    if path in (["linters", "exclusions"], ["issues"]):
+        out.append(f"{'.'.join(path)}|is an exclusion block; the strict profile ships none")
+    if re.match(r"[|>][-+0-9]*(\s+#.*)?$", value):
+        scalar = ind
 if not seen:
     sys.exit(1)
+for o in out:
+    print(o)
 for w in want:
     if not os.path.isdir(os.path.join(fx, w)):
         print(f"{w}|configured but has no fixture dir go/rule-fixtures/{w}")
@@ -230,19 +265,38 @@ grep -q '^correct.go raised \[error\], want nothing: cannot parse golangci-lint 
   && ok "arm: unparseable golangci-lint JSON fails a correct.go" \
   || bad "arm: unparseable golangci-lint JSON fails a correct.go" "check reported: ${got//$'\n'/ }"
 
-# The cross-check, on copies: a configured rule losing its fixture dir, a new settings block and
-# a new forbid pattern must each be named.
+# The cross-check, on copies of the config and fixtures: each way a rule could go unproved
+# must be named.
+# after LINE TEXT — stdin with TEXT (may span lines) after each line equal to LINE. POSIX awk;
+# ENVIRON rather than -v, so a backslash in TEXT stays literal.
+after() { L="$1" T="$2" awk '{ print } $0 == ENVIRON["L"] { print ENVIRON["T"] }'; }
+# xarm LABEL ERE CFG [FX] — the arm passes when cross_check reports a line matching ERE.
+xarm() {
+  grep -qE "$2" <<<"$(cross_check "$3" "${4:-$FX}")" && ok "arm: $1" || bad "arm: $1" "not reported"
+}
+C="$TMP/cfg-arm.yml" NOPAT='^forbidigo\|3 forbid patterns but 2 forbidigo-\* entries'
 cp -R "$FX" "$TMP/fx-arm"; rm -r "$TMP/fx-arm/nolintlint"
-grep -q '^nolintlint|configured but has no fixture dir' <<<"$(cross_check "$CFG" "$TMP/fx-arm")" \
-  && ok "arm: a configured rule with no fixture dir fails" \
-  || bad "arm: a configured rule with no fixture dir fails" "not reported"
-sed '/^  settings:$/a\    funlen:\n      lines: 40' "$CFG" >"$TMP/cfg-arm.yml"
-grep -q '^funlen|has a settings block but is not in CONFIGURED' <<<"$(cross_check "$TMP/cfg-arm.yml" "$FX")" \
-  && ok "arm: a settings block missing from CONFIGURED fails" \
-  || bad "arm: a settings block missing from CONFIGURED fails" "not reported"
-sed '/^      forbid:$/a\        - pattern: ^os\\.Exit$' "$CFG" >"$TMP/cfg-arm.yml"
-grep -q '^forbidigo|3 forbid patterns but 2 forbidigo-\* entries' <<<"$(cross_check "$TMP/cfg-arm.yml" "$FX")" \
-  && ok "arm: a forbid pattern with no forbidigo-* entry fails" \
-  || bad "arm: a forbid pattern with no forbidigo-* entry fails" "not reported"
+xarm "a configured rule with no fixture dir fails" '^nolintlint\|configured but has no fixture dir' "$CFG" "$TMP/fx-arm"
+after '  settings:' $'    funlen:\n      lines: 40' <"$CFG" >"$C"
+xarm "a settings block missing from CONFIGURED fails" '^funlen\|has a settings block but is not in CONFIGURED' "$C"
+after '  settings:' $'    "funlen":\n      lines: 40' <"$CFG" >"$C"
+xarm "a quoted settings key missing from CONFIGURED fails" '^funlen\|has a settings block but is not in CONFIGURED' "$C"
+after '      forbid:' '        - pattern: ^os\.Exit$' <"$CFG" >"$C"
+xarm "a forbid pattern with no forbidigo-* entry fails" "$NOPAT" "$C"
+after '      forbid:' '        - ^os\.Exit$' <"$CFG" >"$C"
+xarm "a bare-string forbid pattern with no forbidigo-* entry fails" "$NOPAT" "$C"
+after '      forbid:' $'        - msg: no exits\n          pattern: ^os\\.Exit$' <"$CFG" >"$C"
+xarm "a msg-first forbid pattern with no forbidigo-* entry fails" "$NOPAT" "$C"
+after '  settings:' '    funlen: {lines: 40}' <"$CFG" >"$C"
+xarm "a flow-style settings block fails" '^linters\.settings\.funlen\|is flow style' "$C"
+after 'linters:' $'  exclusions:\n    presets: [comments]' <"$CFG" >"$C"
+xarm "a linters.exclusions block fails" '^linters\.exclusions\|is an exclusion block' "$C"
+{ cat "$CFG"; printf 'issues:\n  max-same-issues: 0\n'; } >"$C"
+xarm "a top-level issues block fails" '^issues\|is an exclusion block' "$C"
+# formatters: is the generated config's last top-level key, so this lands under it.
+{ cat "$CFG"; printf '  settings:\n    gofumpt:\n      extra-rules: true\n'; } >"$C"
+got="$(cross_check "$C" "$FX")"
+[ -z "$got" ] && ok "arm: a formatters.settings block is not read as a linter's" \
+  || bad "arm: a formatters.settings block is not read as a linter's" "check reported: ${got//$'\n'/ }"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
