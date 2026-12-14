@@ -16,6 +16,7 @@ linters:
     - wsl # superseded by wsl_v5, which is on — operator ruling 2026-12-14
     - gomodguard # superseded by gomodguard_v2, which is on — operator ruling 2026-12-14
   settings:
+    # @depguard@
     govet:
       # fieldalignment included. Reorder structs by hand: its auto-fix drops comments.
       enable-all: true

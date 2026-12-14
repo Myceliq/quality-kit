@@ -10,7 +10,8 @@
 #       about the first, and a missing half proves nothing at all.
 #       Each half is linted as its own module (go.mod written here, `go <GO_VERSION>`)
 #       holding that half plus any other files in the fixture dir (support packages),
-#       which must lint clean too.
+#       which must lint clean too. The config is bin/go-config.py's output for
+#       rule-fixtures/contract.json; a fixture's `place` file puts its halves in a subdir.
 # Usage: bash go/golangci-rules.test.sh     (GOLANGCI_BIN overrides the binary)
 # Exit:  0 all PASS (or SKIP: no golangci-lint), 1 any FAIL, 2 golangci-lint is not the pin.
 set -euo pipefail
@@ -50,12 +51,9 @@ export GOTOOLCHAIN=local # a Go older than the pin fails loudly here instead of 
 
 FX="$DIR/rule-fixtures"
 CFG="$TMP/golangci.yml"
-# ponytail: the base config as is. Once bin/go-config.py exists, generate CFG here from
-# golangci.base.yml + rule-fixtures/contract.json instead (depguard's rules come from it).
-cp "$DIR/golangci.base.yml" "$CFG"
-MODULE=example.com/fixture
-[ -f "$FX/contract.json" ] && MODULE="$(python3 -I -c \
-  'import json, sys; print(json.load(open(sys.argv[1])).get("module") or "example.com/fixture")' "$FX/contract.json")"
+# The generated config, as a stamped repo gets it: the base plus depguard rules from the contract.
+python3 -I "$DIR/../bin/go-config.py" "$DIR/.." "$FX" "$FX/contract.json" >"$CFG"
+MODULE="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["module"])' "$FX/contract.json")"
 
 # lint W — "<linter>|<file>:<line>: <text>" per issue golangci-lint reports on the module in
 # W, or one "error|..." line when golangci-lint itself fails.
@@ -81,14 +79,18 @@ PY
 # check_dir D — one problem per line for fixture dir D; prints nothing when its pair holds.
 # Each half runs in its own mktemp dir: check_dir runs inside $(...), so no counter advances.
 check_dir() {
-  local d="$1" linter half w issues raised want what
+  local d="$1" linter half w dest issues raised want what
   linter="$(basename "$d")"; linter="${linter%%-*}"
   for half in incorrect correct; do
     if [ ! -f "$d/$half.go" ]; then echo "missing $half.go"; continue; fi
     w="$(mktemp -d -p "$TMP")"
     cp -R "$d/." "$w/"
     rm -f "$w/incorrect.go" "$w/correct.go" "$w/go.mod" "$w/go.sum"
-    cp "$d/$half.go" "$w/"
+    # An optional `place` file names the module-relative dir the half lives in (a depguard
+    # system's directory); else the module root.
+    dest="$w"; [ -f "$d/place" ] && dest="$w/$(head -n 1 "$d/place")"
+    mkdir -p "$dest"
+    cp "$d/$half.go" "$dest/"
     printf 'module %s\n\ngo %s\n' "$MODULE" "$GO_VERSION" >"$w/go.mod"
     issues="$(lint "$w")"
     raised="$(cut -d'|' -f1 <<<"$issues" | sed '/^$/d' | sort -u | tr '\n' ' ')"

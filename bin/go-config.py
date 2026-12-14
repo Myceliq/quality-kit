@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""What: print a repo's .golangci.yml: go/golangci.base.yml plus depguard rules built from its contract.
+Where: quality-kit/bin; the stamper writes the output, the drift check diffs against a fresh run.
+Why:  golangci-lint v2 has no config includes, so the repo-owned part (which package may import
+      which) has to be baked into the one file the linter reads. Same inputs, same bytes.
+
+Usage: go-config.py <kit-dir> <repo-dir> [contract.json]
+       the contract defaults to <repo-dir>/.quality/go-contract.json.
+Exit:  0 printed, 2 bad usage, a missing or invalid contract, or a base without its marker line.
+
+Contract (see go/go-contract.json): {"module": "example.com/x",
+  "systems": {"internal/store": {"may_import": ["internal/clock"]}},
+  "modules": {"golang.org/x/sys": "<reason this external module is allowed>"}}
+One depguard rule per system (its directory, recursively, minus any system nested in it) allows
+$gostd, its own packages, its may_import and the modules; "main" covers every other file and allows
+$gostd, the whole module and the modules.
+"""
+import json
+import os
+import re
+import sys
+
+MARKER = "# @depguard@"  # a line in the base config, alone, indented like the settings it joins
+TOP = {"module", "systems", "modules"}
+SYSTEM = {"may_import"}
+PATH = re.compile(r"^[A-Za-z0-9_.~-]+(/[A-Za-z0-9_.~-]+)*$")  # no glob, `$` or YAML-significant byte
+
+
+def die(msg):
+    print(f"go-config.py: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def check_path(what, p):
+    if not isinstance(p, str) or not PATH.match(p) or ".." in p.split("/"):
+        die(f"{what} {p!r} is not a plain relative path")
+    return p
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            c = json.load(f)
+    except (OSError, ValueError) as e:
+        die(f"cannot read the contract {path}: {e}")
+    if not isinstance(c, dict):
+        die("the contract is not a JSON object")
+    for k in c:
+        if k not in TOP:
+            die(f"unknown contract key {k!r} (known: {', '.join(sorted(TOP))})")
+    module = c.get("module", "")
+    systems = c.get("systems", {})
+    modules = c.get("modules", {})
+    if module != "":
+        check_path("module", module)
+    if not isinstance(systems, dict) or not isinstance(modules, dict):
+        die("systems and modules must be objects")
+    if systems and not module:
+        die("systems need a module")
+    for name, s in systems.items():
+        check_path("system", name)
+        if not isinstance(s, dict):
+            die(f"system {name!r} is not an object")
+        for k in s:
+            if k not in SYSTEM:
+                die(f"unknown key {k!r} in system {name!r} (known: {', '.join(sorted(SYSTEM))})")
+        mi = s.get("may_import", [])
+        if not isinstance(mi, list):
+            die(f"may_import of {name!r} is not a list")
+        for p in mi:
+            check_path(f"may_import of {name!r}:", p)
+    for name, reason in modules.items():
+        check_path("module", name)
+        if not isinstance(reason, str) or not reason.strip():
+            die(f"module {name!r} needs a reason")
+    return module, systems, modules
+
+
+def pkgs(prefix):
+    # depguard matches allow entries by string prefix, so `x/c` would also let `x/cx` in: pin the
+    # package itself (`$`) and its children (`/`) apart.
+    return [prefix + "$", prefix + "/"]
+
+
+def render(module, systems, modules):
+    q = json.dumps
+    ext = [m for name in sorted(modules) for m in pkgs(name)]
+    own = lambda p: pkgs(f"{module}/{p}")  # noqa: E731
+    names = sorted(systems)
+    rules = []
+    for n in names:
+        nested = [f"!**/{m}/**" for m in names if m.startswith(n + "/")]
+        mi = sorted(set(systems[n].get("may_import", [])))
+        allow = ["$gostd", *own(n), *[x for p in mi for x in own(p)], *ext]
+        rules.append((n, [f"**/{n}/**", *nested], allow))
+    top = [f"!**/{n}/**" for n in names]
+    rules.append(("main", ["$all", *top], ["$gostd", *(pkgs(module) if module else []), *ext]))
+    out = ["    depguard:", "      rules:"]
+    for n, files, allow in rules:
+        out += [
+            f"        {q(n)}:",
+            f"          files: [{', '.join(map(q, files))}]",
+            "          list-mode: strict",
+            f"          allow: [{', '.join(map(q, allow))}]",
+        ]
+    return out
+
+
+def main(argv):
+    if len(argv) not in (3, 4):
+        die("usage: go-config.py <kit-dir> <repo-dir> [contract.json]")
+    kit, repo = argv[1], argv[2]
+    contract = argv[3] if len(argv) == 4 else os.path.join(repo, ".quality", "go-contract.json")
+    with open(os.path.join(kit, "go", "golangci.base.yml"), encoding="utf-8") as f:
+        base = f.read().split("\n")
+    hits = [i for i, line in enumerate(base) if line.strip() == MARKER]
+    if len(hits) != 1:
+        die(f"the base config needs exactly one {MARKER} line, found {len(hits)}")
+    block = render(*load(contract))
+    lines = ["# Generated by quality-kit bin/go-config.py from the go base config and the repo's", "# .quality/go-contract.json. Do not edit: change the contract and regenerate."]
+    lines += base[: hits[0]] + block + base[hits[0] + 1 :]
+    sys.stdout.write("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main(sys.argv)
