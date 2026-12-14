@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # What: each fixture pair in go/rule-fixtures/<linter>[-<case>]/ proves its rule:
 #       golangci-lint with the generated config reports exactly <linter> on incorrect.go
-#       and nothing on correct.go. That every rule go/golangci.base.yml configures beyond
-#       a linter's defaults has such a pair is cross-checked once the fixtures exist (Task 5). The linter is the dir name up to its first "-"
-#       (forbidigo-exec -> forbidigo, govet-fieldalignment -> govet).
+#       and nothing on correct.go. The linter is the dir name up to its first "-"
+#       (forbidigo-readall -> forbidigo, govet-fieldalignment -> govet). Every rule the
+#       config sets beyond a linter's defaults (CONFIGURED below) must have its fixture dir.
 # Where: quality-kit/go.
 # Why:  a configured rule only gates what golangci-lint actually reports for it. Under
 #       `default: all`, an incorrect example that trips a second linter proves nothing
@@ -13,7 +13,8 @@
 #       which must lint clean too. The config is bin/go-config.py's output for
 #       rule-fixtures/contract.json; a fixture's `place` file puts its halves in a subdir.
 # Usage: bash go/golangci-rules.test.sh     (GOLANGCI_BIN overrides the binary)
-# Exit:  0 all PASS (or SKIP: no golangci-lint), 1 any FAIL, 2 golangci-lint is not the pin.
+# Exit:  0 all PASS (or SKIP: no golangci-lint), 1 any FAIL, 2 golangci-lint is not the pin
+#        or was not found.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=go/PINS
@@ -103,14 +104,58 @@ check_dir() {
   done
 }
 
+# The rules the config sets beyond a linter's defaults, each needing its fixture dir: every
+# linter with a settings block, forbidigo once per forbid pattern, and govet as fieldalignment
+# (the enable-all analyzer behind hand-ordered structs). funlen, gocognit, cyclop, nestif and
+# dupl run at their defaults, so they are not here. A settings block for a linter missing from
+# this list, or a forbid pattern without its forbidigo-* entry, fails the run.
+CONFIGURED=(depguard forbidigo-print forbidigo-readall govet-fieldalignment nolintlint)
+
+# cross_check CFG FX — "<name>|<why>" per CONFIGURED entry with no fixture dir in FX, and per
+# settings block or forbid pattern in CFG that CONFIGURED does not account for.
+cross_check() {
+  python3 -I - "$1" "$2" "${CONFIGURED[@]}" 2>/dev/null <<'PY' || echo "error|cannot read linters.settings of $1"
+import os, re, sys
+cfg, fx, want = sys.argv[1], sys.argv[2], sys.argv[3:]
+blocks, patterns, cur, seen, inside = set(), 0, None, False, False
+for line in open(cfg):
+    if line.rstrip() == "  settings:":
+        seen = inside = True
+    elif inside and line.strip() and not line.lstrip().startswith("#"):
+        if not line.startswith("    "):  # back at linters: or the top level
+            inside = False
+        elif m := re.match(r"    ([A-Za-z0-9_]+):", line):
+            cur = m.group(1)
+            blocks.add(cur)
+        elif cur == "forbidigo" and re.match(r"\s+- pattern:", line):
+            patterns += 1
+if not seen:
+    sys.exit(1)
+for w in want:
+    if not os.path.isdir(os.path.join(fx, w)):
+        print(f"{w}|configured but has no fixture dir go/rule-fixtures/{w}")
+for b in sorted(blocks - {w.split("-")[0] for w in want}):
+    print(f"{b}|has a settings block but is not in CONFIGURED")
+n = sum(w.startswith("forbidigo-") for w in want)
+if patterns != n:
+    print(f"forbidigo|{patterns} forbid patterns but {n} forbidigo-* entries in CONFIGURED")
+PY
+}
+
 for d in "$FX"/*/; do
-  [ -d "$d" ] || continue # no fixtures yet
+  [ -d "$d" ] || continue # an empty rule-fixtures/: the cross-check below fails it
   d="${d%/}" name="$(basename "$d")"
   out="$(check_dir "$d")"
   if [ -z "$out" ]; then ok "$name"; else
     while IFS= read -r l; do bad "$name" "$l"; done <<<"$out"
   fi
 done
+
+LABEL="every rule configured beyond defaults has a fixture dir"
+out="$(cross_check "$CFG" "$FX")"
+if [ -z "$out" ]; then ok "$LABEL"; else
+  while IFS='|' read -r c detail; do bad "$LABEL" "$c: $detail"; done <<<"$out"
+fi
 
 # Self-checks, on throwaway fixture dirs under $TMP (never go/rule-fixtures/).
 A="$TMP/arms"
@@ -184,5 +229,20 @@ got="$(GL="$TMP/stub-badjson" check_dir "$A/forbidigo-ok")"
 grep -q '^correct.go raised \[error\], want nothing: cannot parse golangci-lint JSON for ' <<<"$got" \
   && ok "arm: unparseable golangci-lint JSON fails a correct.go" \
   || bad "arm: unparseable golangci-lint JSON fails a correct.go" "check reported: ${got//$'\n'/ }"
+
+# The cross-check, on copies: a configured rule losing its fixture dir, a new settings block and
+# a new forbid pattern must each be named.
+cp -R "$FX" "$TMP/fx-arm"; rm -r "$TMP/fx-arm/nolintlint"
+grep -q '^nolintlint|configured but has no fixture dir' <<<"$(cross_check "$CFG" "$TMP/fx-arm")" \
+  && ok "arm: a configured rule with no fixture dir fails" \
+  || bad "arm: a configured rule with no fixture dir fails" "not reported"
+sed '/^  settings:$/a\    funlen:\n      lines: 40' "$CFG" >"$TMP/cfg-arm.yml"
+grep -q '^funlen|has a settings block but is not in CONFIGURED' <<<"$(cross_check "$TMP/cfg-arm.yml" "$FX")" \
+  && ok "arm: a settings block missing from CONFIGURED fails" \
+  || bad "arm: a settings block missing from CONFIGURED fails" "not reported"
+sed '/^      forbid:$/a\        - pattern: ^os\\.Exit$' "$CFG" >"$TMP/cfg-arm.yml"
+grep -q '^forbidigo|3 forbid patterns but 2 forbidigo-\* entries' <<<"$(cross_check "$TMP/cfg-arm.yml" "$FX")" \
+  && ok "arm: a forbid pattern with no forbidigo-* entry fails" \
+  || bad "arm: a forbid pattern with no forbidigo-* entry fails" "not reported"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
