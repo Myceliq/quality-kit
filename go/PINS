@@ -1,7 +1,7 @@
 # The go profile's tool pins, sourced by every go-profile script (shell KEY=value only).
 # Read 2026-12-14:
-#   GO_VERSION        newest stable release at https://go.dev/dl/?mode=json (>= 1.23: unstopped
-#                     timers are garbage-collected, which the forbidigo rules rely on).
+#   GO_VERSION        newest stable release at https://go.dev/dl/?mode=json (>= 1.23, for consumer
+#                     code's timer behaviour: unstopped timers are garbage-collected).
 #   GOLANGCI_VERSION  newest golangci-lint v2 GitHub release; GOLANGCI_SHA256 is its
 #                     golangci-lint-<v>-linux-amd64.tar.gz line in the release's checksums.txt.
 #   GOVULNCHECK_VERSION  latest golang.org/x/vuln tag (go install golang.org/x/vuln/cmd/govulncheck@<v>).

@@ -20,14 +20,14 @@ linters:
       # fieldalignment included. Reorder structs by hand: its auto-fix drops comments.
       enable-all: true
     forbidigo:
-      # Type-aware, so an aliased import (`x "os/exec"`) is caught too. Setting `forbid`
+      # Type-aware, so an aliased import (`x "io"`) is caught too. Setting `forbid`
       # replaces forbidigo's default list, so the first pattern restores it verbatim.
       # exec.Command is not here: noctx reports it (use exec.CommandContext).
       analyze-types: true
       forbid:
         - pattern: ^(fmt\.Print(|f|ln)|print|println)$
-        - pattern: ^io\.ReadAll$
-          pkg: ^io$
+        - pattern: ^(io|ioutil)\.ReadAll$
+          pkg: ^io(/ioutil)?$
           # forbidigo sees the name, not the argument, so a wrapped call is reported too.
           msg: >-
             read with io.CopyN into a bytes.Buffer, which bounds the size. A

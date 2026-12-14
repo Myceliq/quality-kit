@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# What: every rule go/golangci.base.yml configures beyond a linter's defaults is proved
-#       on its own fixture pair in go/rule-fixtures/<linter>[-<case>]/: golangci-lint
-#       with the generated config reports exactly <linter> on incorrect.go and nothing
-#       on correct.go. The linter is the dir name up to its first "-"
+# What: each fixture pair in go/rule-fixtures/<linter>[-<case>]/ proves its rule:
+#       golangci-lint with the generated config reports exactly <linter> on incorrect.go
+#       and nothing on correct.go. That every rule go/golangci.base.yml configures beyond
+#       a linter's defaults has such a pair is cross-checked once the fixtures exist (Task 5). The linter is the dir name up to its first "-"
 #       (forbidigo-exec -> forbidigo, govet-fieldalignment -> govet).
 # Where: quality-kit/go.
 # Why:  a configured rule only gates what golangci-lint actually reports for it. Under
@@ -38,6 +38,9 @@ else
   echo "SKIP golangci-lint rule fixtures (set GOLANGCI_BIN to golangci-lint $GOLANGCI_VERSION)"
   exit 0
 fi
+# Absolute, once, before any cd: lint runs the binary from inside each fixture module.
+GL="$(command -v "$GL")" || { echo "FAIL golangci-lint is runnable: ${GOLANGCI_BIN:-golangci-lint} not found"; exit 2; }
+case "$GL" in /*) ;; *) GL="$PWD/$GL" ;; esac
 need_pin "$GL"
 ok "golangci-lint is the pinned $GOLANGCI_VERSION"
 
@@ -65,7 +68,8 @@ lint() {
     echo "error|golangci-lint exited $rc: $(grep -v 'level=warning' "$1.err" | tail -5 | tr '\n' ' ')"
     return 0
   fi
-  python3 -I - "$1.json" <<'PY'
+  # $(...) callers run without set -e: a parse failure must read as an error, never as no issues.
+  python3 -I - "$1.json" 2>/dev/null <<'PY' || echo "error|cannot parse golangci-lint JSON for $(basename "$1")"
 import json, os, sys
 for i in json.load(open(sys.argv[1])).get("Issues") or []:
     p = i["Pos"]
@@ -165,8 +169,18 @@ grep -qx 'missing correct.go' <<<"$got" \
 
 printf '#!/bin/sh\necho "golangci-lint has version 2.0.0 built with go1.24.0 from 0000000 on 2025-03-17T00:00:00Z"\n' >"$TMP/stub-golangci"
 chmod +x "$TMP/stub-golangci"
-rc=0; (need_pin "$TMP/stub-golangci") >/dev/null || rc=$?
-[ "$rc" = 2 ] && ok "arm: a golangci-lint other than the pin exits 2" \
-  || bad "arm: a golangci-lint other than the pin exits 2" "exit $rc"
+rc=0; out="$(need_pin "$TMP/stub-golangci" 2>&1)" || rc=$?
+[ "$rc" = 2 ] && grep -q "^FAIL golangci-lint is the pinned $GOLANGCI_VERSION: .* reports 'golangci-lint has version 2.0.0 " <<<"$out" \
+  && ok "arm: a golangci-lint other than the pin exits 2" \
+  || bad "arm: a golangci-lint other than the pin exits 2" "exit $rc: ${out//$'\n'/ }"
+
+# A golangci-lint that reports the pin but prints invalid JSON must fail a correct.go, never pass it.
+printf '#!/bin/sh\nif [ "$1" = --version ]; then echo "golangci-lint has version %s built with go0 from 0 on 0"; else echo "{not json"; fi\n' \
+  "$GOLANGCI_VERSION" >"$TMP/stub-badjson"
+chmod +x "$TMP/stub-badjson"
+got="$(GL="$TMP/stub-badjson" check_dir "$A/forbidigo-ok")"
+grep -q '^correct.go raised \[error\], want nothing: cannot parse golangci-lint JSON for ' <<<"$got" \
+  && ok "arm: unparseable golangci-lint JSON fails a correct.go" \
+  || bad "arm: unparseable golangci-lint JSON fails a correct.go" "check reported: ${got//$'\n'/ }"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
