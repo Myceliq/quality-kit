@@ -56,6 +56,26 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/squawk"
           "$RUNNER_TEMP/squawk/bin/pip" install --quiet squawk-cli==2.74.0
           echo "SQUAWK_BIN=$RUNNER_TEMP/squawk/bin/squawk" >> "$GITHUB_ENV"
+      # go/PINS's Go and golangci-lint, read from that file so the two cannot drift, so
+      # go/golangci-rules.test.sh executes here instead of skipping; it refuses any other
+      # golangci-lint. The tarball is checked against GOLANGCI_SHA256 before it is unpacked.
+      - name: Read the go profile pins
+        id: gopins
+        run: grep -E '^GO_VERSION=' go/PINS >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.gopins.outputs.GO_VERSION }}
+          cache: false
+      - name: Install the pinned golangci-lint for the Go rule fixtures
+        run: |
+          set -euo pipefail
+          . go/PINS
+          d="$RUNNER_TEMP/golangci" f="golangci-lint-$GOLANGCI_VERSION-linux-amd64.tar.gz"
+          mkdir -p "$d"
+          curl -sSfL -o "$d/$f" "https://github.com/golangci/golangci-lint/releases/download/v$GOLANGCI_VERSION/$f"
+          echo "$GOLANGCI_SHA256  $d/$f" | sha256sum -c -
+          tar -xzf "$d/$f" -C "$d"
+          echo "GOLANGCI_BIN=$d/golangci-lint-$GOLANGCI_VERSION-linux-amd64/golangci-lint" >> "$GITHUB_ENV"
       - name: Run all kit test suites
         run: |
           set -euo pipefail

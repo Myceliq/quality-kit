@@ -1,0 +1,37 @@
+# What: the go profile's golangci-lint v2 rules. Every linter is on and the shipped
+#       disable list is empty; a repo's exception is one `//nolint:<linter> // <reason>`
+#       at a time, which nolintlint holds to that shape.
+# Where: quality-kit/go. The stamped .golangci.yml is generated from this file plus
+#       the repo's .quality/go-contract.json (depguard rules); never edit it by hand.
+# Why:  a rule turned on after code exists costs a burn-down, so the profile starts
+#       strict. Complexity and length limits (funlen, gocognit, cyclop, nestif, dupl,
+#       ...) are left at each linter's own default on purpose: no number here.
+version: "2"
+
+linters:
+  default: all
+  disable: []
+  settings:
+    govet:
+      # fieldalignment included. Reorder structs by hand: its auto-fix drops comments.
+      enable-all: true
+    forbidigo:
+      # Type-aware, so an aliased import (`x "os/exec"`) is caught too. Replaces
+      # forbidigo's default print ban: these two are the profile's whole list.
+      analyze-types: true
+      forbid:
+        - pattern: ^exec\.Command$
+          pkg: ^os/exec$
+          msg: use exec.CommandContext, so the child process ends with its context.
+        - pattern: ^io\.ReadAll$
+          pkg: ^io$
+          # forbidigo sees the name, not the argument: a LimitReader-wrapped call is reported too.
+          msg: bound the read with io.LimitReader and name the bound in //nolint:forbidigo // <reason>.
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
