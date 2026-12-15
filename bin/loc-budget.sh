@@ -595,12 +595,8 @@ def js_lines(lines, is_jsx=False):
     return counted
 
 
-# cgo's import of "C", read from a line's code with its comments blanked: a declaration of its own
-# (`import "C"`, `import /* c */ "C"`, ``import `C` ``, an optional `;`), or a spec line inside an
-# `import (` group
-GO_CGO_DECL = re.compile(r'import\s*("C"|`C`)\s*;?')
-GO_CGO_SPEC = re.compile(r'("C"|`C`)\s*;?')
-GO_IMPORT_GROUP = re.compile(r'import\s*\(')
+# A cgo file: its code holds the literal "C" or `C`, which every form of cgo's import does.
+GO_C_LITERAL = re.compile(r'"C"|`C`')
 
 
 def go_lines(lines):
@@ -609,17 +605,18 @@ def go_lines(lines):
     or '/*' in it is code; '"' and "'" literals end at the line's end (Go has no
     multi-line ones) and honour a backslash. Block-comment and raw-string state
     carry across lines; a line is counted when any code char is seen on it.
-    The comment group right before cgo's import of "C" is its preamble, C source
-    cgo compiles, so its non-blank lines count: `pending` holds the comment-only
-    lines since the last code or blank line outside a comment, and each line's
-    code (comments blanked) is matched against the import's forms.
-    ponytail: no tokenizer, so a literal cut off by malformed source is closed
-    at EOL; ambiguity counts, same as every other language here — a block
-    comment left open at EOF gives its swallowed lines back, as js_lines does."""
-    counted = swallowed = pending = group_pending = 0
-    in_comment = in_raw = in_group = False
+    A file that imports "C" carries a cgo preamble, C source that cgo compiles,
+    in a comment; there every non-blank comment line counts too.
+    ponytail: a cgo file's comments all count, its documentation included, and
+    a file merely holding the literal "C" in code counts as one: the ceiling is
+    that over-count, in the conservative direction. Telling the preamble apart
+    takes Go's parser, which beats chasing its forms one by one (#184). Also no
+    tokenizer, so a literal cut off by malformed source is closed at EOL;
+    ambiguity counts, same as every other language here — a block comment left
+    open at EOF gives its swallowed lines back, as js_lines does."""
+    counted = swallowed = comment_lines = 0
+    in_comment = in_raw = cgo = False
     for line in lines:
-        starts_in_comment = in_comment
         has_code = in_raw
         code = []
         quote = None
@@ -663,29 +660,14 @@ def go_lines(lines):
                 i += 1
         if has_code:
             counted += 1
-            text = "".join(code).strip()
-            if GO_CGO_DECL.fullmatch(text):
-                counted += pending
-            elif in_group and GO_CGO_SPEC.fullmatch(text):
-                # the spec's own comment, else the group's: cgo reads the declaration's comment when
-                # "C" is its one spec. ponytail: a group holding other specs too also credits it;
-                # ambiguity counts.
-                counted += pending or group_pending
-                group_pending = 0
-            if GO_IMPORT_GROUP.fullmatch(text):
-                in_group = True
-                group_pending = pending
-            elif in_group and text.startswith(")"):
-                in_group = False
-                group_pending = 0
-            pending = 0
+            cgo = cgo or bool(GO_C_LITERAL.search("".join(code)))
         else:
             if line.strip():
-                pending += 1
-            elif not starts_in_comment and not in_comment:
-                pending = 0  # a blank line outside a comment ends the group
+                comment_lines += 1
             if in_comment:
                 swallowed += 1
+    if cgo:
+        return counted + comment_lines
     return counted + (swallowed if in_comment else 0)
 
 

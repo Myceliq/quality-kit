@@ -812,12 +812,15 @@ package p
 // int two(void) { return 2; }
 import "C"
 EOF
-# a blank line ends the comment group, so that comment is not the preamble
-gocase "a comment separated from import \"C\" by a blank line is free" 2 <<'EOF'
+# in a cgo file every comment line counts, documentation included: the over-count is the ceiling
+gocase "in a file that imports \"C\", a comment away from the import counts too" 5 <<'EOF'
 package p
 // ordinary documentation
 
 import "C"
+
+// Two returns two.
+func Two() int { return int(C.two()) }
 EOF
 gocase "a doc comment before an ordinary import is free" 2 <<'EOF'
 package p
@@ -864,6 +867,12 @@ package p
 import (
 "C"
 )
+EOF
+gocase "a cgo preamble before a one-line import (\"C\") counts" 4 <<'EOF'
+package p
+// #include <stdlib.h>
+// int two(void) { return 2; }
+import ("C")
 EOF
 # a comment before another spec in the same group is documentation
 gocase "a comment before a grouped \"fmt\" spec is free" 4 <<'EOF'

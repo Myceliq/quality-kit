@@ -7,14 +7,17 @@
 #       (go/toolchain-test.sh). As with the oxlint toolchain, the gate installs what it needs
 #       instead of trusting whatever is on PATH. The Go and golangci-lint tarballs are checked by
 #       sha256; each go-installed tool's module by its go.sum hash, before it is built.
-# Usage: ci/install-go-tools.sh [dir]   (default: ${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit/go-<GO_VERSION>-<pins hash>)
-#        A dir already holding a complete install for these exact pins is reused without a download; one
-#        this script did not make is refused, never replaced. Installs are serialized (flock) and staged
-#        beside the dir, renamed into place only when complete.
+# Usage: ci/install-go-tools.sh   — installs into, and prints, a dir of its own under
+#        ${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit/go-tools/, named by GO_VERSION and the hash of
+#        go/PINS. It takes no dir argument: everything it creates, locks or replaces is under that root,
+#        so it never touches a caller's files. A complete install for these exact pins is reused
+#        without a download. Installs are serialized (flock) and built in a staging dir, renamed into
+#        place only when complete.
 # Exit:  0 and the bin dir on stdout; 1 with the reason on stderr.
 # ponytail: linux-amd64 only, the one platform the pins carry hashes for; add per-platform hashes when
 #           another one runs the kit's gate.
 set -euo pipefail
+[ $# = 0 ] || { echo "usage: ci/install-go-tools.sh (no arguments)" >&2; exit 1; }
 KIT="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=go/PINS
 . "$KIT/go/PINS"
@@ -23,33 +26,30 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "install-go-tools: go/PINS carries hashes for linux-amd64 only, not $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 pins="$(sha256sum "$KIT/go/PINS" | cut -c1-12)"
-dir="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit/go-$GO_VERSION-$pins}"
-# absolute (go wants an absolute GOBIN), through its parent: the dir itself need not exist yet
-mkdir -p "$(dirname "$dir")"
-dir="$(CDPATH= cd "$(dirname "$dir")" && pwd)/$(basename "$dir")"
+root="${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit/go-tools"
+mkdir -p "$root"
+root="$(CDPATH= cd "$root" && pwd)" # absolute: go wants an absolute GOBIN
+dir="$root/$GO_VERSION-$pins"
 # .complete holds the pins file's hash, written only after every tool is in place
-done_already() { [ -f "$dir/.install-go-tools" ] && [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$pins" ]; }
+done_already() { [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$pins" ]; }
 if done_already; then
   echo "$dir/bin"
   exit 0
 fi
-# One install at a time per dir (parallel worktrees and hooks share the cache), and the dir is only
-# ever swapped in whole: the tools go into a private staging dir, renamed into place once complete.
-exec 9>"$dir.lock"
+# One install at a time (parallel worktrees and hooks share the cache), and the dir is only ever
+# swapped in whole: the tools go into a staging dir, renamed into place once complete. The lock file
+# is the root's own and is opened for append, so it is never truncated.
+exec 9>>"$root/.lock"
 flock 9
 if done_already; then # another run finished it while this one waited
   echo "$dir/bin"
   exit 0
 fi
-# Only a dir this script made (its .install-go-tools marker) is ever replaced: never a caller's own files.
-if [ -e "$dir" ] && [ ! -f "$dir/.install-go-tools" ] && [ -n "$(ls -A "$dir" 2>/dev/null || echo x)" ]; then
-  echo "install-go-tools: $dir exists and was not made by this script; refusing to replace it — name an empty or new dir" >&2
-  exit 1
-fi
 echo "install-go-tools: installing go/PINS' Go tools into $dir" >&2
-stage="$(mktemp -d "$dir.staging.XXXXXX")"
+stage="$(mktemp -d "$root/.staging.XXXXXX")"
 trap 'rm -r "$stage"' EXIT
-touch "$stage/.install-go-tools"
+# mktemp makes it 0700; the published dir gets the mode the caller's umask gives any new dir
+chmod "$(printf '%o' $((0777 & ~0$(umask))))" "$stage"
 mkdir "$stage/bin"
 dl() { # <url> <sha256> <file>
   curl -sSfL -o "$3" "$1" || { echo "install-go-tools: cannot download $1" >&2; exit 1; }
@@ -81,7 +81,7 @@ mv "$stage/golangci-lint-$GOLANGCI_VERSION-linux-amd64/golangci-lint" "$stage/bi
 rm -r "$stage/golangci-lint-$GOLANGCI_VERSION-linux-amd64"
 echo "$pins" >"$stage/.complete"
 cd /
-[ ! -e "$dir" ] || rm -r "$dir" # an earlier install of this script's, for other pins (checked above)
+[ ! -e "$dir" ] || rm -r "$dir" # a half-finished or stale install of this script's own, under its root
 mv "$stage" "$dir"
 trap - EXIT
 echo "$dir/bin"

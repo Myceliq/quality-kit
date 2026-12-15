@@ -903,7 +903,8 @@ steps in a script or a second makefile run with `make -f <file>`.
 The pinned tools (Go, golangci-lint, gofumpt, goimports, govulncheck) are in
 `go/PINS`, each with its checksum: the Go and golangci-lint tarballs by sha256,
 the go-installed tools' modules by their go.sum hash. `ci/install-go-tools.sh`
-checks each download against it; the kit's `make validate` and its CI both
+checks each download against it (installing into its own cache dir, under
+`quality-kit/go-tools` in the user cache); the kit's `make validate` and its CI both
 install through it, and the kit's go suites FAIL on a missing or different tool
 unless `KIT_SELFTEST_NO_TOOLCHAIN=1` (a stamped repo's Kit self-test) opts out. The PostToolUse hook formats changed `.go` files with gofumpt and
 goimports when both are on PATH, and skips quietly when they are not.

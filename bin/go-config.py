@@ -26,6 +26,7 @@ At most MAX_ENTRIES systems, modules and may_import entries per system, paths of
 bytes, and at most MAX_BYTES of generated rules (the rules repeat the module list and the denied
 modules per system): over any, exit 2.
 """
+import itertools
 import json
 import os
 import re
@@ -51,10 +52,13 @@ def die(msg) -> NoReturn:
 
 
 def check_path(what, p):
-    if not isinstance(p, str) or not PATH.fullmatch(p) or {".", ".."} & set(p.split("/")):
+    # type and length first: the syntax checks below run on a string already known to be short
+    if not isinstance(p, str):
         die(f"{what} {p!r} is not a plain relative path")
     if len(p) > MAX_PATH:
         die(f"{what} {p[:40]!r}... is longer than {MAX_PATH} bytes")
+    if not PATH.fullmatch(p) or {".", ".."} & set(p.split("/")):
+        die(f"{what} {p!r} is not a plain relative path")
     return p
 
 
@@ -169,8 +173,12 @@ def render(module, systems, modules, requires=()):
     q = json.dumps
     # required modules inside an allowed module's path that the contract does not list: denied everywhere
     split = sorted(r for r in set(requires) - set(modules) if any(r.startswith(m + "/") for m in modules))
-    split_deny = [(pk, f"module {r} is not in the contract's modules: it is a module of its own, "
-                   "not a package of the module whose path it extends") for r in split for pk in pkgs(r)]
+
+    def split_deny():  # generated per rule, never held expanded: main() bounds what is written
+        for r in split:
+            for pk in pkgs(r):
+                yield pk, (f"module {r} is not in the contract's modules: it is a module of its own, "
+                           "not a package of the module whose path it extends")
     ext = [m for name in sorted(modules) for m in pkgs(name)]
     own = lambda p: pkgs(f"{module}/{p}")  # noqa: E731
     names = sorted(systems)
@@ -187,10 +195,10 @@ def render(module, systems, modules, requires=()):
             covered = [n, *mi]
             deny = [m for m in names if m != n and m not in mi and any(m.startswith(c + "/") for c in covered)]
             deny = [(pk, f"system {m} is not in may_import of {n}") for m in deny for pk in own(m)]
-            yield n, [where(n), *nested], allow, deny + split_deny
+            yield n, [where(n), *nested], allow, deny
         # a key no system can have: a system directory named main must not collide with the catch-all
         yield (CATCH_ALL, ["$all", *[f"!{where(n)}" for n in names]],
-               ["$gostd", *(pkgs(module) if module else []), *ext], split_deny)
+               ["$gostd", *(pkgs(module) if module else []), *ext], [])
 
     yield "    depguard:"
     yield "      rules:"
@@ -199,9 +207,9 @@ def render(module, systems, modules, requires=()):
         yield f"          files: [{', '.join(map(q, files))}]"
         yield "          list-mode: strict"
         yield f"          allow: [{', '.join(map(q, allow))}]"
-        if deny:
+        if deny or split:
             yield "          deny:"
-            for pk, desc in deny:
+            for pk, desc in itertools.chain(deny, split_deny()):
                 yield f"            - pkg: {q(pk)}"
                 yield f"              desc: {q(desc)}"
 
