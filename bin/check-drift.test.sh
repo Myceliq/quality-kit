@@ -40,8 +40,10 @@ fresh() { # stamped nextjs fixture repo (carries a "next" dependency so the
 # stamp surfaces baseline-rules.sh's stderr (the dirty-tree warning fires on
 # every fixture here), so fixture setup keeps stamp's output and shows it only
 # when the stamp itself fails. $2 picks the profile (default nextjs).
-stamp_quiet() { local log; log="$(mktemp)"
-  bash "$DIR/stamp.sh" "$1" --profile "${2:-nextjs}" >"$log" 2>&1 || cat "$log" >&2; }
+stamp_quiet() { local log rc=0; log="$(mktemp)"
+  bash "$DIR/stamp.sh" "$1" --profile "${2:-nextjs}" >"$log" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || cat "$log" >&2
+  rm -f "$log"; return "$rc"; }
 fresh_node() { # stamped node-profile fixture, otherwise shaped like fresh()
   local r; r="$(mktemp -d)"
   (cd "$r" && git init -q && git config core.hooksPath /dev/null \
@@ -121,8 +123,16 @@ rc=0; out="$(run "$R")" || rc=$?
   && ok "one additional Go directive is rejected" || bad "one additional Go directive is rejected" "rc=$rc $out"
 
 R="$(fresh_node)"
-python3 -c 'import json, sys; p=sys.argv[1]; d=json.load(open(p)); del d["nolint"]; json.dump(d, open(p,"w"))' "$R/.quality/suppression-baseline.json"
-stamp_quiet "$R" node
+python3 -c 'import hashlib, json, os, sys
+r = sys.argv[1]
+p = os.path.join(r, ".quality/suppression-baseline.json")
+d = json.load(open(p)); del d["nolint"]; json.dump(d, open(p, "w"))
+mp = os.path.join(r, ".quality/manifest.sha256")
+h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+lines = [f"{h}  .quality/suppression-baseline.json\n" if l.endswith("  .quality/suppression-baseline.json\n") else l for l in open(mp)]
+open(mp, "w").writelines(lines)' "$R"
+stamp_quiet "$R" node \
+  && ok "restamp succeeds on legacy baseline without nolint" || bad "restamp succeeds on legacy baseline without nolint" "stamp.sh failed"
 run "$R" >/dev/null && ok "legacy baseline without Go directives stays clean after restamp" || bad "legacy baseline without Go directives stays clean after restamp" "$(run "$R" || true)"
 printf '//nolint:errcheck\n' > "$R/new.go"
 rc=0; out="$(run "$R")" || rc=$?
