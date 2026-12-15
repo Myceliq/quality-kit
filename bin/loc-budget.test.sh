@@ -874,6 +874,20 @@ package p
 // int two(void) { return 2; }
 import ("C")
 EOF
+gocase "a cgo preamble before import (\"C\"; \"fmt\") counts" 4 <<'EOF'
+package p
+// #include <stdlib.h>
+// int two(void) { return 2; }
+import ("C"; "fmt")
+EOF
+gocase "a cgo preamble before \"C\" beside another spec on a group line counts" 6 <<'EOF'
+package p
+// #include <stdlib.h>
+// int two(void) { return 2; }
+import (
+"fmt"; "C"
+)
+EOF
 # a "C" that is not an import is an ordinary string: that file's comments stay free
 gocase "a \"C\" string outside an import is not cgo" 2 <<'EOF'
 package p

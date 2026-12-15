@@ -595,11 +595,10 @@ def js_lines(lines, is_jsx=False):
     return counted
 
 
-# A cgo file: one of its lines' code (comments blanked) is an import of "C": a declaration of its own
-# (`import "C"`, `import /* c */ "C"`, ``import `C` ``, `import ("C")`, an optional `;`), or the spec
-# line of an `import (` group. Only these literal spellings: cgo itself matches the path as written.
-GO_CGO_DECL = re.compile(r'import\s*(\(\s*("C"|`C`)\s*;?\s*\)|"C"|`C`)\s*;?')
-GO_CGO_SPEC = re.compile(r'("C"|`C`)\s*;?')
+# A cgo file imports "C": a string literal "C" or `C` on an import line's code (comments blanked), a
+# line starting with `import` or inside an `import (` group, whatever else shares the line. Only these
+# literal spellings: cgo itself matches the path as written.
+GO_STRING = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`')
 GO_IMPORT_GROUP = re.compile(r'import\s*\(')
 
 
@@ -609,9 +608,9 @@ def go_lines(lines):
     or '/*' in it is code; '"' and "'" literals end at the line's end (Go has no
     multi-line ones) and honour a backslash. Block-comment and raw-string state
     carry across lines; a line is counted when any code char is seen on it.
-    A file that imports "C" (in one of the literal spellings GO_CGO_DECL and
-    GO_CGO_SPEC name) carries a cgo preamble, C source that cgo compiles, in a
-    comment; there every non-blank comment line counts too.
+    A file that imports "C" (its path spelled "C" or `C` on an import line)
+    carries a cgo preamble, C source that cgo compiles, in a comment; there
+    every non-blank comment line counts too.
     ponytail: a cgo file's comments all count, its documentation included: the
     ceiling is that over-count, in the conservative direction. Telling the preamble apart
     takes Go's parser, which beats chasing its forms one by one (#184). Also no
@@ -665,12 +664,12 @@ def go_lines(lines):
         if has_code:
             counted += 1
             text = "".join(code).strip()
-            if GO_CGO_DECL.fullmatch(text) or (in_group and GO_CGO_SPEC.fullmatch(text)):
-                cgo = True
-            if GO_IMPORT_GROUP.fullmatch(text):
-                in_group = True
-            elif in_group and text.startswith(")"):
-                in_group = False
+            if in_group or text.startswith("import"):
+                cgo = cgo or any(lit in ('"C"', "`C`") for lit in GO_STRING.findall(text))
+                if GO_IMPORT_GROUP.match(text) and ")" not in text:  # import paths hold no ")"
+                    in_group = True
+                elif in_group and ")" in text:
+                    in_group = False
         else:
             if line.strip():
                 comment_lines += 1
