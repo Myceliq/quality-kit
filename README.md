@@ -1,7 +1,7 @@
 # quality-kit
 
 Fleet validation standard. Stamp it into a repo with
-`bin/stamp.sh <repo> --profile <nextjs|vite|node|python>`; the repo's CI runs
+`bin/stamp.sh <repo> --profile <nextjs|vite|node|python|go>`; the repo's CI runs
 `bin/check-drift.sh` against this kit at the repo's pinned version tag
 (`quality-kit-v<VERSION>`), then runs the repo's own `validate`.
 
@@ -422,7 +422,7 @@ re-stamp byte-exact.
 `bin/sql-check.sh` checks Postgres / Supabase migrations. It is **not wired into
 `stamp.sh`, `check-drift.sh` or a stamped CI workflow yet**; run it by hand until
 that lands. SQL is an add-on to a repo's one profile (a `.sql` file lives inside a
-nextjs, vite, node or python repo), not a fifth profile.
+nextjs, vite, node, python or go repo), not a sixth profile.
 
     SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh --changed origin/main
     SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh path/to/001_x.sql ...
@@ -720,9 +720,10 @@ stamp PR — most of them BLOCK a green stamp.
   whose vitest config resolves changed files against a base ref
   (`experimental.vcsProvider`) has tests to run after a commit, and they run.
   With uncommitted changes, zero collected tests still passes (a docs-only edit).
-- **A stamped repo must have at least one test file, and the drift gate enforces
-  it.** `test:unit` is in the canonical `validate` chain, and both runners treat
-  an empty collection as a failure — `vitest run` exits 1, `pytest` exits 5 and
+- **A stamped ts or python repo must have at least one test file, and the drift
+  gate enforces it.** (The go profile is exempt: `go test ./...` passes on a
+  module with no test file.) `test:unit` is in the canonical `validate` chain,
+  and both runners treat an empty collection as a failure — `vitest run` exits 1, `pytest` exits 5 and
   `make` propagates it — so a repo stamped with no tests is **red on day one**,
   for a reason its own build log explains badly. The gate matches the runner's
   real collection rules — including each runner's own exclusions, plus every
@@ -776,6 +777,171 @@ stamp PR — most of them BLOCK a green stamp.
   weakening — every entry is counted, ratcheted, and must reach zero. Do not trim
   it by hand to look smaller; a count lower than reality fails the ratchet on the
   very next CI run.
+
+## The go profile
+
+`bin/stamp.sh <repo> --profile go` stamps a Go module. The runner is `make`: the
+kit's `Makefile.quality`, a root `Makefile` that is also the kit's, a generated
+`.golangci.yml`, and a repo-owned `.quality/go-contract.json`. Like the python
+profile it stamps no CI workflow (see *python-profile CI gap*). The drift check
+(`bin/check-drift.sh`) runs only where the repo wires it into its own CI, the same
+as the python profile; nothing runs it for you. Of the protections below, only
+`make lint`'s `--config .golangci.yml` holds without that wiring.
+
+**Every linter is on.** `.golangci.yml` is golangci-lint v2 with `default: all`
+and govet `enable-all` (fieldalignment included; reorder structs by hand, its
+auto-fix drops comments). Exactly three linters are disabled, by operator ruling:
+`exhaustruct`, `wsl` and `gomodguard`, each deprecated and each superseded by a
+successor (`exhaustruct_v5`, `wsl_v5`, `gomodguard_v2`) that is on. Complexity and
+length limits stay at each linter's own default; the kit sets no number.
+
+**Banned calls (forbidigo).** `fmt.Print*`, `print` and `println`;
+`exec.Command` (use `exec.CommandContext`); and `io.ReadAll` / `ioutil.ReadAll`,
+which have no size bound. The bounded read is `io.ReadAll(io.LimitReader(r, n))`
+written on one line as the whole right-hand side or return value (an exclusion
+rule in the config lets exactly that shape through; forbidigo itself sees only
+the callee), or `io.CopyN` into a `bytes.Buffer`. noctx also reports
+`exec.Command`; the config drops that duplicate, so an exception names forbidigo
+alone. The `forbidigo-exec` and `forbidigo-readall` fixtures prove both rules.
+
+**An exception is one comment:** `//nolint:<linter> // <reason>`. nolintlint
+requires the linter name and the reason, so a bare or blanket `//nolint` fails.
+golangci-lint applies it to its line, or, on a declaration line (a `func`,
+`type` or `var`), to that whole declaration, as the design allows; keep it on the
+offending line.
+Go has no burn-down, `permanent` or `ignoreOverrides` entries, and `ratchet` is a
+no-op; `check-drift.sh` reports DRIFT if `.quality-kit.json` carries any.
+
+**The contract, `.quality/go-contract.json`.** Repo-owned: stamped once from the
+kit's skeleton (with `module` taken from `go.mod`) and never overwritten.
+
+    {
+      "module": "example.com/app",
+      "systems": { "internal/store": { "may_import": ["internal/clock"] } },
+      "modules": { "golang.org/x/sys": "why this external module is allowed" }
+    }
+
+- `module` is the module path. `systems` maps a directory under the `go.mod`
+  directory to the packages it may import, beyond the standard library, its own
+  packages and `modules`. `modules` lists each allowed external module with the
+  reason. A `modules` key that is the module, contains it or sits inside it is
+  refused (it would switch every system boundary off).
+- Every system must name a directory that exists; the drift check reports a
+  misspelled one, which would otherwise guard nothing.
+- Code under no system may import the whole module, the standard library and
+  `modules`. Every rule is a depguard rule.
+- An allowed module covers its packages, not a separate module under its path:
+  a module `go.mod` requires inside a listed one's path (`.../service/s3` beside
+  `github.com/aws/aws-sdk-go-v2`) is denied in every rule until it has its own
+  `modules` entry. A `go.mod` that requires a module inside this module's own path
+  (`example.com/app/sdk`) is refused: the rules cannot tell its packages from the
+  module's own. So the generated file depends on `go.mod` too: re-stamp after
+  `go get`.
+- At most 256 systems, 256 modules and 256 `may_import` entries per system, paths
+  of at most 512 bytes, and at most 16 MiB of generated rules: the rules repeat the
+  module list and the denied modules for every system.
+- golangci-lint v2 has no config includes, so `.golangci.yml` is **generated**
+  from the kit's base plus the contract (`bin/go-config.py`). Never edit it. The
+  drift check regenerates it and compares byte for byte; a hand edit, or a
+  contract changed without a re-stamp, is DRIFT. Change the contract, then
+  re-stamp.
+
+**The `go.mod` shape.** `stamp.sh` refuses, and the drift check reports, a
+`go.mod` without both of these:
+
+    go 1.27
+    toolchain go1.27.5
+
+The `toolchain` line is the **minimum** Go, not an exact pin: with
+`GOTOOLCHAIN=auto` (the default) the go command may use a newer one. The kit's
+tools are pinned in `go/PINS`; the line records the version they were built for.
+A `godebug` directive in `go.mod` is refused, since it can bring back old runtime
+behaviour, and so is an `ignore` directive (Go 1.25+), which drops directories
+from `./...` and so from `make lint`, `test-unit` and `vuln`. The `go` line is the
+pin's major.minor (or `<major.minor>.<patch>`) and must be below the pin. The
+two cannot be equal: Go drops a `toolchain` line equal to the `go` line, so
+`go mod tidy` removes it and every go command then fails with "updates to go.mod
+needed". Fix a module with `go mod edit -go=1.27 -toolchain=go1.27.5`. The
+repo must have exactly one `go.mod`, at the root, and no `go.work`: a nested
+module takes its tree outside `make lint`, `test-unit` and `vuln`, and the drift
+check reports one. It walks the working tree, not git's listing, so an ignored,
+untracked `go.mod` is found too; like `./...`, it skips `testdata` and
+directories starting with `.` or `_`, and nothing else (`node_modules` included). `go.mod` must be a regular file: a symlink
+is refused unread, since go quotes a line it cannot parse. The kit reads `go.mod` with the go command itself
+(`go mod edit -json`), never with a parser of its own, so **go must be on PATH**
+wherever `stamp.sh` and `check-drift.sh` run for this profile: with no go, the
+stamp refuses (exit 78) and the drift check reports DRIFT, "go is not on PATH".
+
+**The root makefile is exactly `Makefile`.** make runs `GNUmakefile`, else
+`makefile`, else `Makefile`, and on a case-insensitive volume a lowercase
+`makefile` is the same file as `Makefile`. Rather than emulate that search, the
+profile asks for one spelling: if the repo root holds any entry that is
+`makefile` or `GNUmakefile` in any case and is not exactly `Makefile`, the stamp
+refuses (exit 78) and the drift check reports DRIFT ("rename or remove <entry>").
+Only the root's children are looked at, so a checkout directory named `makefile`
+is fine.
+
+**The root `Makefile` is the kit's:** one line, `include Makefile.quality`. A
+repo's own rule there could define its own `validate`, wrap the include in a
+conditional that never holds, or override `lint` after it, and `make validate`
+would then pass without the kit's recipes. So the stamp refuses an existing
+`Makefile` that is not the kit's (exit 78; `--force` replaces it) unless the manifest shows an
+earlier kit stamped it unchanged, and refuses a symlinked one always. The drift
+check refuses a symlink too and compares the file byte for byte. Put other build
+steps in a script or a second makefile run with `make -f <file>`.
+
+**Targets** (`Makefile.quality`):
+
+- `format` runs gofumpt then goimports. `format-check` fails, listing the files.
+- `lint` runs golangci-lint with `--config .golangci.yml`. `vuln` runs govulncheck.
+- `test-unit` runs `go test -race -shuffle=on ./...`.
+- `fuzz` runs each `Fuzz` target for `FUZZTIME` (default 30s), one at a time. A
+  module with no fuzz target passes.
+- `validate` is `format-check lint vuln test-unit`; `validate-fast` swaps `vuln`
+  for the no-op `ratchet`.
+
+The pinned tools (Go, golangci-lint, gofumpt, goimports, govulncheck) are in
+`go/PINS`, each with its checksum: the Go and golangci-lint tarballs by sha256,
+the go-installed tools' modules by their go.sum hash. `ci/install-go-tools.sh`
+checks each download against it. The kit's `make validate` and its CI both
+install through it, and the kit's go suites FAIL on a missing or different tool
+unless `KIT_SELFTEST_NO_TOOLCHAIN=1` (a stamped repo's Kit self-test) opts out.
+
+The installer's cache, `quality-kit-go-tools` under `$XDG_CACHE_HOME` (default
+`$HOME/.cache`), is **single-user by design**, and the installer checks that
+instead of assuming it: it creates each directory on the way with mode 0700 and
+refuses any that is a symlink, is not the current user's, or is writable by its
+group or others. Each entry is keyed by the sha256 of `go/PINS` and the
+installer, filled once in a staging directory, and published by a rename that
+never replaces an entry. On every use each tool binary is checked against the
+sha256 recorded when it was installed; a mismatch is an error naming the entry,
+never a silent reinstall.
+
+The PostToolUse hook formats changed `.go` files with gofumpt and
+goimports when both are on PATH, and skips quietly when they are not.
+
+**The line budget (`bin/loc-budget.sh`).** In the go profile, Go code is counted
+by Go's rules: blank lines, `//` lines and `/* */` blocks are free, raw-string
+lines count. The script asks `go list` which files use cgo, and every comment
+line of those counts, since a cgo preamble is C source; go missing or `go list`
+failing fails the budget closed. A repo that has not adopted the go profile is
+not budgeted by Go rules: its `.go` files count as pure Go, cgo or not, and need
+no go.
+
+**Known limit.** golangci-lint prefers a `.golangci.json`, `.toml` or `.yaml` over
+`.golangci.yml`. The drift check reports one at the repo root, and `make lint` is
+immune (`--config .golangci.yml`). A `.golangci.*` in a **subdirectory** is not
+reported: it affects a bare `golangci-lint run` started in that directory, but
+not `make lint` and not a run from the root.
+
+Other limits the kit does not close:
+
+- A `//go:debug` line, or a `//go:build goX.Y` constraint on a file, can bring
+  back an older Go's semantics for that file.
+- golangci-lint skips a file with a `// Code generated ... DO NOT EDIT.` header
+  (tracked in #187), so generated code is not linted.
+- A file behind a custom `//go:build` tag is not compiled, so it is not linted
+  or tested by `make lint` and `make test-unit`.
 
 ## Releasing
 

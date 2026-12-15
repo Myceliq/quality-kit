@@ -36,6 +36,10 @@
 # real-vitest cross-check suite #72 adds (no suite reads it yet), so a checkout
 # whose node_modules predates #69 (oxlint/oxfmt present, vitest absent)
 # reinstalls instead of exporting VITEST_BIN at a bin that does not exist.
+# The go profile's pinned tools (go, golangci-lint, gofumpt, goimports, govulncheck) come from
+# ci/install-go-tools.sh the same way, checked against go/PINS' hashes, into a single-user cache it
+# verifies on every use, and go first on PATH: the go suites FAIL on a missing or different tool
+# (go/toolchain-test.sh), as tests.yml's run does. A failed install is terminal, like npm ci's.
 # One rule for both targets: two copies of this recipe had to be edited in
 # lockstep, and a drift between them is a gate that differs by entry point.
 TOOLCHAIN_BIN := ci/oxlint-toolchain/node_modules/.bin
@@ -45,4 +49,5 @@ validate validate-fast:
 	  echo "[make] toolchain missing — installing from the pinned lockfile..."; \
 	  (cd ci/oxlint-toolchain && npm ci --no-audit --no-fund) || exit 1; \
 	fi; \
-	OXLINT_BIN="$${OXLINT_BIN:-$(CURDIR)/$(TOOLCHAIN_BIN)/oxlint}" OXFMT_BIN="$${OXFMT_BIN:-$(CURDIR)/$(TOOLCHAIN_BIN)/oxfmt}" VITEST_BIN="$${VITEST_BIN:-$(CURDIR)/$(TOOLCHAIN_BIN)/vitest}" bash bin/selftest.sh
+	gobin="$$(bash ci/install-go-tools.sh)" || exit 1; \
+	PATH="$$gobin:$$PATH" OXLINT_BIN="$${OXLINT_BIN:-$(CURDIR)/$(TOOLCHAIN_BIN)/oxlint}" OXFMT_BIN="$${OXFMT_BIN:-$(CURDIR)/$(TOOLCHAIN_BIN)/oxfmt}" VITEST_BIN="$${VITEST_BIN:-$(CURDIR)/$(TOOLCHAIN_BIN)/vitest}" bash bin/selftest.sh

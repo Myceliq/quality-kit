@@ -1749,4 +1749,171 @@ expect_marker "missing marker caught" "DRIFT: missing .quality-kit.json — run 
 R="$(fresh)"; out="$(run "$R")" && ! echo "$out" | grep -q '^DRIFT:' \
   && ok "fresh marker with all keys is clean" || bad "fresh marker with all keys is clean" "$out"
 
+# --- the go profile: a generated .golangci.yml and the pinned toolchain line ---
+# the profile reads go.mod with the go command, so these cases need the pinned go (the CI job installs it)
+# shellcheck source=go/PINS
+. "$KITROOT/go/PINS"
+# shellcheck source=go/toolchain-test.sh
+. "$KITROOT/go/toolchain-test.sh"
+GOMISS="$(go_missing go)"
+if [ -n "$GOMISS" ]; then
+  go_unavailable "go profile drift cases" "$GOMISS"
+else
+# nogo_path: a PATH with the tools the scripts use and no go, to prove the go profile refuses without it
+nogo_path() {
+  local d t p; d="$(mktemp -d)"
+  for t in bash python3 git grep sed awk tr sort head tail cat cp mv rm ln mkdir rmdir dirname basename find xargs cmp diff \
+           mktemp touch chmod install env readlink date wc id uname cut tee true false stat realpath ls; do
+    p="$(command -v "$t" 2>/dev/null || true)"; [ -x "$p" ] && ln -s "$p" "$d/$t"
+  done
+  echo "$d"
+}
+# shellcheck source=go/PINS
+. "$KITROOT/go/PINS"
+fresh_go() { # stamped go-profile fixture: a module on the pinned toolchain, one package, no
+             # test file (`go test` passes on none, so the profile does not require one)
+  local r; r="$(mktemp -d)"; mkdir -p "$r/p"
+  printf 'module example.com/gofix\n\ngo %s\n\ntoolchain go%s\n' "${GO_VERSION%.*}" "$GO_VERSION" > "$r/go.mod"
+  printf '// Package p is a fixture.\npackage p\n' > "$r/p/p.go"
+  (cd "$r" && git init -q && git config core.hooksPath /dev/null && git add -A \
+    && git -c user.name=ci -c user.email=ci@example.com commit -q -m init)
+  stamp_quiet "$r" go
+  echo "$r"
+}
+# go_drift <name> <repo> <needle> — the gate fails with a DRIFT line holding the needle
+go_drift() { gate "$2"; if [ "$rc" != 0 ] && drift_has "$out" "$3"; then ok "$1"; else bad "$1" "rc=$rc $out"; fi; }
+
+R="$(fresh_go)"; gate "$R"
+chk "go: a freshly stamped module is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+rc=0; out="$(KIT_DIR="$KITROOT" bash "$CD" "$R" --ratchet 2>&1)" || rc=$?
+chk "go: --ratchet is clean on a fresh module" eval '[ "$rc" = 0 ]'
+
+R="$(fresh_go)"; echo "# relaxed by hand" >> "$R/.golangci.yml"
+go_drift "go: a comment appended to .golangci.yml is drift" "$R" ".golangci.yml does not match"
+R="$(fresh_go)"; sed -i 's/^    govet:$/    nogovet:/' "$R/.golangci.yml"
+go_drift "go: a hand edit inside .golangci.yml is drift" "$R" ".golangci.yml does not match"
+R="$(fresh_go)"; printf '{"module": "example.com/gofix", "systems": {"p": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
+go_drift "go: a contract edited without a re-stamp is drift" "$R" ".golangci.yml does not match"
+R="$(fresh_go)"; rm "$R/.quality/go-contract.json"
+go_drift "go: a missing contract is drift" "$R" ".quality/go-contract.json"
+
+R="$(fresh_go)"; sed -i "s/^toolchain go$GO_VERSION\$/toolchain go1.23.0/" "$R/go.mod"
+go_drift "go: a wrong toolchain line is drift" "$R" "toolchain go$GO_VERSION"
+R="$(fresh_go)"; sed -i '/^toolchain /d' "$R/go.mod"
+go_drift "go: a dropped toolchain line is drift" "$R" "toolchain go$GO_VERSION"
+R="$(fresh_go)"; sed -i "s/^go .*/go $GO_VERSION/" "$R/go.mod"
+go_drift "go: a go line equal to the toolchain is drift" "$R" "must be go ${GO_VERSION%.*}"
+R="$(fresh_go)"; sed -i "s/^go .*/go 1.22/" "$R/go.mod"
+go_drift "go: a go line of an older major.minor (go 1.22) is drift" "$R" "must be go ${GO_VERSION%.*}"
+R="$(fresh_go)"; rm "$R/go.mod"
+go_drift "go: a missing go.mod is drift" "$R" "go.mod"
+R="$(fresh_go)"; printf '{"module": "example.com/gofix", "bogus": 1}\n' > "$R/.quality/go-contract.json"
+go_drift "go: a contract go-config.py refuses is drift" "$R" "refused by go-config.py"
+R="$(fresh_go)"; printf '\ngodebug asynctimerchan=1\n' >> "$R/go.mod"
+go_drift "go: a godebug line in go.mod is drift" "$R" "godebug"
+
+# a second module root takes its tree outside make lint, test and vuln
+R="$(fresh_go)"; mkdir -p "$R/sub"; printf 'module example.com/sub\n\ngo 1.27\n' > "$R/sub/go.mod"
+go_drift "go: an untracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
+(cd "$R" && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m nested)
+go_drift "go: a tracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
+# the gate mounts a snapshot with no .git: the files must come from the tree, not from git
+SNAP="$(mktemp -d)"; cp -a "$R/." "$SNAP/"; rm -r "$SNAP/.git"
+rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$SNAP" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && drift_has "$out" "sub/go.mod is a second Go module root"; then ok "go: a nested go.mod is drift in the gate's snapshot too"; else bad "go: a nested go.mod is drift in the gate's snapshot too" "rc=$rc $out"; fi
+# an ignored, untracked go.mod is invisible to git listings, and go still honours it: tracked sub/q.go drops out of ./...
+R="$(fresh_go)"; mkdir -p "$R/sub"; printf 'package sub\n' > "$R/sub/q.go"; printf 'sub/go.mod\n' >> "$R/.gitignore"
+(cd "$R" && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m sub)
+printf 'module example.com/sub\n\ngo 1.27\n' > "$R/sub/go.mod"
+go_drift "go: an ignored, untracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
+# go's ./... skips testdata and directories starting with . or _, so a go.mod there splits nothing off
+R="$(fresh_go)"; for d in testdata/m _tools/m .cache/m; do mkdir -p "$R/$d"; printf 'module example.com/x\n' > "$R/$d/go.mod"; done
+gate "$R"; chk "go: a go.mod under testdata, _tools or .cache is not a second module root" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+R="$(fresh_go)"; sed -i 's|^module .*|module example.com/renamed|' "$R/go.mod"
+go_drift "go: a contract module that is not go.mod's is drift" "$R" "refused by go-config.py"
+# the root makefile is exactly Makefile: make runs GNUmakefile, else makefile, else Makefile, and on a
+# case-insensitive volume a lowercase makefile is the Makefile, so none of them may sit beside it
+for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
+  R="$(fresh_go)"
+  if [ -e "$R/$entry" ]; then echo "SKIP go: $entry beside Makefile is drift — this volume treats it as the Makefile"; continue; fi
+  printf 'include Makefile.quality\n' > "$R/$entry"
+  go_drift "go: a $entry beside Makefile is drift" "$R" "spelled exactly Makefile; rename or remove $entry"
+done
+# on its own, with no Makefile (renamed through an intermediate name so it works on any volume)
+for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
+  R="$(fresh_go)"; mv "$R/Makefile" "$R/Makefile.tmp"; mv "$R/Makefile.tmp" "$R/$entry"
+  go_drift "go: a lone $entry (no Makefile) is drift" "$R" "spelled exactly Makefile; rename or remove $entry"
+done
+# the entries are listed, not parsed out of ls output
+R="$(fresh_go)"; printf 'all: ;\n' > "$R/GNUmakefile"
+rc=0; out="$(QUOTING_STYLE=c KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
+[ "$rc" != 0 ] && drift_has "$out" "rename or remove GNUmakefile" && ok "go: a GNUmakefile is drift under QUOTING_STYLE=c" || bad "go: a GNUmakefile is drift under QUOTING_STYLE=c" "rc=$rc $out"
+R="$(fresh_go)"; : > "$R/notes
+makefile"
+gate "$R"; chk "go: a file named notes<newline>makefile is not a makefile" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+# a symlinked repo root is followed
+R="$(fresh_go)"; printf 'all: ;\n' > "$R/GNUmakefile"; L="$(mktemp -d)/link"; ln -s "$R" "$L"
+go_drift "go: a stray GNUmakefile in a symlinked repo root is drift" "$L" "rename or remove GNUmakefile"
+# a checkout directory named makefile is not an entry of the root
+R="$(fresh_go)"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
+gate "$P/makefile"; chk "go: a repo checked out in a directory named makefile is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+# the root Makefile is the kit's: an edit there is only the root Makefile's own drift
+R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"
+gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift" eval '[ "$rc" != 0 ] && drift_has "$out" "Makefile diverges from kit" && ! echo "$out" | grep -q "spelled exactly"'
+R="$(fresh_go)"; printf 'include Makefile-quality\n' > "$R/Makefile"
+go_drift "go: a near-miss include in the Makefile is drift" "$R" "Makefile diverges from kit"
+# each way a repo-owned root Makefile could run something other than the kit's recipes
+R="$(fresh_go)"; printf 'ifdef NEVER\ninclude Makefile.quality\nendif\nvalidate: ; @true\n' > "$R/Makefile"
+go_drift "go: an include in a dead conditional beside a repo validate is drift" "$R" "Makefile diverges from kit"
+R="$(fresh_go)"; printf 'lint: ; @true\n' >> "$R/Makefile"
+go_drift "go: a lint rule after the include is drift" "$R" "Makefile diverges from kit"
+# a symlink to a byte-identical copy passes a byte compare, and the stamp refuses it: the gate refuses it too
+R="$(fresh_go)"; cp "$R/Makefile" "$R/Makefile.copy"; rm "$R/Makefile"; ln -s Makefile.copy "$R/Makefile"
+go_drift "go: a symlinked root Makefile is drift" "$R" "root Makefile to be a regular file"
+# no go on PATH: DRIFT with the reason, never a hand-parsed go.mod
+R="$(fresh_go)"; NG="$(nogo_path)"
+rc=0; out="$(PATH="$NG" KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
+[ "$rc" != 0 ] && drift_has "$out" "go is not on PATH" && ok "go: drift reports go not on PATH instead of guessing" || bad "go: drift reports go not on PATH instead of guessing" "rc=$rc $out"
+# a symlinked go.work or nested go.mod is followed by go, so the snapshot gate must see it too
+R="$(fresh_go)"; mkdir -p "$R/sub"; printf 'module example.com/sub\n' > "$R/sub/real.mod"; ln -s real.mod "$R/sub/go.mod"
+SNAP="$(mktemp -d)"; cp -a "$R/." "$SNAP/"; rm -r "$SNAP/.git"
+rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$SNAP" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && drift_has "$out" "sub/go.mod is a second Go module root"; then ok "go: a symlinked nested go.mod is drift in the gate's snapshot"; else bad "go: a symlinked nested go.mod is drift in the gate's snapshot" "rc=$rc $out"; fi
+R="$(fresh_go)"; printf 'go 1.27\n\nuse .\n' > "$R/ws.txt"; ln -s ws.txt "$R/go.work"
+SNAP="$(mktemp -d)"; cp -a "$R/." "$SNAP/"; rm -r "$SNAP/.git"
+rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$SNAP" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && drift_has "$out" "go.work is a second Go module root"; then ok "go: a symlinked go.work is drift in the gate's snapshot"; else bad "go: a symlinked go.work is drift in the gate's snapshot" "rc=$rc $out"; fi
+R="$(fresh_go)"; printf '\nignore ./p\n' >> "$R/go.mod"
+go_drift "go: an ignore line in go.mod is drift" "$R" "ignore directive"
+R="$(fresh_go)"; printf 'go 1.27\n\nuse .\n' > "$R/go.work"
+go_drift "go: a go.work is drift" "$R" "go.work is a second Go module root"
+R="$(fresh_go)"; printf '{"module": "example.com/gofix", "systems": {"internl/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
+(cd "$R" && python3 -I "$KITROOT/bin/go-config.py" "$KITROOT" "$R" > .golangci.yml)
+go_drift "go: a contract system with no directory is drift" "$R" "system internl/store has no directory"
+R="$(fresh_go)"; mkdir -p "$R/internal/store"; printf '// Package store is a fixture.\npackage store\n' > "$R/internal/store/s.go"
+printf '{"module": "example.com/gofix", "systems": {"internal/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
+(cd "$R" && python3 -I "$KITROOT/bin/go-config.py" "$KITROOT" "$R" > .golangci.yml)
+gate "$R"; chk "go: a contract system whose directory exists is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+
+# golangci-lint reads .golangci.json, .toml and .yaml before .golangci.yml: any one of them
+# replaces the generated config for a bare run.
+for f in .golangci.yaml .golangci.toml .golangci.json; do
+  R="$(fresh_go)"; printf 'version: "2"\nlinters:\n  default: none\n' > "$R/$f"
+  go_drift "go: a $f beside the generated .golangci.yml is drift" "$R" "$f is present beside the generated .golangci.yml"
+done
+
+R="$(fresh_go)"; printf 'lint: ; true\n' >> "$R/Makefile.quality"
+go_drift "go: an edited Makefile.quality is drift" "$R" "Makefile.quality diverges"
+R="$(fresh_go)"; mkdir -p "$R/.github/workflows"; cp "$KITROOT/ts/quality.npm.yml" "$R/.github/workflows/quality.yml"
+go_drift "go: the kit's TS workflow beside profile go is drift" "$R" "quality.yml is the kit's stamped TS workflow"
+# a repo-owned workflow at the same path, wiring the drift check and make validate, is the repo's own
+R="$(fresh_go)"; mkdir -p "$R/.github/workflows"
+printf 'name: quality\non: [pull_request]\njobs:\n  quality:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash kit/bin/check-drift.sh .\n      - run: make validate\n' > "$R/.github/workflows/quality.yml"
+gate "$R"; chk "go: a repo-owned .github/workflows/quality.yml is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+R="$(fresh_go)"; qk_mut "$R" "d['ruleOverrides']['burnDown']['forbidigo'] = 3"
+go_drift "go: a burn-down entry is drift (no ledger on go)" "$R" "go profile"
+R="$(fresh_go)"; qk_mut "$R" "d['profile'] = 'python'"
+gate "$R"; chk "go: relabelled as python is drift" eval '[ "$rc" != 0 ]'
+fi
+
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

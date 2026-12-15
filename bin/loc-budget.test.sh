@@ -687,6 +687,205 @@ git -C "$R" add -A
 rc=0; err="$(bash "$LB" "$R" 2>&1 >/dev/null)" || rc=$?
 [ "$rc" = 64 ] && echo "$err" | grep -q "no source paths configured" && ok "unconfigured paths refuses loudly" || bad "unconfigured paths refuses loudly" "rc=$rc err=$err"
 
+# --- go: comments and blanks are free, everything in a literal is code ---
+# gocase NAME EXPECTED: the file body arrives on stdin. A raw string and a
+# block comment both span lines, so each case is its own one-file repo.
+gocase() {
+  local r out; r="$(mkrepo)"
+  cat > "$r/a.go"
+  git -C "$r" add -A
+  out="$(LOC_PATHS='*.go' bash "$LB" "$r" 2>&1)" || true
+  echo "$out" | grep -q "^$2 tracked source lines" && ok "go $1" || bad "go $1" "want $2, got: $out"
+}
+gocase "comment line and blank are free" 1 <<'EOF'
+// only a comment
+
+x := 1
+EOF
+gocase "3-line block comment is free" 1 <<'EOF'
+/*
+ three
+*/
+x := 1
+EOF
+gocase "single-line block comment is free" 1 <<'EOF'
+/* one line */
+x := 1
+EOF
+gocase "4-line raw string counts 4" 4 <<'EOF'
+s := `a
+// not a comment
+/* nor this */
+b`
+EOF
+# a scanner that ended the line at the // in the URL would never see the backtick, so the next line
+# would read as a comment: 1 instead of 2
+gocase "// inside a double-quoted string is code" 2 <<'EOF'
+// c
+u := "http://x" + `
+// raw payload`
+EOF
+gocase "/* inside a raw string does not open a comment" 3 <<'EOF'
+s := `/*`
+x := 1
+y := 2
+EOF
+gocase "slash as a rune is code" 2 <<'EOF'
+r := '/'
+// c
+q := '/'
+EOF
+gocase "escaped quote keeps the string open" 1 <<'EOF'
+s := "a\"//b"
+// c
+EOF
+# closing the string at the escaped quote would open a raw string that swallows the next line
+gocase "escaped quote before a backtick keeps the string open" 1 <<'EOF'
+s := "a\"`"
+// c
+EOF
+gocase "rune quote does not open a string" 2 <<'EOF'
+q := '"'
+r := '\''
+// c
+EOF
+gocase "code then trailing block comment counts" 1 <<'EOF'
+x := 1 /* trailing */
+EOF
+gocase "code then trailing line comment counts" 1 <<'EOF'
+x := 1 // trailing
+EOF
+gocase "block comment opened after code: first line counts, middle free" 2 <<'EOF'
+x := 1 /* opens
+middle
+still middle */
+y := 2
+EOF
+gocase "code after a block close counts" 1 <<'EOF'
+/*
+ c
+*/ x := 1
+EOF
+# Go ends a // comment at \n only: U+2028 inside one is not a line break, so the /* after it is comment text
+# and the two code lines stay counted (str.splitlines() would open a block comment there and hide them)
+# input redirected, not piped: a pipeline would run gocase in a subshell, where bad() cannot fail the suite
+gocase "U+2028 inside a // comment does not open a block comment" 3 < <(printf 'x := 1\n// note\xe2\x80\xa8/*\ny := 2\nz := 3\n// */\n')
+gocase "CRLF line endings count the same" 2 < <(printf 'x := 1\r\n// note\r\ny := 2\r\n')
+# a /* inside a double-quoted string opens nothing: the next line is code, then a closing // */ is a comment
+gocase "/* inside a double-quoted string does not open a comment" 2 <<'EOF'
+s := "/*"
+y := 2
+// */
+EOF
+# a block comment open at EOF hands back the opener line and the lines it ate,
+# as js_lines does: x, the opener, foo() and bar() are all counted
+gocase "unterminated /* at EOF returns its swallowed lines" 4 <<'EOF'
+x
+/* unterminated
+foo()
+bar()
+EOF
+gocase "// inside a block comment stays free" 1 <<'EOF'
+/*
+// still free
+*/
+x := 1
+EOF
+gocase "raw string then comment on its closing line counts" 2 <<'EOF'
+s := `a
+b` // trailing
+EOF
+gocase "a doc comment before an ordinary import is free" 2 <<'EOF'
+package p
+// fmt formats
+import "fmt"
+EOF
+
+# --- go profile: go list names the cgo files, whose comments all count (a preamble is C source) ---
+# cgorepo: a stamped-looking go-profile module, its one file a.go from stdin
+cgorepo() {
+  local r; r="$(mkrepo)"
+  printf '{"profile": "go"}\n' > "$r/.quality-kit.json"
+  printf 'module example.com/cg\n\ngo %s\n' "${GO_VERSION%.*}" > "$r/go.mod"
+  cat > "$r/a.go"
+  git -C "$r" add -A
+  echo "$r"
+}
+# cgocase NAME EXPECTED — a.go from stdin, counted in a go-profile module
+cgocase() {
+  local r out; r="$(cgorepo)"
+  out="$(LOC_PATHS='*.go' bash "$LB" "$r" 2>&1)" || true
+  echo "$out" | grep -q "^$2 tracked source lines" && ok "go cgo: $1" || bad "go cgo: $1" "want $2, got: $out"
+}
+# shellcheck source=go/PINS
+. "$DIR/../go/PINS"
+# shellcheck source=go/toolchain-test.sh
+. "$DIR/../go/toolchain-test.sh"
+GOMISS="$(go_missing go)"
+if [ -n "$GOMISS" ]; then
+  go_unavailable "go cgo cases (go list names the cgo files)" "$GOMISS"
+else
+# package, import and func lines, plus every comment line of the file: the preamble and the doc comment
+cgocase "a cgo file's preamble and documentation both count" 8 <<'EOF'
+package p
+
+/*
+#include <stdlib.h>
+
+int two(void) { return 2; }
+*/
+import "C"
+
+// Two returns two.
+func Two() int { return int(C.two()) }
+EOF
+# `import` and "C" on lines of their own: a line scanner looking for `import "C"` misses it, go does not
+cgocase "import and \"C\" on split lines is a cgo file" 4 <<'EOF'
+package p
+
+// #include <stdlib.h>
+import
+"C"
+EOF
+# a "C" argument in a pure-Go file is just a string: its comments stay free. The call starts its own
+# line, so a scanner keyed on lines starting with `import` and holding "C" would charge the comment.
+cgocase "an importGrade(\"C\") call in a pure-Go file does not charge its comments" 6 <<'EOF'
+package p
+
+// Grade returns the pass mark.
+func Grade() string {
+importGrade("C")
+return "C"
+}
+
+func importGrade(s string) string { return s }
+EOF
+# go list failing (here on a go.mod it cannot parse) fails the budget closed, naming the step
+R="$(cgorepo <<'EOF'
+package p
+EOF
+)"
+printf 'module example.com/cg\n\ngo 1.27\n\nrequire (\n' > "$R/go.mod"
+rc=0; out="$(LOC_PATHS='*.go' bash "$LB" "$R" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && echo "$out" | grep -q "cannot tell cgo files from pure Go — go list" && ! echo "$out" | grep -q "tracked source lines" \
+  && ok "go cgo: go list failing fails the budget closed" || bad "go cgo: go list failing fails the budget closed" "rc=$rc out=$out"
+fi
+# no go on PATH in the go profile: fails closed too, never counting every file as pure Go (needs no go)
+NG="$(mktemp -d)"
+for t in bash python3 git mktemp rm cat grep; do ln -s "$(command -v "$t")" "$NG/$t"; done
+R="$(cgorepo <<'EOF'
+package p
+EOF
+)"
+rc=0; out="$(PATH="$NG" LOC_PATHS='*.go' "$NG/bash" "$LB" "$R" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && echo "$out" | grep -q "go is not on PATH" && ! echo "$out" | grep -q "tracked source lines" \
+  && ok "go cgo: no go on PATH fails the budget closed" || bad "go cgo: no go on PATH fails the budget closed" "rc=$rc out=$out"
+# outside the go profile a .go file is counted as pure Go, with no go needed
+R="$(mkrepo)"; printf 'package p\n// a comment\n' > "$R/a.go"; git -C "$R" add -A
+rc=0; out="$(PATH="$NG" LOC_PATHS='*.go' "$NG/bash" "$LB" "$R" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q "^1 tracked source lines" \
+  && ok "go: outside the go profile .go files count as pure Go without go" || bad "go: outside the go profile .go files count as pure Go without go" "rc=$rc out=$out"
+
 # --- FACTORY_GATE short-circuits before any measurement (#15) ---
 # The factory's gate mounts a content snapshot with no .git, so `git ls-files` fails
 # and the budget cannot be measured there. Without the skip this exits 1 and a
