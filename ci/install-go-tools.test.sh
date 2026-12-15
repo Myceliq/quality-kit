@@ -73,7 +73,9 @@ run "$X"
 # A cold install from nothing, under a permissive umask, stopped at its first download by a proxy that
 # refuses every connection: the cache dirs the installer itself made are 0700, and its staging dir is gone.
 X="$T/cold/home"
-rc=0; out="$(umask 022; https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 XDG_CACHE_HOME="$X" bash "$INST" 2>&1)" || rc=$?
+# NO_PROXY/no_proxy unset: an inherited bypass (say NO_PROXY='*') would skip the proxy and really download.
+rc=0; out="$(umask 022; env -u NO_PROXY -u no_proxy https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
+  http_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 XDG_CACHE_HOME="$X" bash "$INST" 2>&1)" || rc=$?
 modes="$(stat -c %a "$X" "$X/quality-kit-go-tools" 2>&1 | tr '\n' ' ')"
 left="$(ls -A "$X/quality-kit-go-tools" 2>&1)"
 [ "$rc" = 1 ] && [[ "$out" == *"cannot download"* ]] && [ "$modes" = "700 700 " ] && [ -z "$left" ] \
