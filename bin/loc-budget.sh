@@ -595,6 +595,55 @@ def js_lines(lines, is_jsx=False):
     return counted
 
 
+def go_lines(lines):
+    """What: counted lines of Go. Where: the .go branch of count().
+    Why: a raw string (backticks) spans lines and its body is payload, so '//'
+    or '/*' in it is code; '"' and "'" literals end at the line's end (Go has no
+    multi-line ones) and honour a backslash. Block-comment and raw-string state
+    carry across lines; a line is counted when any code char is seen on it.
+    ponytail: no tokenizer, so a literal cut off by malformed source is closed
+    at EOL; ambiguity counts, same as every other language here."""
+    counted = 0
+    in_comment = in_raw = False
+    for line in lines:
+        has_code = in_raw
+        quote = None
+        i = 0
+        while i < len(line):
+            if in_comment:
+                if line.startswith("*/", i):
+                    in_comment = False
+                    i += 2
+                else:
+                    i += 1
+            elif in_raw:
+                in_raw = line[i] != "`"
+                i += 1
+            elif quote:
+                if line[i] == "\\":
+                    i += 2
+                    continue
+                if line[i] == quote:
+                    quote = None
+                i += 1
+            elif line.startswith("//", i):
+                break
+            elif line.startswith("/*", i):
+                in_comment = True
+                i += 2
+            else:
+                c = line[i]
+                if not c.isspace():
+                    has_code = True
+                    if c == "`":
+                        in_raw = True
+                    elif c in "\"'":
+                        quote = c
+                i += 1
+        counted += has_code
+    return counted
+
+
 def count(path, src):
     """What: countable lines in one file. Where: called per tracked file below.
     Why: an unknown extension raises KeyError into the raw-count fallback."""
@@ -603,7 +652,7 @@ def count(path, src):
         return len(src.splitlines())
     if ext == "py":
         return py_lines(src)
-    return {"sh": sh_lines, "js": js_lines, "ts": js_lines,
+    return {"sh": sh_lines, "go": go_lines, "js": js_lines, "ts": js_lines,
             "tsx": lambda lines: js_lines(lines, is_jsx=True),
             "jsx": lambda lines: js_lines(lines, is_jsx=True)}[ext](src.splitlines())
 

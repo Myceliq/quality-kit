@@ -687,6 +687,88 @@ git -C "$R" add -A
 rc=0; err="$(bash "$LB" "$R" 2>&1 >/dev/null)" || rc=$?
 [ "$rc" = 64 ] && echo "$err" | grep -q "no source paths configured" && ok "unconfigured paths refuses loudly" || bad "unconfigured paths refuses loudly" "rc=$rc err=$err"
 
+# --- go: comments and blanks are free, everything in a literal is code ---
+# gocase NAME EXPECTED: the file body arrives on stdin. A raw string and a
+# block comment both span lines, so each case is its own one-file repo.
+gocase() {
+  local r out; r="$(mkrepo)"
+  cat > "$r/a.go"
+  git -C "$r" add -A
+  out="$(LOC_PATHS='*.go' bash "$LB" "$r" 2>&1)" || true
+  echo "$out" | grep -q "^$2 tracked source lines" && ok "go $1" || bad "go $1" "want $2, got: $out"
+}
+gocase "comment line and blank are free" 1 <<'EOF'
+// only a comment
+
+x := 1
+EOF
+gocase "3-line block comment is free" 1 <<'EOF'
+/*
+ three
+*/
+x := 1
+EOF
+gocase "single-line block comment is free" 1 <<'EOF'
+/* one line */
+x := 1
+EOF
+gocase "4-line raw string counts 4" 4 <<'EOF'
+s := `a
+// not a comment
+/* nor this */
+b`
+EOF
+gocase "// inside a double-quoted string is code" 1 <<'EOF'
+// c
+u := "http://x"
+EOF
+gocase "/* inside a raw string does not open a comment" 3 <<'EOF'
+s := `/*`
+x := 1
+y := 2
+EOF
+gocase "slash as a rune is code" 2 <<'EOF'
+r := '/'
+// c
+q := '/'
+EOF
+gocase "escaped quote keeps the string open" 1 <<'EOF'
+s := "a\"//b"
+// c
+EOF
+gocase "rune quote does not open a string" 2 <<'EOF'
+q := '"'
+r := '\''
+// c
+EOF
+gocase "code then trailing block comment counts" 1 <<'EOF'
+x := 1 /* trailing */
+EOF
+gocase "code then trailing line comment counts" 1 <<'EOF'
+x := 1 // trailing
+EOF
+gocase "block comment opened after code: first line counts, middle free" 2 <<'EOF'
+x := 1 /* opens
+middle
+still middle */
+y := 2
+EOF
+gocase "code after a block close counts" 1 <<'EOF'
+/*
+ c
+*/ x := 1
+EOF
+gocase "// inside a block comment stays free" 1 <<'EOF'
+/*
+// still free
+*/
+x := 1
+EOF
+gocase "raw string then comment on its closing line counts" 2 <<'EOF'
+s := `a
+b` // trailing
+EOF
+
 # --- FACTORY_GATE short-circuits before any measurement (#15) ---
 # The factory's gate mounts a content snapshot with no .git, so `git ls-files` fails
 # and the budget cannot be measured there. Without the skip this exits 1 and a
