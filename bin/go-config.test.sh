@@ -110,7 +110,6 @@ mainrule="$(grep -A3 '^        "main":$' "$T/main.yml")"
 [ "$(grep -c '^          list-mode: strict$' "$T/main.yml")" = 2 ] \
   && [ "$(grep -c '^        "' "$T/main.yml")" = 2 ] \
   && [ "$(grep -c '^        "main":$' "$T/main.yml")" = 1 ] \
-  && [ "$(grep '^        "' "$T/main.yml" | sort -u | wc -l)" = 2 ] \
   && grep -qxF '          files: ["${base-path}/main/**"]' <<<"$mainrule" \
   && grep -qxF '          allow: ["$gostd", "example.com/x/main$", "example.com/x/main/"]' <<<"$mainrule" \
   && grep -qxF '          files: ["$all", "!${base-path}/main/**"]' "$T/main.yml" \
@@ -159,6 +158,13 @@ if command -v go >/dev/null 2>&1; then
   printf '{"module": "example.com/real"}\n' >"$T/mm.json"
   python3 -I "$GEN" "$KIT" "$T/mm" "$T/mm.json" >/dev/null 2>&1 \
     && ok "a contract module equal to go.mod's is accepted" || bad "a contract module equal to go.mod's is accepted" "refused"
+  # a relative PATH entry means the caller's directory, not the empty one go runs in
+  mkdir -p "$T/relpath/rel/bin"
+  printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v go)" >"$T/relpath/rel/bin/go"; chmod +x "$T/relpath/rel/bin/go"
+  printf 'module example.com/real\n' >"$T/relpath/go.mod"
+  rc=0; out="$(cd "$T/relpath" && PATH=rel/bin "$(command -v python3)" -I "$GEN" --module go.mod 2>&1)" || rc=$?
+  [ "$rc" = 0 ] && [ "$out" = example.com/real ] \
+    && ok "go.mod: a go found through a relative PATH entry is run" || bad "go.mod: a go found through a relative PATH entry is run" "exit $rc: $out"
 else
   echo "SKIP go.mod parsing cases — go is not on PATH"
 fi

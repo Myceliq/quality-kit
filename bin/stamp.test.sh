@@ -723,10 +723,6 @@ fi
 # --- the go profile -----------------------------------------------------------
 # shellcheck source=go/PINS
 . "$DIR/../go/PINS"
-# the profile reads go.mod with the go command, so these cases need go (the CI job installs it)
-if ! command -v go >/dev/null 2>&1; then
-  echo "SKIP go profile stamp cases — go is not on PATH"
-else
 # nogo_path: a PATH with the tools the scripts use and no go, to prove the go profile refuses without it
 nogo_path() {
   local d t p; d="$(mktemp -d)"
@@ -736,8 +732,6 @@ nogo_path() {
   done
   echo "$d"
 }
-# the exact spelling of a lowercase makefile can only differ from Makefile on a case-sensitive volume
-CI_FS=0; PROBE="$(mktemp -d)"; : > "$PROBE/aB"; [ -e "$PROBE/Ab" ] && CI_FS=1
 # mk_go_repo [<toolchain line>] [<go version>] — a committed module with one package, no Go
 # binary needed. The go line defaults to the pin's language version, below its toolchain.
 mk_go_repo() {
@@ -750,6 +744,56 @@ mk_go_repo() {
     && git -c user.name=test -c user.email=test@test.local commit -q -m init)
   echo "$r"
 }
+go_refused() { # <name> <repo> <needle>
+  local rc=0 out; out="$(bash "$S" "$2" --profile go 2>&1)" || rc=$?
+  if [ "$rc" != 0 ] && echo "$out" | grep -qF -- "$3" && [ ! -e "$2/.quality-kit.json" ] && [ ! -e "$2/.golangci.yml" ]; then
+    ok "$1"
+  else
+    bad "$1" "rc=$rc $out"
+  fi
+}
+# no go on PATH: refuse, never parse go.mod by hand
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; NG="$(nogo_path)"
+rc=0; out="$(PATH="$NG" bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 78 ] && echo "$out" | grep -q "go is not on PATH" && [ ! -e "$R/.quality-kit.json" ] \
+  && ok "go: stamp refuses, writing nothing, when go is not on PATH" || bad "go: stamp refuses, writing nothing, when go is not on PATH" "rc=$rc $out"
+# --- go: make fuzz discovers every Fuzz target in every package -------------
+# A fake `go` on PATH prints a canned `go test -list` and records each -fuzz call, so nothing
+# fuzzes here. Two targets in one package, none in a second, one in a third, and a Test name
+# that is not a Fuzz target.
+FZ="$(mktemp -d)"; mkdir -p "$FZ/bin"
+cp "$DIR/../go/Makefile.quality" "$FZ/Makefile"
+cat > "$FZ/bin/go" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *" -list "*)
+    [ -z "${FAKE_LIST_FAIL:-}" ] || { echo "# example.com/fz/c: build failed"; exit 1; }
+    printf 'FuzzOne\nFuzzTwo\nok  \texample.com/fz/a\t0.004s\n?   \texample.com/fz/b\t[no test files]\nFuzzThree\nok  \texample.com/fz/c\t0.003s\nok  \texample.com/fz/d\t0.002s\n' ;;
+  *" -fuzz="*) echo "$*" >> "$FAKE_LOG"; [ -z "${FAKE_FUZZ_FAIL:-}" ] || exit 1 ;;
+  *) echo "unexpected go $*" >&2; exit 2 ;;
+esac
+SH
+chmod +x "$FZ/bin/go"
+fz() { (cd "$FZ" && : > "$FZ/log" && PATH="$FZ/bin:$PATH" FAKE_LOG="$FZ/log" make fuzz FUZZTIME=7s "$@" 2>&1); }
+rc=0; out="$(fz)" || rc=$?
+want="test -run ^\$ -fuzz=^FuzzOne\$ -fuzztime=7s example.com/fz/a
+test -run ^\$ -fuzz=^FuzzTwo\$ -fuzztime=7s example.com/fz/a
+test -run ^\$ -fuzz=^FuzzThree\$ -fuzztime=7s example.com/fz/c"
+[ "$rc" = 0 ] && [ "$(cat "$FZ/log")" = "$want" ] \
+  && ok "go: make fuzz runs each Fuzz target in its own package, one at a time" \
+  || bad "go: make fuzz runs each Fuzz target in its own package, one at a time" "rc=$rc $out | log: $(cat "$FZ/log")"
+rc=0; out="$(FAKE_LIST_FAIL=1 fz)" || rc=$?
+[ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && echo "$out" | grep -q 'build failed' \
+  && ok "go: make fuzz fails when the target listing fails" || bad "go: make fuzz fails when the target listing fails" "rc=$rc $out"
+rc=0; out="$(FAKE_FUZZ_FAIL=1 fz)" || rc=$?
+[ "$rc" != 0 ] && [ "$(wc -l < "$FZ/log")" = 1 ] \
+  && ok "go: make fuzz stops at the first failing target" || bad "go: make fuzz stops at the first failing target" "rc=$rc $out | log: $(cat "$FZ/log")"
+rm -r "$FZ"
+
+# the profile reads go.mod with the go command, so these cases need go (the CI job installs it)
+if ! command -v go >/dev/null 2>&1; then
+  echo "SKIP go profile stamp cases — go is not on PATH"
+else
 GOR="$(mk_go_repo "toolchain go$GO_VERSION")"
 rc=0; out="$(bash "$S" "$GOR" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && ok "go: stamp succeeds on a module with the pinned toolchain" || bad "go: stamp succeeds on a module with the pinned toolchain" "rc=$rc $out"
@@ -795,14 +839,6 @@ python3 -I "$DIR/go-config.py" "$DIR/.." "$GOR" > "$GOR.want" 2>&1 || true
 
 # Refusals, each before any file is written: the toolchain line is what pins every module to
 # the Go the profile's tools are built for.
-go_refused() { # <name> <repo> <needle>
-  local rc=0 out; out="$(bash "$S" "$2" --profile go 2>&1)" || rc=$?
-  if [ "$rc" != 0 ] && echo "$out" | grep -qF -- "$3" && [ ! -e "$2/.quality-kit.json" ] && [ ! -e "$2/.golangci.yml" ]; then
-    ok "$1"
-  else
-    bad "$1" "rc=$rc $out"
-  fi
-}
 go_refused "go: a wrong toolchain line is refused" "$(mk_go_repo 'toolchain go1.23.0')" "toolchain go$GO_VERSION"
 go_refused "go: a toolchain line with a suffix is refused" "$(mk_go_repo "toolchain go$GO_VERSION.1")" "toolchain go$GO_VERSION"
 # not a Go version at all: go's own parser rejects it
@@ -844,35 +880,30 @@ R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '// a comment\xe2\x80\xa8mod
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && grep -q '"module": "example.com/gofix"' "$R/.quality/go-contract.json" \
   && ok "go: a Unicode line separator inside a // comment hides nothing" || bad "go: a Unicode line separator inside a // comment hides nothing" "rc=$rc $out"
-# no go on PATH: refuse, never parse go.mod by hand
-R="$(mk_go_repo "toolchain go$GO_VERSION")"; NG="$(nogo_path)"
-rc=0; out="$(PATH="$NG" bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 78 ] && echo "$out" | grep -q "go is not on PATH" && [ ! -e "$R/.quality-kit.json" ] \
-  && ok "go: stamp refuses, writing nothing, when go is not on PATH" || bad "go: stamp refuses, writing nothing, when go is not on PATH" "rc=$rc $out"
-# make runs GNUmakefile, then makefile, before Makefile
-for mf in GNUmakefile makefile; do
-  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'validate: ; true\n' > "$R/$mf"
-  go_refused "go: a $mf without the include is refused" "$R" "$mf takes precedence"
-  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile-quality\n' > "$R/$mf"
-  go_refused "go: a $mf with a near-miss include (Makefile-quality) is refused" "$R" "$mf takes precedence"
-  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile.quality\n' > "$R/$mf"
-  rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
-  [ "$rc" = 0 ] && ok "go: a $mf that includes Makefile.quality is accepted" || bad "go: a $mf that includes Makefile.quality is accepted" "rc=$rc $out"
+# the root makefile is exactly Makefile: make runs GNUmakefile, else makefile, else Makefile, and on a
+# case-insensitive volume a lowercase makefile is the Makefile, so none of them may sit beside it
+for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"
+  if [ -e "$R/$entry" ]; then echo "SKIP go: $entry beside Makefile is refused — this volume treats it as the Makefile"; continue; fi
+  printf 'include Makefile.quality\n' > "$R/$entry"
+  go_refused "go: a $entry beside Makefile is refused" "$R" "spelled exactly Makefile; rename or remove $entry"
 done
-# make runs only the first that exists: an unused lowercase makefile beside a good GNUmakefile is fine
-R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile.quality\n' > "$R/GNUmakefile"; printf 'validate: ; true\n' > "$R/makefile"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/GNUmakefile"
+go_refused "go: a GNUmakefile with no Makefile is refused" "$R" "rename or remove GNUmakefile"
+# a symlinked repo root is followed
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/GNUmakefile"; L="$(mktemp -d)/link"; ln -s "$R" "$L"
+rc=0; out="$(bash "$S" "$L" --profile go 2>&1)" || rc=$?
+[ "$rc" = 78 ] && echo "$out" | grep -qF "rename or remove GNUmakefile" && [ ! -e "$R/.quality-kit.json" ] \
+  && ok "go: a stray GNUmakefile in a symlinked repo root is refused" || bad "go: a stray GNUmakefile in a symlinked repo root is refused" "rc=$rc $out"
+# a checkout directory named makefile is not an entry of the root
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
+rc=0; out="$(bash "$S" "$P/makefile" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && ok "go: a repo checked out in a directory named makefile is stamped" || bad "go: a repo checked out in a directory named makefile is stamped" "rc=$rc $out"
+# the include line is matched whole: a near-miss in the Makefile does not stop the stamp adding the real one
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile-quality\n' > "$R/Makefile"
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 0 ] && ok "go: an unused makefile beside a GNUmakefile that includes the kit is accepted" || bad "go: an unused makefile beside a GNUmakefile that includes the kit is accepted" "rc=$rc $out"
-# a lowercase makefile is a directory entry of its own, never "the Makefile": a symlink to an
-# include-less Makefile is still refused (the exact entry is what make selects), and a plain Makefile
-# without one is not mistaken for it
-if [ "$CI_FS" = 0 ]; then
-  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"; ln -s Makefile "$R/makefile"
-  go_refused "go: a makefile symlinked to an include-less Makefile is refused" "$R" "makefile takes precedence"
-fi
-R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"
-rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 0 ] && ok "go: an ordinary Makefile without the include is stamped, not refused" || bad "go: an ordinary Makefile without the include is stamped, not refused" "rc=$rc $out"
+[ "$rc" = 0 ] && grep -Fqx 'include Makefile.quality' "$R/Makefile" \
+  && ok "go: a near-miss include in the Makefile does not stand in for the real one" || bad "go: a near-miss include in the Makefile does not stand in for the real one" "rc=$rc $out"
 # an older language version brings back per-loop variables and pre-1.23 timers
 go_refused "go: a go line of an older major.minor (go 1.22) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.22)" "must be go ${GO_VERSION%.*}"
 # a godebug directive can bring back old runtime behaviour, in either syntax
@@ -899,39 +930,6 @@ rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
   && [ ! -e "$R/.quality-kit.json" ] && [ ! -e "$R/.golangci.yml" ] \
   && ok "go: a contract go-config.py refuses is refused with exit 78, nothing written" \
   || bad "go: a contract go-config.py refuses is refused with exit 78, nothing written" "rc=$rc $out"
-
-# --- go: make fuzz discovers every Fuzz target in every package -------------
-# A fake `go` on PATH prints a canned `go test -list` and records each -fuzz call, so nothing
-# fuzzes here. Two targets in one package, none in a second, one in a third, and a Test name
-# that is not a Fuzz target.
-FZ="$(mktemp -d)"; mkdir -p "$FZ/bin"
-cp "$DIR/../go/Makefile.quality" "$FZ/Makefile"
-cat > "$FZ/bin/go" <<'SH'
-#!/usr/bin/env bash
-case " $* " in
-  *" -list "*)
-    [ -z "${FAKE_LIST_FAIL:-}" ] || { echo "# example.com/fz/c: build failed"; exit 1; }
-    printf 'FuzzOne\nFuzzTwo\nok  \texample.com/fz/a\t0.004s\n?   \texample.com/fz/b\t[no test files]\nFuzzThree\nok  \texample.com/fz/c\t0.003s\nok  \texample.com/fz/d\t0.002s\n' ;;
-  *" -fuzz="*) echo "$*" >> "$FAKE_LOG"; [ -z "${FAKE_FUZZ_FAIL:-}" ] || exit 1 ;;
-  *) echo "unexpected go $*" >&2; exit 2 ;;
-esac
-SH
-chmod +x "$FZ/bin/go"
-fz() { (cd "$FZ" && : > "$FZ/log" && PATH="$FZ/bin:$PATH" FAKE_LOG="$FZ/log" make fuzz FUZZTIME=7s "$@" 2>&1); }
-rc=0; out="$(fz)" || rc=$?
-want="test -run ^\$ -fuzz=^FuzzOne\$ -fuzztime=7s example.com/fz/a
-test -run ^\$ -fuzz=^FuzzTwo\$ -fuzztime=7s example.com/fz/a
-test -run ^\$ -fuzz=^FuzzThree\$ -fuzztime=7s example.com/fz/c"
-[ "$rc" = 0 ] && [ "$(cat "$FZ/log")" = "$want" ] \
-  && ok "go: make fuzz runs each Fuzz target in its own package, one at a time" \
-  || bad "go: make fuzz runs each Fuzz target in its own package, one at a time" "rc=$rc $out | log: $(cat "$FZ/log")"
-rc=0; out="$(FAKE_LIST_FAIL=1 fz)" || rc=$?
-[ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && echo "$out" | grep -q 'build failed' \
-  && ok "go: make fuzz fails when the target listing fails" || bad "go: make fuzz fails when the target listing fails" "rc=$rc $out"
-rc=0; out="$(FAKE_FUZZ_FAIL=1 fz)" || rc=$?
-[ "$rc" != 0 ] && [ "$(wc -l < "$FZ/log")" = 1 ] \
-  && ok "go: make fuzz stops at the first failing target" || bad "go: make fuzz stops at the first failing target" "rc=$rc $out | log: $(cat "$FZ/log")"
-rm -r "$FZ"
 
 # --- go: `make validate` passes on a freshly stamped module, with the pinned tools ---
 # Heavy (compiles, lints, fetches the vulnerability database), so it runs under nice and only

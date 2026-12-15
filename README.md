@@ -851,6 +851,15 @@ check reports one. The kit reads `go.mod` with the go command itself
 wherever `stamp.sh` and `check-drift.sh` run for this profile: with no go, the
 stamp refuses (exit 78) and the drift check reports DRIFT, "go is not on PATH".
 
+**The root makefile is exactly `Makefile`.** make runs `GNUmakefile`, else
+`makefile`, else `Makefile`, and on a case-insensitive volume a lowercase
+`makefile` is the same file as `Makefile`. Rather than emulate that search, the
+profile asks for one spelling: if the repo root holds any entry that is
+`makefile` or `GNUmakefile` in any case and is not exactly `Makefile`, the stamp
+refuses (exit 78) and the drift check reports DRIFT ("rename or remove <entry>").
+Only the root's children are looked at, so a checkout directory named `makefile`
+is fine.
+
 **Targets** (`Makefile.quality`):
 
 - `format` runs gofumpt then goimports. `format-check` fails, listing the files.

@@ -1734,8 +1734,6 @@ nogo_path() {
   done
   echo "$d"
 }
-# the exact spelling of a lowercase makefile can only differ from Makefile on a case-sensitive volume
-CI_FS=0; PROBE="$(mktemp -d)"; : > "$PROBE/aB"; [ -e "$PROBE/Ab" ] && CI_FS=1
 # shellcheck source=go/PINS
 . "$KITROOT/go/PINS"
 fresh_go() { # stamped go-profile fixture: a module on the pinned toolchain, one package, no
@@ -1791,28 +1789,25 @@ rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$SNAP" 2>&1)" || rc=$
 if [ "$rc" != 0 ] && drift_has "$out" "sub/go.mod is a second Go module root"; then ok "go: a nested go.mod is drift in the gate's snapshot too"; else bad "go: a nested go.mod is drift in the gate's snapshot too" "rc=$rc $out"; fi
 R="$(fresh_go)"; sed -i 's|^module .*|module example.com/renamed|' "$R/go.mod"
 go_drift "go: a contract module that is not go.mod's is drift" "$R" "refused by go-config.py"
-for mf in GNUmakefile makefile; do
-  [ "$mf" = makefile ] && [ "$CI_FS" = 1 ] && continue # would overwrite the Makefile
-  R="$(fresh_go)"; printf 'validate: ; true\n' > "$R/$mf"
-  go_drift "go: a $mf without the include is drift" "$R" "$mf takes precedence"
-  R="$(fresh_go)"; printf 'include Makefile.quality\n' > "$R/$mf"
-  gate "$R"; chk "go: a $mf that includes Makefile.quality is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
-  R="$(fresh_go)"; printf 'include Makefile-quality\n' > "$R/$mf"
-  go_drift "go: a $mf with a near-miss include (Makefile-quality) is drift" "$R" "$mf takes precedence"
+# the root makefile is exactly Makefile: make runs GNUmakefile, else makefile, else Makefile, and on a
+# case-insensitive volume a lowercase makefile is the Makefile, so none of them may sit beside it
+for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
+  R="$(fresh_go)"
+  if [ -e "$R/$entry" ]; then echo "SKIP go: $entry beside Makefile is drift — this volume treats it as the Makefile"; continue; fi
+  printf 'include Makefile.quality\n' > "$R/$entry"
+  go_drift "go: a $entry beside Makefile is drift" "$R" "spelled exactly Makefile; rename or remove $entry"
 done
-# make runs only the first that exists: an unused lowercase makefile beside a good GNUmakefile is clean
-R="$(fresh_go)"; printf 'include Makefile.quality\n' > "$R/GNUmakefile"
-[ "$CI_FS" = 1 ] || printf 'validate: ; true\n' > "$R/makefile"
-gate "$R"; chk "go: an unused makefile beside a GNUmakefile that includes the kit is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
-# a lowercase makefile is a directory entry of its own: a symlink to a Makefile without the include
-# is what make selects, so it is reported as taking precedence; a plain Makefile without it is only
-# the root Makefile's own missing include
-if [ "$CI_FS" = 0 ]; then
-  R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"; ln -s Makefile "$R/makefile"
-  go_drift "go: a makefile symlinked to an include-less Makefile is drift" "$R" "makefile takes precedence"
-fi
+# a symlinked repo root is followed
+R="$(fresh_go)"; printf 'all: ;\n' > "$R/GNUmakefile"; L="$(mktemp -d)/link"; ln -s "$R" "$L"
+go_drift "go: a stray GNUmakefile in a symlinked repo root is drift" "$L" "rename or remove GNUmakefile"
+# a checkout directory named makefile is not an entry of the root
+R="$(fresh_go)"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
+gate "$P/makefile"; chk "go: a repo checked out in a directory named makefile is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+# a Makefile without the include is only the root Makefile's own drift
 R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"
-gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift, not precedence" eval '[ "$rc" != 0 ] && drift_has "$out" "root Makefile no longer includes" && ! echo "$out" | grep -q "takes precedence"'
+gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift" eval '[ "$rc" != 0 ] && drift_has "$out" "root Makefile no longer includes" && ! echo "$out" | grep -q "spelled exactly"'
+R="$(fresh_go)"; printf 'include Makefile-quality\n' > "$R/Makefile"
+go_drift "go: a near-miss include in the Makefile is drift" "$R" "root Makefile no longer includes"
 # no go on PATH: DRIFT with the reason, never a hand-parsed go.mod
 R="$(fresh_go)"; NG="$(nogo_path)"
 rc=0; out="$(PATH="$NG" KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?

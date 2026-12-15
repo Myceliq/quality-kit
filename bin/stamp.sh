@@ -237,19 +237,8 @@ fi
 #        another toolchain lints and tests against a Go the profile was never checked with.
 if [ "$PROFILE" = go ]; then
   bash "$KIT/bin/go-toolchain.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
-  # make runs GNUmakefile, else makefile, else Makefile: a higher-precedence one that does not include
-  # Makefile.quality leaves `make validate` running something else.
-  # Only the first that exists runs. "Exists" is the exact spelling as a directory entry: on a
-  # case-insensitive filesystem `-e makefile` is also true for the Makefile, which find -name is not.
-  # A lowercase-only makefile is therefore refused below, never silently written through as Makefile.
-  for mf in GNUmakefile makefile; do
-    [ -n "$(find "$REPO" -maxdepth 1 -name "$mf" -print -quit)" ] || continue
-    if ! grep -Fqx 'include Makefile.quality' "$REPO/$mf"; then
-      echo "$mf takes precedence over Makefile and does not include Makefile.quality — add the line \`include Makefile.quality\` to it (or rename it to Makefile), then re-stamp." >&2
-      exit 78
-    fi
-    break
-  done
+  # the root makefile is exactly Makefile (bin/go-makefile.sh says why)
+  bash "$KIT/bin/go-makefile.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix the makefile, then re-stamp." >&2; exit 78; }
   # The contract is repo-owned (which package may import which), and a re-stamp renders from
   # the repo's own. A first stamp writes the kit's skeleton with go.mod's module path filled in:
   # with an empty module the generated depguard rules let a package import nothing of its own

@@ -129,16 +129,8 @@ elif [ "$PROFILE" = go ]; then
     done < <(python3 -I -c 'import json,sys
 for s in json.load(open(sys.argv[1])).get("systems", {}): print(s)' "$REPO/.quality/go-contract.json" 2>/dev/null || true)
   fi
-  # make runs GNUmakefile, else makefile, else Makefile
-  # Only the first that exists runs. "Exists" is the exact spelling as a directory entry: on a
-  # case-insensitive filesystem `-e makefile` is also true for the Makefile, which find -name is not.
-  for mf in GNUmakefile makefile; do
-    [ -n "$(find "$REPO" -maxdepth 1 -name "$mf" -print -quit)" ] || continue
-    if ! grep -Fqx 'include Makefile.quality' "$REPO/$mf"; then
-      err "$mf takes precedence over Makefile and does not include Makefile.quality — make validate would run it instead of the kit's targets; add the include line to it, or rename it"
-    fi
-    break
-  done
+  # the root makefile is exactly Makefile (bin/go-makefile.sh says why)
+  GOMK_WHY="$(bash "$KIT/bin/go-makefile.sh" "$REPO" 2>&1)" || err "$GOMK_WHY"
   same go/Makefile.quality Makefile.quality
   grep -Fqx 'include Makefile.quality' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"

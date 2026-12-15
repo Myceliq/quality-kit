@@ -22,6 +22,7 @@ every other file and allows $gostd, the whole module and the modules.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,13 +98,14 @@ def gomod(path):
     separators, and a disagreement is a way to name a module the build never sees. Run from an
     empty directory with the toolchain pinned local, so nothing is downloaded and no workspace or
     module in the caller's tree is read. A missing go or an unparseable go.mod is a refusal."""
+    # resolved here, in the caller's directory: a relative PATH entry means something else from the empty one
+    exe = shutil.which("go")
+    if exe is None:
+        die("go is not on PATH — the go profile reads go.mod with go itself (go mod edit -json), never by hand; "
+            "install the Go in go/PINS, or put it on PATH")
     with tempfile.TemporaryDirectory() as cwd:
-        try:
-            p = subprocess.run(["go", "mod", "edit", "-json", os.path.abspath(path)], cwd=cwd, capture_output=True,
-                               text=True, check=False, env={**os.environ, "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": "off"})
-        except FileNotFoundError:
-            die("go is not on PATH — the go profile reads go.mod with go itself (go mod edit -json), never by hand; "
-                "install the Go in go/PINS, or put it on PATH")
+        p = subprocess.run([os.path.abspath(exe), "mod", "edit", "-json", os.path.abspath(path)], cwd=cwd, capture_output=True,
+                           text=True, check=False, env={**os.environ, "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": "off"})
     if p.returncode != 0:
         die(f"go cannot parse {path}: {p.stderr.strip()}")
     try:
