@@ -239,14 +239,16 @@ if [ "$PROFILE" = go ]; then
   bash "$KIT/bin/go-toolchain.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
   # the root makefile is exactly Makefile (bin/go-makefile.sh says why)
   bash "$KIT/bin/go-makefile.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix the makefile, then re-stamp." >&2; exit 78; }
-  # The root Makefile is the kit's (go/Makefile.root says why). A symlink or other non-regular entry
-  # is refused even with --force: writing through one would land outside the checkout. A regular
-  # Makefile that is not the kit's holds the repo's own rules, which --force alone may replace.
-  if [ -L "$REPO/Makefile" ] || { [ -e "$REPO/Makefile" ] && [ ! -f "$REPO/Makefile" ]; }; then
-    echo "Refusing to stamp the go profile: the root Makefile is a symlink or not a regular file; delete it, then re-stamp." >&2
-    exit 78
+  # The root Makefile is the kit's (go/Makefile.root says why; go-makefile.sh above refused a symlinked
+  # or non-regular one, even with --force, since writing through it would land outside the checkout).
+  # One that is neither this kit's nor byte-for-byte what the last stamp recorded in the manifest (an
+  # earlier kit's, upgraded here) holds the repo's own rules, which only --force may replace.
+  GOMK_STAMPED=0
+  if [ -f "$REPO/.quality/manifest.sha256" ] && [ -f "$REPO/Makefile" ] \
+     && grep -qxF "$(cd "$REPO" && sha256sum Makefile)" "$REPO/.quality/manifest.sha256"; then
+    GOMK_STAMPED=1
   fi
-  if [ -e "$REPO/Makefile" ] && [ "$FORCE" -ne 1 ] && ! cmp -s "$KIT/go/Makefile.root" "$REPO/Makefile"; then
+  if [ -e "$REPO/Makefile" ] && [ "$FORCE" -ne 1 ] && [ "$GOMK_STAMPED" = 0 ] && ! cmp -s "$KIT/go/Makefile.root" "$REPO/Makefile"; then
     echo "Refusing to stamp the go profile: the go profile owns the root Makefile (one line, include Makefile.quality), so make validate runs exactly the kit's recipes. Move this Makefile's own rules to another file (run them with make -f <file>), then delete it and re-stamp, or re-stamp with --force to replace it." >&2
     exit 78
   fi

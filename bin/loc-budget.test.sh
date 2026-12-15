@@ -824,6 +824,47 @@ package p
 // fmt formats
 import "fmt"
 EOF
+# the other forms of the import, each with a 2-line preamble the line before it
+gocase "a cgo preamble before a grouped \"C\" spec counts" 6 <<'EOF'
+package p
+import (
+// #include <stdlib.h>
+// int two(void) { return 2; }
+"C"
+)
+EOF
+gocase "a cgo preamble before import /* c */ \"C\" counts" 4 <<'EOF'
+package p
+// #include <stdlib.h>
+// int two(void) { return 2; }
+import /* c */ "C"
+EOF
+gocase "a cgo preamble before a raw-string import of C counts" 4 <<'EOF'
+package p
+// #include <stdlib.h>
+// int two(void) { return 2; }
+import `C`
+EOF
+gocase "a cgo preamble closed on the import line counts" 4 <<'EOF'
+package p
+/* #include <stdlib.h>
+int two(void) { return 2; }
+*/ import "C"
+EOF
+gocase "a cgo preamble before import \"C\"; counts" 4 <<'EOF'
+package p
+// #include <stdlib.h>
+// int two(void) { return 2; }
+import "C";
+EOF
+# a comment before another spec in the same group is documentation
+gocase "a comment before a grouped \"fmt\" spec is free" 4 <<'EOF'
+package p
+import (
+// fmt formats
+"fmt"
+)
+EOF
 
 # --- FACTORY_GATE short-circuits before any measurement (#15) ---
 # The factory's gate mounts a content snapshot with no .git, so `git ls-files` fails

@@ -26,7 +26,9 @@ Rules (the drift check enforces these in any repo that wires it into its CI):
   a second makefile run with `make -f`), and `.quality/` except the repo-owned
   `.quality/go-contract.json`. Change the kit at github.com/Myceliq/quality-kit
   and re-stamp instead.
-- Every golangci-lint linter is on. The only exception mechanism is a
+- Every golangci-lint linter is on, bar three deprecated duplicates (`exhaustruct`,
+  `wsl`, `gomodguard`) whose successors (`exhaustruct_v5`, `wsl_v5`,
+  `gomodguard_v2`) are on. The only exception mechanism is a
   `//nolint:<linter> // <reason>`, never a config edit. Put it on the offending
   line: on a declaration (a `func`, `type` or `var`) golangci-lint applies it to
   the whole declaration. Each one is counted: a genuinely needed one = bump
@@ -34,8 +36,8 @@ Rules (the drift check enforces these in any repo that wires it into its CI):
   or `ignoreOverrides` entries on this profile, and the drift check refuses them.
 - Import boundaries live in `.quality/go-contract.json` (`module`, `systems` with
   `may_import`, `modules` with a reason each). An allowed module does not cover a
-  separate module under its path (`.../service/s3` beside `.../aws-sdk-go-v2`): list
-  that one too. `.golangci.yml` is generated from the contract, the kit and
+  separate module under its path (`.../service/s3` beside `.../aws-sdk-go-v2`), nor
+  one under this module's own path: list that one too. `.golangci.yml` is generated from the contract, the kit and
   `go.mod`'s requirements: change the contract or `go.mod`, then re-stamp, never
   the YAML.
 - Bound every read: `io.ReadAll(io.LimitReader(r, n))` on one line, or `io.CopyN`;

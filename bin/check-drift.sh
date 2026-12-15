@@ -116,9 +116,9 @@ elif [ "$PROFILE" = go ]; then
   # A nested go.mod makes its subtree a different module, which `./...` from the root, golangci-lint
   # and govulncheck all skip; a go.work does the same across modules. Only the root go.mod may exist.
   # The files come from the working tree make validate runs on, never from git: an untracked, ignored
-  # go.mod is invisible to git and still honoured by go. The walk skips what go's ./... skips (a
-  # directory named testdata, or starting with . or _), and node_modules, never Go code of the repo's.
-  GOMODS="$(cd "$REPO" && find . -mindepth 1 \( -type d \( -name '.*' -o -name '_*' -o -name testdata -o -name node_modules \) \) -prune \
+  # go.mod is invisible to git and still honoured by go. The walk skips exactly what go's ./... skips:
+  # a directory named testdata, or starting with . or _ (node_modules is not among them).
+  GOMODS="$(cd "$REPO" && find . -mindepth 1 \( -type d \( -name '.*' -o -name '_*' -o -name testdata \) \) -prune \
     -o \( -name go.mod -o -name go.work \) \( -type f -o -type l \) -print | sed 's|^\./||' | sort)" || err "cannot list go.mod files in $REPO"
   while IFS= read -r f; do
     [ -n "$f" ] && [ "$f" != go.mod ] && err "$f is a second Go module root — a nested go.mod or a go.work takes its tree outside make lint, test and vuln; delete it and keep one go.mod at the repo root"

@@ -959,11 +959,23 @@ done
 rc=0; out="$(bash "$S" "$R" --profile go --force 2>&1)" || rc=$?
 [ "$rc" = 0 ] && cmp -s "$DIR/../go/Makefile.root" "$R/Makefile" \
   && ok "go: --force replaces a repo-owned root Makefile with the kit's" || bad "go: --force replaces a repo-owned root Makefile with the kit's" "rc=$rc $out"
+# A Makefile an earlier kit stamped (its bytes recorded in the manifest) upgrades without --force; the
+# same file edited after that stamp is the repo's own and is refused.
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; bash "$S" "$R" --profile go >/dev/null 2>&1
+printf '# an earlier kit\ninclude Makefile.quality\n' > "$R/Makefile"
+(cd "$R" && sed -i "/  Makefile\$/d" .quality/manifest.sha256 && sha256sum Makefile >> .quality/manifest.sha256)
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && cmp -s "$DIR/../go/Makefile.root" "$R/Makefile" \
+  && ok "go: an earlier kit's stamped Makefile upgrades without --force" || bad "go: an earlier kit's stamped Makefile upgrades without --force" "rc=$rc $out"
+printf 'lint: ; @true\n' >> "$R/Makefile"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 78 ] && echo "$out" | grep -qF "the go profile owns the root Makefile" \
+  && ok "go: a stamped Makefile edited since is refused" || bad "go: a stamped Makefile edited since is refused" "rc=$rc $out"
 # a symlinked Makefile is refused even with --force, and its target is not written
 for f in "" --force; do
   R="$(mk_go_repo "toolchain go$GO_VERSION")"; OUT="$(mktemp -d)"; printf 'all: ;\n' > "$OUT/target"; ln -s "$OUT/target" "$R/Makefile"
   rc=0; out="$(bash "$S" "$R" --profile go $f 2>&1)" || rc=$?
-  [ "$rc" = 78 ] && echo "$out" | grep -qF "root Makefile is a symlink" && [ "$(cat "$OUT/target")" = 'all: ;' ] \
+  [ "$rc" = 78 ] && echo "$out" | grep -qF "root Makefile to be a regular file, not a symlink" && [ "$(cat "$OUT/target")" = 'all: ;' ] \
     && [ ! -e "$R/.quality-kit.json" ] \
     && ok "go: a symlinked root Makefile is refused${f:+ with $f}, its target untouched" || bad "go: a symlinked root Makefile is refused${f:+ with $f}, its target untouched" "rc=$rc $out"
 done
@@ -1026,7 +1038,7 @@ rm -r "$RF"
 # --- go: `make validate` passes on a freshly stamped module, with the pinned tools ---
 # Heavy (compiles, lints, fetches the vulnerability database), so it runs under nice and only
 # with every pinned tool on PATH (golangci-lint may come from GOLANGCI_BIN, as in CI). Without
-# them it SKIPs loudly rather than passing.
+# them it FAILs, or SKIPs under the explicit KIT_SELFTEST_NO_TOOLCHAIN opt-out (go/toolchain-test.sh).
 GOT="$(mktemp -d)"; mkdir -p "$GOT/bin"
 if [ -n "${GOLANGCI_BIN:-}" ] && GLB="$(command -v "$GOLANGCI_BIN")"; then
   case "$GLB" in /*) ;; *) GLB="$PWD/$GLB" ;; esac

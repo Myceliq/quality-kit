@@ -595,7 +595,12 @@ def js_lines(lines, is_jsx=False):
     return counted
 
 
-GO_CGO_IMPORT = re.compile(r'\s*import\s+"C"\s*(//.*|/\*.*)?')
+# cgo's import of "C", read from a line's code with its comments blanked: a declaration of its own
+# (`import "C"`, `import /* c */ "C"`, ``import `C` ``, an optional `;`), or a spec line inside an
+# `import (` group
+GO_CGO_DECL = re.compile(r'import\s*("C"|`C`)\s*;?')
+GO_CGO_SPEC = re.compile(r'("C"|`C`)\s*;?')
+GO_IMPORT_GROUP = re.compile(r'import\s*\(')
 
 
 def go_lines(lines):
@@ -604,17 +609,19 @@ def go_lines(lines):
     or '/*' in it is code; '"' and "'" literals end at the line's end (Go has no
     multi-line ones) and honour a backslash. Block-comment and raw-string state
     carry across lines; a line is counted when any code char is seen on it.
-    The comment group right before `import "C"` is cgo's preamble, C source that
+    The comment group right before cgo's import of "C" is its preamble, C source
     cgo compiles, so its non-blank lines count: `pending` holds the comment-only
-    lines since the last code or blank line outside a comment.
+    lines since the last code or blank line outside a comment, and each line's
+    code (comments blanked) is matched against the import's forms.
     ponytail: no tokenizer, so a literal cut off by malformed source is closed
     at EOL; ambiguity counts, same as every other language here — a block
     comment left open at EOF gives its swallowed lines back, as js_lines does."""
     counted = swallowed = pending = 0
-    in_comment = in_raw = False
+    in_comment = in_raw = in_group = False
     for line in lines:
         starts_in_comment = in_comment
         has_code = in_raw
+        code = []
         quote = None
         i = 0
         while i < len(line):
@@ -627,18 +634,22 @@ def go_lines(lines):
                     i += 1
             elif in_raw:
                 in_raw = line[i] != "`"
+                code.append(line[i])
                 i += 1
             elif quote:
                 if line[i] == "\\":
+                    code.append(line[i:i + 2])
                     i += 2
                     continue
                 if line[i] == quote:
                     quote = None
+                code.append(line[i])
                 i += 1
             elif line.startswith("//", i):
                 break
             elif line.startswith("/*", i):
                 in_comment = True
+                code.append(" ")
                 i += 2
             else:
                 c = line[i]
@@ -648,11 +659,17 @@ def go_lines(lines):
                         in_raw = True
                     elif c in "\"'":
                         quote = c
+                code.append(c)
                 i += 1
         if has_code:
             counted += 1
-            if GO_CGO_IMPORT.fullmatch(line):
+            text = "".join(code).strip()
+            if GO_CGO_DECL.fullmatch(text) or (in_group and GO_CGO_SPEC.fullmatch(text)):
                 counted += pending
+            if GO_IMPORT_GROUP.fullmatch(text):
+                in_group = True
+            elif in_group and text.startswith(")"):
+                in_group = False
             pending = 0
         else:
             if line.strip():

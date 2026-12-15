@@ -13,9 +13,9 @@
 #       which must lint clean too. The config is bin/go-config.py's output for
 #       rule-fixtures/contract.json; a fixture's `place` file puts its halves in a subdir.
 # Usage: bash go/golangci-rules.test.sh     (GOLANGCI_BIN overrides the binary)
-# Exit:  0 all PASS, or a SKIP when golangci-lint or the pinned go is missing outside the kit's
-#        CI; 1 any FAIL, a missing tool under KIT_SELFTEST_REQUIRE_GO included
-#        (go/toolchain-test.sh); 2 golangci-lint is not the pin.
+# Exit:  0 all PASS, or a SKIP when golangci-lint or the pinned go is missing and
+#        KIT_SELFTEST_NO_TOOLCHAIN is set; 1 any FAIL, a missing tool without that opt-out
+#        included (go/toolchain-test.sh); 2 golangci-lint is not the pin.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=go/PINS
@@ -39,7 +39,7 @@ need_pin() {
 
 # A golangci-lint that is there but not the pin is refused (exit 2) wherever this runs. One that is not
 # there at all, or a go that is not the pin (golangci-lint loads packages with it), is go/toolchain-test.sh's
-# call: a FAIL in the kit's CI, a SKIP elsewhere.
+# call: a FAIL, or a SKIP under the explicit KIT_SELFTEST_NO_TOOLCHAIN opt-out.
 missing="$(go_missing go)"
 if [ -n "${GOLANGCI_BIN:-}" ]; then GL="$GOLANGCI_BIN"
 elif command -v golangci-lint >/dev/null 2>&1; then GL=golangci-lint

@@ -18,10 +18,13 @@ One depguard rule per system (its directory under the go.mod directory, recursiv
 nested in it) allows $gostd, its own packages, its may_import and the modules; a system nested under
 the system itself or under a may_import entry is denied unless listed in may_import. "<main>" covers
 every other file and allows $gostd, the whole module and the modules. Every rule denies a module that
-go.mod requires inside an allowed module's path but that the contract does not list: it is a module of
-its own (github.com/aws/aws-sdk-go-v2/service/s3 beside github.com/aws/aws-sdk-go-v2), which the
-allowed module's path prefix would otherwise let in without its own entry and reason.
-At most MAX_ENTRIES systems and MAX_ENTRIES modules: the rules repeat the module list per system.
+go.mod requires inside an allowed module's path, or inside the contract's own module, but that the
+contract does not list: it is a module of its own (github.com/aws/aws-sdk-go-v2/service/s3 beside
+github.com/aws/aws-sdk-go-v2), which the path prefix would otherwise let in without its own entry and
+reason. A modules entry inside the contract's own module is allowed only when go.mod requires it, so it
+is such a module of its own, never one of this module's packages.
+At most MAX_ENTRIES systems and MAX_ENTRIES modules, and at most MAX_BYTES of generated rules (the
+rules repeat the module list and the denied modules per system): over either, exit 2.
 """
 import json
 import os
@@ -36,6 +39,7 @@ MARKER = "# @depguard@"  # a line in the base config, alone, indented like the s
 TOP = {"module", "systems", "modules"}
 SYSTEM = {"may_import"}
 MAX_ENTRIES = 256  # ponytail: a fixed bound on systems and on modules, raise it when a real repo needs more
+MAX_BYTES = 16 << 20  # the generated depguard block; 256 systems x 256 modules is about 7 MiB
 CATCH_ALL = "<main>"  # the depguard rule for every file outside a system; not a valid PATH
 PATH = re.compile(r"^[A-Za-z0-9_.~-]+(/[A-Za-z0-9_.~-]+)*$")  # no glob, `$` or YAML-significant byte
 
@@ -51,7 +55,7 @@ def check_path(what, p):
     return p
 
 
-def load(path):
+def load(path, requires=frozenset()):
     try:
         with open(path, encoding="utf-8") as f:
             c = json.load(f)
@@ -91,11 +95,14 @@ def load(path):
         check_path("external module", name)
         # An allowed module covers its whole subtree, and the main rule allows the whole module:
         # a modules entry that is, contains or sits inside the module would let every system
-        # import every other and switch the system boundaries off.
-        if module and (name == module or module.startswith(name + "/") or name.startswith(module + "/")):
+        # import every other and switch the system boundaries off. One inside it that go.mod
+        # requires is a separately versioned module, not a package of this one, so it may be listed.
+        inside = module and name.startswith(module + "/") and name not in requires
+        if module and (name == module or module.startswith(name + "/") or inside):
             die(f"external module {name!r} is, contains or sits inside the contract's own module {module!r}: "
                 "an allowed module is a dependency outside this module, and allowing one of these would switch "
-                "off every system boundary — list the packages a system may import in its may_import instead")
+                "off every system boundary — list the packages a system may import in its may_import instead "
+                "(a module of its own under this path is allowed once go.mod requires it)")
         if not isinstance(reason, str) or not reason.strip():
             die(f"external module {name!r} needs a reason")
     return module, systems, modules
@@ -156,44 +163,47 @@ def pkgs(prefix):
 
 
 def render(module, systems, modules, requires=()):
+    """The depguard block, one line at a time (main() bounds the total)."""
     q = json.dumps
-    # required modules inside an allowed module's path that the contract does not list: denied everywhere
-    split = sorted(r for r in set(requires) - set(modules) if any(r.startswith(m + "/") for m in modules))
+    # required modules inside an allowed module's path, or inside this module's own, that the contract
+    # does not list: denied everywhere
+    prefixes = [*modules, *([module] if module else [])]
+    split = sorted(r for r in set(requires) - set(modules) if any(r.startswith(m + "/") for m in prefixes))
     split_deny = [(pk, f"module {r} is not in the contract's modules: it is a module of its own, "
-                   "not a package of the allowed module whose path it extends") for r in split for pk in pkgs(r)]
+                   "not a package of the module whose path it extends") for r in split for pk in pkgs(r)]
     ext = [m for name in sorted(modules) for m in pkgs(name)]
     own = lambda p: pkgs(f"{module}/{p}")  # noqa: E731
     names = sorted(systems)
     # ${base-path} is the go.mod directory (the base config sets relative-path-mode: gomod), so a
     # glob names a directory of THIS module, never a lookalike deeper in the tree or the checkout.
     where = lambda n: f"${{base-path}}/{n}/**"  # noqa: E731
-    rules = []
-    for n in names:
-        nested = [f"!{where(m)}" for m in names if m.startswith(n + "/")]
-        mi = sorted(set(systems[n].get("may_import", [])))
-        allow = ["$gostd", *own(n), *[x for p in mi for x in own(p)], *ext]
-        # An allowed prefix covers its whole subtree, nested systems included. A system under one
-        # that is not itself listed in may_import is denied; deny beats the shorter allow entry.
-        covered = [n, *mi]
-        deny = [m for m in names if m != n and m not in mi and any(m.startswith(c + "/") for c in covered)]
-        deny = [(pk, f"system {m} is not in may_import of {n}") for m in deny for pk in own(m)]
-        rules.append((n, [where(n), *nested], allow, deny + split_deny))
-    # a key no system can have: a system directory named main must not collide with the catch-all
-    rules.append((CATCH_ALL, ["$all", *[f"!{where(n)}" for n in names]],
-                  ["$gostd", *(pkgs(module) if module else []), *ext], split_deny))
-    out = ["    depguard:", "      rules:"]
-    for n, files, allow, deny in rules:
-        out += [
-            f"        {q(n)}:",
-            f"          files: [{', '.join(map(q, files))}]",
-            "          list-mode: strict",
-            f"          allow: [{', '.join(map(q, allow))}]",
-        ]
+    def rules():
+        for n in names:
+            nested = [f"!{where(m)}" for m in names if m.startswith(n + "/")]
+            mi = sorted(set(systems[n].get("may_import", [])))
+            allow = ["$gostd", *own(n), *[x for p in mi for x in own(p)], *ext]
+            # An allowed prefix covers its whole subtree, nested systems included. A system under one
+            # that is not itself listed in may_import is denied; deny beats the shorter allow entry.
+            covered = [n, *mi]
+            deny = [m for m in names if m != n and m not in mi and any(m.startswith(c + "/") for c in covered)]
+            deny = [(pk, f"system {m} is not in may_import of {n}") for m in deny for pk in own(m)]
+            yield n, [where(n), *nested], allow, deny + split_deny
+        # a key no system can have: a system directory named main must not collide with the catch-all
+        yield (CATCH_ALL, ["$all", *[f"!{where(n)}" for n in names]],
+               ["$gostd", *(pkgs(module) if module else []), *ext], split_deny)
+
+    yield "    depguard:"
+    yield "      rules:"
+    for n, files, allow, deny in rules():
+        yield f"        {q(n)}:"
+        yield f"          files: [{', '.join(map(q, files))}]"
+        yield "          list-mode: strict"
+        yield f"          allow: [{', '.join(map(q, allow))}]"
         if deny:
-            out.append("          deny:")
+            yield "          deny:"
             for pk, desc in deny:
-                out += [f"            - pkg: {q(pk)}", f"              desc: {q(desc)}"]
-    return out
+                yield f"            - pkg: {q(pk)}"
+                yield f"              desc: {q(desc)}"
 
 
 def main(argv):
@@ -219,20 +229,27 @@ def main(argv):
     hits = [i for i, line in enumerate(base) if line.strip() == MARKER]
     if len(hits) != 1:
         die(f"the base config needs exactly one {MARKER} line, found {len(hits)}")
-    loaded = load(contract)
     mod_path = os.path.join(repo, "go.mod")
-    requires = set()
+    d = None
     if os.path.lexists(mod_path):  # lexists: a dangling go.mod symlink is refused by gomod(), not skipped
         d = gomod(mod_path)
+    # every module go.mod requires, direct or indirect: render() denies the unlisted ones nested in a listed one
+    requires = frozenset(r.get("Path", "") for r in (d or {}).get("Require") or [])
+    loaded = load(contract, requires)
+    if d is not None:
         declared = (d.get("Module") or {}).get("Path", "")
         if not declared:
             die(f"{mod_path} declares no module")
         if declared != loaded[0]:
             die(f"the contract's module {loaded[0]!r} is not the go.mod's module {declared!r} — set \"module\" in {contract} "
                 "to the go.mod's path, then re-stamp")
-        # every module go.mod requires, direct or indirect: render() denies the unlisted ones nested in a listed one
-        requires = {r.get("Path", "") for r in d.get("Require") or []}
-    block = render(*loaded, requires)
+    block, size = [], 0
+    for line in render(*loaded, requires):
+        size += len(line) + 1
+        if size > MAX_BYTES:
+            die(f"the generated depguard rules exceed {MAX_BYTES} bytes — the contract's systems times its modules, "
+                "may_import lists and the modules go.mod requires under an allowed one; list fewer")
+        block.append(line)
     lines = ["# Generated by quality-kit bin/go-config.py from the go base config and the repo's", "# .quality/go-contract.json. Do not edit: change the contract and regenerate."]
     lines += base[: hits[0]] + block + base[hits[0] + 1 :]
     sys.stdout.write("\n".join(lines))

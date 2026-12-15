@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# What: check a go-profile repo's root makefile is the entry `Makefile`, spelled exactly, and that no
-#       GNUmakefile or makefile (any case) sits beside it.
+# What: check a go-profile repo's root makefile is the entry `Makefile`, spelled exactly, a regular
+#       file (no symlink), and that no GNUmakefile or makefile (any case) sits beside it.
 # Where: quality-kit/bin; run by stamp.sh (refuses) and check-drift.sh (DRIFT), so the writer and the
 #        gate cannot disagree.
 # Why:  make runs GNUmakefile, else makefile, else Makefile, so the kit's `include Makefile.quality`
@@ -25,4 +25,8 @@ except OSError as e:
 for name in sorted(names):
     if name.lower() in ("makefile", "gnumakefile") and name != "Makefile":
         sys.exit(f"the go profile needs the root makefile spelled exactly Makefile; rename or remove {name}")
+mk = os.path.join(repo, "Makefile")
+if os.path.islink(mk) or (os.path.lexists(mk) and not os.path.isfile(mk)):
+    sys.exit("the go profile needs the root Makefile to be a regular file, not a symlink or a directory "
+             "(a write through a symlink lands outside the checkout); delete it, then re-stamp")
 ' "${1:?usage: go-makefile.sh <repo>}"

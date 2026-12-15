@@ -1867,6 +1867,9 @@ R="$(fresh_go)"; printf 'ifdef NEVER\ninclude Makefile.quality\nendif\nvalidate:
 go_drift "go: an include in a dead conditional beside a repo validate is drift" "$R" "Makefile diverges from kit"
 R="$(fresh_go)"; printf 'lint: ; @true\n' >> "$R/Makefile"
 go_drift "go: a lint rule after the include is drift" "$R" "Makefile diverges from kit"
+# a symlink to a byte-identical copy passes a byte compare, and the stamp refuses it: the gate refuses it too
+R="$(fresh_go)"; cp "$R/Makefile" "$R/Makefile.copy"; rm "$R/Makefile"; ln -s Makefile.copy "$R/Makefile"
+go_drift "go: a symlinked root Makefile is drift" "$R" "root Makefile to be a regular file"
 # no go on PATH: DRIFT with the reason, never a hand-parsed go.mod
 R="$(fresh_go)"; NG="$(nogo_path)"
 rc=0; out="$(PATH="$NG" KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?

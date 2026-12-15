@@ -27,12 +27,13 @@ linters:
       - linters: [noctx]
         text: '^os/exec\.Command must not be called'
       # The bounded read #184 prescribes: io.ReadAll(io.LimitReader(r, n)), the whole right-hand side
-      # or return value of a line with no `;`, quote, backtick or `/` beyond the call (so no comment or
-      # string can imitate it). Any other ReadAll, a wrapped one split over lines included, is still
-      # reported. Proved by forbidigo-readall.
+      # or return value of its line. LimitReader's arguments hold no call, parenthesis, `;`, quote,
+      # backtick or `/`, so no second ReadAll, no unwrapping (`.(*io.LimitedReader).R`), no comment and
+      # no string can ride along. Any other ReadAll, a wrapped one split over lines or with a computed
+      # argument included, is still reported. Proved by forbidigo-readall.
       - linters: [forbidigo]
         text: '^use of `io\.ReadAll` forbidden'
-        source: '^\s*(return |[\w.]+(, *[\w.]+)* :?= )?io\.ReadAll\(io\.LimitReader\([^;"`/]*\)\)$'
+        source: '^\s*(return |[\w.]+(, *[\w.]+)* :?= )?io\.ReadAll\(io\.LimitReader\([^;"`/()]*\)\)$'
   disable:
     - exhaustruct # superseded by exhaustruct_v5, which is on — operator ruling 2026-12-14
     - wsl # superseded by wsl_v5, which is on — operator ruling 2026-12-14

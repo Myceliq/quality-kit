@@ -832,11 +832,13 @@ kit's skeleton (with `module` taken from `go.mod`) and never overwritten.
   `modules`. Every rule is a depguard rule.
 - An allowed module covers its packages, not a separate module under its path:
   a module `go.mod` requires inside a listed one's path (`.../service/s3` beside
-  `github.com/aws/aws-sdk-go-v2`) is denied in every rule until it has its own
-  `modules` entry. So the generated file depends on `go.mod` too: re-stamp after
+  `github.com/aws/aws-sdk-go-v2`), or inside this module's own path
+  (`example.com/app/sdk`), is denied in every rule until it has its own `modules`
+  entry. A `modules` entry under the own module's path is refused unless `go.mod`
+  requires it, which is what makes it a module of its own. So the generated file depends on `go.mod` too: re-stamp after
   `go get`.
-- At most 256 systems and 256 modules: the rules repeat the module list for every
-  system.
+- At most 256 systems and 256 modules, and at most 16 MiB of generated rules: the
+  rules repeat the module list and the denied modules for every system.
 - golangci-lint v2 has no config includes, so `.golangci.yml` is **generated**
   from the kit's base plus the contract (`bin/go-config.py`). Never edit it. The
   drift check regenerates it and compares byte for byte; a hand edit, or a
@@ -863,7 +865,7 @@ repo must have exactly one `go.mod`, at the root, and no `go.work`: a nested
 module takes its tree outside `make lint`, `test-unit` and `vuln`, and the drift
 check reports one. It walks the working tree, not git's listing, so an ignored,
 untracked `go.mod` is found too; like `./...`, it skips `testdata` and
-directories starting with `.` or `_`. `go.mod` must be a regular file: a symlink
+directories starting with `.` or `_`, and nothing else (`node_modules` included). `go.mod` must be a regular file: a symlink
 is refused unread, since go quotes a line it cannot parse. The kit reads `go.mod` with the go command itself
 (`go mod edit -json`), never with a parser of its own, so **go must be on PATH**
 wherever `stamp.sh` and `check-drift.sh` run for this profile: with no go, the
@@ -882,8 +884,9 @@ is fine.
 repo's own rule there could define its own `validate`, wrap the include in a
 conditional that never holds, or override `lint` after it, and `make validate`
 would then pass without the kit's recipes. So the stamp refuses an existing
-`Makefile` that is not the kit's (exit 78; `--force` replaces it) and a symlinked
-one (always), and the drift check compares it byte for byte. Put other build
+`Makefile` that is not the kit's (exit 78; `--force` replaces it) unless the manifest shows an
+earlier kit stamped it unchanged, and refuses a symlinked one always. The drift
+check refuses a symlink too and compares the file byte for byte. Put other build
 steps in a script or a second makefile run with `make -f <file>`.
 
 **Targets** (`Makefile.quality`):
@@ -898,8 +901,10 @@ steps in a script or a second makefile run with `make -f <file>`.
 
 The pinned tools (Go, golangci-lint, gofumpt, goimports, govulncheck) are in
 `go/PINS`, each with its checksum: the Go and golangci-lint tarballs by sha256,
-the go-installed tools' modules by their go.sum hash. The kit's CI checks each
-download against it. The PostToolUse hook formats changed `.go` files with gofumpt and
+the go-installed tools' modules by their go.sum hash. `ci/install-go-tools.sh`
+checks each download against it; the kit's `make validate` and its CI both
+install through it, and the kit's go suites FAIL on a missing or different tool
+unless `KIT_SELFTEST_NO_TOOLCHAIN=1` (a stamped repo's Kit self-test) opts out. The PostToolUse hook formats changed `.go` files with gofumpt and
 goimports when both are on PATH, and skips quietly when they are not.
 
 **Known limit.** golangci-lint prefers a `.golangci.json`, `.toml` or `.yaml` over

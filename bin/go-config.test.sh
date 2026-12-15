@@ -205,6 +205,24 @@ if [ -z "$GOMISS" ]; then
   python3 -I "$GEN" "$KIT" "$T/split" "$T/split2.json" >"$T/split2.yml"
   ! grep -q '    deny:' "$T/split2.yml" && grep -q '"example.org/big/sub\$"' "$T/split2.yml" \
     && ok "listing the nested module in modules allows it" || bad "listing the nested module in modules allows it" "$(sed -n '/depguard/,/govet/p' "$T/split2.yml" | tr '\n' ' ')"
+  # the same for a module of its own under this module's path: <main> allows the whole module path
+  mkdir -p "$T/ownsplit"
+  printf 'module example.com/m\n\ngo 1.27\n\nrequire example.com/m/sdk v1.0.0\n' >"$T/ownsplit/go.mod"
+  printf '{"module": "example.com/m", "systems": {"a": {}}, "modules": {}}\n' >"$T/ownsplit.json"
+  python3 -I "$GEN" "$KIT" "$T/ownsplit" "$T/ownsplit.json" >"$T/ownsplit.yml"
+  [ "$(grep -c '^            - pkg: "example.com/m/sdk[$/]"$' "$T/ownsplit.yml")" = 4 ] \
+    && ok "a required module under the contract's own module path is denied in every rule" \
+    || bad "a required module under the contract's own module path is denied in every rule" "$(sed -n '/depguard/,/govet/p' "$T/ownsplit.yml" | tr '\n' ' ')"
+  printf '{"module": "example.com/m", "systems": {"a": {}}, "modules": {"example.com/m/sdk": "versioned on its own"}}\n' >"$T/ownsplit2.json"
+  rc=0; python3 -I "$GEN" "$KIT" "$T/ownsplit" "$T/ownsplit2.json" >"$T/ownsplit2.yml" 2>&1 || rc=$?
+  [ "$rc" = 0 ] && ! grep -q '    deny:' "$T/ownsplit2.yml" && grep -q '"example.com/m/sdk\$"' "$T/ownsplit2.yml" \
+    && ok "a required module under the own module path may be listed in modules" \
+    || bad "a required module under the own module path may be listed in modules" "rc=$rc $(tr '\n' ' ' <"$T/ownsplit2.yml")"
+  printf '{"module": "example.com/m", "systems": {"a": {}}, "modules": {"example.com/m/other": "not required"}}\n' >"$T/ownsplit3.json"
+  rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/ownsplit" "$T/ownsplit3.json" 2>&1 >/dev/null)" || rc=$?
+  [ "$rc" = 2 ] && [[ "$out" == *"sits inside the contract's own module"* ]] \
+    && ok "a modules entry under the own module path that go.mod does not require is refused" \
+    || bad "a modules entry under the own module path that go.mod does not require is refused" "exit $rc: $out"
 else
   go_unavailable "go.mod parsing cases" "$GOMISS"
 fi
@@ -223,6 +241,15 @@ PY
 rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/big.json" 2>&1 >/dev/null)" || rc=$?
 [ "$rc" = 2 ] && [[ "$out" == *"257 modules"*"limit is 256"* ]] \
   && ok "a contract over the module limit is refused" || bad "a contract over the module limit is refused" "exit $rc: $out"
+# within both counts, long paths still multiply: the generated rules are bounded in bytes too
+python3 - "$T/big.json" <<'PY'
+import json, sys
+json.dump({"module": "example.com/x", "systems": {f"s{i}": {} for i in range(256)},
+           "modules": {f"example.org/{'m' * 200}{i}": "why" for i in range(256)}}, open(sys.argv[1], "w"))
+PY
+rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/big.json" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"exceed"*"bytes"* ]] \
+  && ok "generated rules over the byte bound are refused" || bad "generated rules over the byte bound are refused" "exit $rc: ${out:0:300}"
 # a modules entry that is, contains or sits inside the module switches every system boundary off
 for k in example.com/x example.com example.com/x/internal/a; do
   printf '{"module": "example.com/x", "systems": {"internal/a": {}}, "modules": {"%s": "shared helpers"}}\n' "$k" >"$T/selfmod.json"
@@ -242,18 +269,25 @@ python3 -I "$GEN" "$KIT" "$T/repo" | cmp -s - "$T/two.yml" \
   || bad "the contract is read from <repo>/.quality/go-contract.json by default" "output differs from the explicit path"
 
 # --- the real linter ---
-GLMISS="$(go_missing go golangci-lint)"
+# A golangci-lint that is named or on PATH but is not the pin (or cannot run) is refused, exit 2, as
+# go/golangci-rules.test.sh refuses it; one that is not there at all, or a go that is not the pin, is
+# go/toolchain-test.sh's call.
+GLMISS="$(go_missing go)"
+if [ -n "${GOLANGCI_BIN:-}" ] || command -v golangci-lint >/dev/null 2>&1; then
+  GL="$(command -v "${GOLANGCI_BIN:-golangci-lint}")" || { echo "FAIL golangci-lint is runnable: $GOLANGCI_BIN not found"; exit 2; }
+  case "$GL" in /*) ;; *) GL="$PWD/$GL" ;; esac
+  v="$("$GL" --version 2>&1 || true)"
+  case "$v" in
+    "golangci-lint has version $GOLANGCI_VERSION "*) ;;
+    *) echo "FAIL golangci-lint is the pinned $GOLANGCI_VERSION: $GL reports '$v'"; exit 2 ;;
+  esac
+else
+  GLMISS="golangci-lint${GLMISS:+ $GLMISS}"
+fi
 if [ -n "$GLMISS" ]; then
   go_unavailable "golangci-lint checks" "$GLMISS"
   [ "$fail" = 0 ] && { echo "ALL PASS"; exit 0; } || { echo FAILURES; exit 1; }
 fi
-GL="$(command -v "${GOLANGCI_BIN:-golangci-lint}")"
-case "$GL" in /*) ;; *) GL="$PWD/$GL" ;; esac
-v="$("$GL" --version 2>&1 || true)"
-case "$v" in
-  "golangci-lint has version $GOLANGCI_VERSION "*) ;;
-  *) echo "FAIL golangci-lint is the pinned $GOLANGCI_VERSION: $GL reports '$v'"; exit 2 ;;
-esac
 export GOTOOLCHAIN=local
 
 gen "$T/two.json" >"$T/verify.yml"
