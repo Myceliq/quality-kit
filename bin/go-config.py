@@ -6,6 +6,8 @@ Why:  golangci-lint v2 has no config includes, so the repo-owned part (which pac
 
 Usage: go-config.py <kit-dir> <repo-dir> [contract.json]
        go-config.py --module <go.mod>   print the module path the go.mod declares
+       go-config.py --fields <go.mod>   print its module, go line, toolchain line and godebug count
+       both read go.mod with `go mod edit -json`: go must be on PATH (exit 2 when it is not)
        the contract defaults to <repo-dir>/.quality/go-contract.json.
 Exit:  0 printed, 2 bad usage, a missing or invalid contract, or a base without its marker line.
 
@@ -20,7 +22,9 @@ every other file and allows $gostd, the whole module and the modules.
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from typing import NoReturn
 
 MARKER = "# @depguard@"  # a line in the base config, alone, indented like the settings it joins
@@ -87,36 +91,42 @@ def load(path):
     return module, systems, modules
 
 
-TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`|//.*|\S+')
-
-
-def gomod_module(gomod):
-    """The module path a go.mod declares, or None when it declares none or more than one.
-    Only a top-level `module <path>` (or `module ( <path> )`) counts: a line that merely looks like
-    one inside a `require (...)`, `exclude (...)` or other block is a different directive's entry.
-    Comments and CRLF are ignored; blank space around a directive is insignificant."""
+def gomod(path):
+    """What: go.mod's fields, as the go command itself parses them (`go mod edit -json`).
+    Why: a hand-rolled go.mod parser kept disagreeing with Go's own on `(`, `)`, `//` and line
+    separators, and a disagreement is a way to name a module the build never sees. Run from an
+    empty directory with the toolchain pinned local, so nothing is downloaded and no workspace or
+    module in the caller's tree is read. A missing go or an unparseable go.mod is a refusal."""
+    with tempfile.TemporaryDirectory() as cwd:
+        try:
+            p = subprocess.run(["go", "mod", "edit", "-json", os.path.abspath(path)], cwd=cwd, capture_output=True,
+                               text=True, check=False, env={**os.environ, "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": "off"})
+        except FileNotFoundError:
+            die("go is not on PATH — the go profile reads go.mod with go itself (go mod edit -json), never by hand; "
+                "install the Go in go/PINS, or put it on PATH")
+    if p.returncode != 0:
+        die(f"go cannot parse {path}: {p.stderr.strip()}")
     try:
-        with open(gomod, encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return None
-    found, block = [], None
-    for line in text.splitlines():
-        toks = [t for t in TOKEN.findall(line) if not t.startswith("//")]
-        if not toks:
-            continue
-        if block is None:
-            if toks[-1] == "(" and len(toks) == 2:
-                block = toks[0]
-            elif toks[0] == "module" and len(toks) == 2:
-                found.append(toks[1])
-        elif toks == [")"]:
-            block = None
-        elif block == "module" and len(toks) == 1:
-            found.append(toks[0])
-    if len(found) != 1:
-        return None
-    return found[0][1:-1] if found[0][:1] in ('"', "`") and found[0][-1:] == found[0][:1] else found[0]
+        d = json.loads(p.stdout)
+    except ValueError as e:
+        die(f"go mod edit -json printed no JSON for {path}: {e}")
+    return d
+
+
+def gomod_module(gomod_path):
+    """The module path go.mod declares, '' for none."""
+    return (gomod(gomod_path).get("Module") or {}).get("Path", "")
+
+
+def gomod_fields(gomod_path):
+    """Four lines for go-toolchain.sh: the module, the go line, the toolchain line, the godebug count."""
+    d = gomod(gomod_path)
+    vals = [(d.get("Module") or {}).get("Path", ""), d.get("Go", ""), d.get("Toolchain", "")]
+    if any(c < " " for v in vals for c in v):
+        die(f"a control character in a go.mod field of {gomod_path}")
+    # go1.27.5's `go mod edit -json` prints the key as "GoDebug" (measured; the Go struct field is
+    # Godebug). Any go may be on PATH, so both spellings count: a miss would pass a godebug directive.
+    return [*vals, str(len(d.get("GoDebug") or []) + len(d.get("Godebug") or []))]
 
 
 def pkgs(prefix):
@@ -165,9 +175,12 @@ def render(module, systems, modules):
 def main(argv):
     if len(argv) == 3 and argv[1] == "--module":
         m = gomod_module(argv[2])
-        if m is None:
-            die(f"no single top-level `module <path>` directive in {argv[2]}")
+        if not m:
+            die(f"{argv[2]} declares no module")
         print(m)
+        return
+    if len(argv) == 3 and argv[1] == "--fields":
+        print("\n".join(gomod_fields(argv[2])))
         return
     if len(argv) not in (3, 4):
         die("usage: go-config.py <kit-dir> <repo-dir> [contract.json]")
@@ -186,8 +199,8 @@ def main(argv):
     gomod = os.path.join(repo, "go.mod")
     if os.path.exists(gomod):
         declared = gomod_module(gomod)
-        if declared is None:
-            die(f"no single top-level `module <path>` directive in {gomod} — a go.mod declares its module once, as `module <path>`")
+        if not declared:
+            die(f"{gomod} declares no module")
         if declared != loaded[0]:
             die(f"the contract's module {loaded[0]!r} is not the go.mod's module {declared!r} — set \"module\" in {contract} "
                 "to the go.mod's path, then re-stamp")

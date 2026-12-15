@@ -130,11 +130,11 @@ elif [ "$PROFILE" = go ]; then
 for s in json.load(open(sys.argv[1])).get("systems", {}): print(s)' "$REPO/.quality/go-contract.json" 2>/dev/null || true)
   fi
   # make runs GNUmakefile, else makefile, else Makefile
-  # Only the first that exists runs; the same file under another spelling (a case-insensitive
-  # filesystem) is the Makefile itself, checked below.
+  # Only the first that exists runs. "Exists" is the exact spelling as a directory entry: on a
+  # case-insensitive filesystem `-e makefile` is also true for the Makefile, which find -name is not.
   for mf in GNUmakefile makefile; do
-    [ -e "$REPO/$mf" ] || continue
-    if [ ! "$REPO/$mf" -ef "$REPO/Makefile" ] && ! grep -Fqx 'include Makefile.quality' "$REPO/$mf"; then
+    [ -n "$(find "$REPO" -maxdepth 1 -name "$mf" -print -quit)" ] || continue
+    if ! grep -Fqx 'include Makefile.quality' "$REPO/$mf"; then
       err "$mf takes precedence over Makefile and does not include Makefile.quality — make validate would run it instead of the kit's targets; add the include line to it, or rename it"
     fi
     break

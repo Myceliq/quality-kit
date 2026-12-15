@@ -846,7 +846,10 @@ two cannot be equal: Go drops a `toolchain` line equal to the `go` line, so
 needed". Fix a module with `go mod edit -go=1.27 -toolchain=go1.27.5`. The
 repo must have exactly one `go.mod`, at the root, and no `go.work`: a nested
 module takes its tree outside `make lint`, `test-unit` and `vuln`, and the drift
-check reports one.
+check reports one. The kit reads `go.mod` with the go command itself
+(`go mod edit -json`), never with a parser of its own, so **go must be on PATH**
+wherever `stamp.sh` and `check-drift.sh` run for this profile: with no go, the
+stamp refuses (exit 78) and the drift check reports DRIFT, "go is not on PATH".
 
 **Targets** (`Makefile.quality`):
 

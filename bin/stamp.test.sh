@@ -723,6 +723,21 @@ fi
 # --- the go profile -----------------------------------------------------------
 # shellcheck source=go/PINS
 . "$DIR/../go/PINS"
+# the profile reads go.mod with the go command, so these cases need go (the CI job installs it)
+if ! command -v go >/dev/null 2>&1; then
+  echo "SKIP go profile stamp cases — go is not on PATH"
+else
+# nogo_path: a PATH with the tools the scripts use and no go, to prove the go profile refuses without it
+nogo_path() {
+  local d t p; d="$(mktemp -d)"
+  for t in bash python3 git grep sed awk tr sort head tail cat cp mv rm ln mkdir rmdir dirname basename find xargs cmp diff \
+           mktemp touch chmod install env readlink date wc id uname cut tee true false stat realpath ls; do
+    p="$(command -v "$t" 2>/dev/null || true)"; [ -x "$p" ] && ln -s "$p" "$d/$t"
+  done
+  echo "$d"
+}
+# the exact spelling of a lowercase makefile can only differ from Makefile on a case-sensitive volume
+CI_FS=0; PROBE="$(mktemp -d)"; : > "$PROBE/aB"; [ -e "$PROBE/Ab" ] && CI_FS=1
 # mk_go_repo [<toolchain line>] [<go version>] — a committed module with one package, no Go
 # binary needed. The go line defaults to the pin's language version, below its toolchain.
 mk_go_repo() {
@@ -790,8 +805,8 @@ go_refused() { # <name> <repo> <needle>
 }
 go_refused "go: a wrong toolchain line is refused" "$(mk_go_repo 'toolchain go1.23.0')" "toolchain go$GO_VERSION"
 go_refused "go: a toolchain line with a suffix is refused" "$(mk_go_repo "toolchain go$GO_VERSION.1")" "toolchain go$GO_VERSION"
-# matched as a fixed string: a regex `.` would let any byte stand in for the dots
-go_refused "go: a toolchain line with other bytes for the dots is refused" "$(mk_go_repo "toolchain go$(printf '%s' "$GO_VERSION" | tr . x)")" "toolchain go$GO_VERSION"
+# not a Go version at all: go's own parser rejects it
+go_refused "go: a toolchain line with other bytes for the dots is refused" "$(mk_go_repo "toolchain go$(printf '%s' "$GO_VERSION" | tr . x)")" "go cannot parse"
 go_refused "go: a module with no toolchain line is refused" "$(mk_go_repo)" "toolchain go$GO_VERSION"
 # go drops a toolchain line equal to the go line and refuses to build until it is gone
 go_refused "go: a go line equal to the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" "$GO_VERSION")" "go mod edit -go=${GO_VERSION%.*}"
@@ -815,10 +830,25 @@ R="$(mk_go_repo "toolchain go$GO_VERSION")"; mkdir "$R/.quality"
 printf '{"module": "example.com/other", "systems": {}, "modules": {}}\n' > "$R/.quality/go-contract.json"
 go_refused "go: a contract module that is not go.mod's is refused" "$R" "is not the go.mod's module"
 # a module-looking line inside a block is not the module directive
-R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'exclude (\n\tmodule v1.0.0\n)\n' >> "$R/go.mod"
+# (before the real module line, so a parser that takes the first match reads "v1.0.0")
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; { printf 'exclude (\n\tmodule v1.0.0\n)\n'; cat "$R/go.mod"; } > "$R/go.mod.new"; mv "$R/go.mod.new" "$R/go.mod"
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && grep -q '"module": "example.com/gofix"' "$R/.quality/go-contract.json" \
   && ok "go: a module-looking line in an exclude block is not read as the module" || bad "go: a module-looking line in an exclude block is not read as the module" "rc=$rc $out"
+# go's own parser decides: unspaced block delimiters, and a Unicode line separator inside a comment
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; { printf 'exclude(\n\tmodule v1.0.0\n)\nmodule(\n\texample.com/gofix\n)//c\n'; grep -v '^module ' "$R/go.mod"; } > "$R/go.mod.new"; mv "$R/go.mod.new" "$R/go.mod"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"module": "example.com/gofix"' "$R/.quality/go-contract.json" \
+  && ok "go: an unspaced exclude( ... ) block and module( ... ) are read as go reads them" || bad "go: an unspaced exclude( ... ) block and module( ... ) are read as go reads them" "rc=$rc $out"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '// a comment\xe2\x80\xa8module v1.0.0\n' >> "$R/go.mod"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"module": "example.com/gofix"' "$R/.quality/go-contract.json" \
+  && ok "go: a Unicode line separator inside a // comment hides nothing" || bad "go: a Unicode line separator inside a // comment hides nothing" "rc=$rc $out"
+# no go on PATH: refuse, never parse go.mod by hand
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; NG="$(nogo_path)"
+rc=0; out="$(PATH="$NG" bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 78 ] && echo "$out" | grep -q "go is not on PATH" && [ ! -e "$R/.quality-kit.json" ] \
+  && ok "go: stamp refuses, writing nothing, when go is not on PATH" || bad "go: stamp refuses, writing nothing, when go is not on PATH" "rc=$rc $out"
 # make runs GNUmakefile, then makefile, before Makefile
 for mf in GNUmakefile makefile; do
   R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'validate: ; true\n' > "$R/$mf"
@@ -833,10 +863,16 @@ done
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile.quality\n' > "$R/GNUmakefile"; printf 'validate: ; true\n' > "$R/makefile"
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && ok "go: an unused makefile beside a GNUmakefile that includes the kit is accepted" || bad "go: an unused makefile beside a GNUmakefile that includes the kit is accepted" "rc=$rc $out"
-# a case-insensitive filesystem shows the Makefile as makefile too; a hard link is the same file here
-R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"; ln "$R/Makefile" "$R/makefile"
+# a lowercase makefile is a directory entry of its own, never "the Makefile": a symlink to an
+# include-less Makefile is still refused (the exact entry is what make selects), and a plain Makefile
+# without one is not mistaken for it
+if [ "$CI_FS" = 0 ]; then
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"; ln -s Makefile "$R/makefile"
+  go_refused "go: a makefile symlinked to an include-less Makefile is refused" "$R" "makefile takes precedence"
+fi
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 0 ] && ok "go: the Makefile under another spelling is not a higher-precedence file" || bad "go: the Makefile under another spelling is not a higher-precedence file" "rc=$rc $out"
+[ "$rc" = 0 ] && ok "go: an ordinary Makefile without the include is stamped, not refused" || bad "go: an ordinary Makefile without the include is stamped, not refused" "rc=$rc $out"
 # an older language version brings back per-loop variables and pre-1.23 timers
 go_refused "go: a go line of an older major.minor (go 1.22) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.22)" "must be go ${GO_VERSION%.*}"
 # a godebug directive can bring back old runtime behaviour, in either syntax
@@ -981,5 +1017,6 @@ GO
     && ok "go: make lint uses .golangci.yml when a .golangci.yaml disables everything" || bad "go: make lint uses .golangci.yml when a .golangci.yaml disables everything" "rc=$rc $out"
 fi
 rm -rf "$GOT"
+fi
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

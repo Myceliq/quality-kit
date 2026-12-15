@@ -109,39 +109,59 @@ gen "$T/main.json" >"$T/main.yml"
 mainrule="$(grep -A3 '^        "main":$' "$T/main.yml")"
 [ "$(grep -c '^          list-mode: strict$' "$T/main.yml")" = 2 ] \
   && [ "$(grep -c '^        "' "$T/main.yml")" = 2 ] \
+  && [ "$(grep -c '^        "main":$' "$T/main.yml")" = 1 ] \
+  && [ "$(grep '^        "' "$T/main.yml" | sort -u | wc -l)" = 2 ] \
   && grep -qxF '          files: ["${base-path}/main/**"]' <<<"$mainrule" \
   && grep -qxF '          allow: ["$gostd", "example.com/x/main$", "example.com/x/main/"]' <<<"$mainrule" \
   && grep -qxF '          files: ["$all", "!${base-path}/main/**"]' "$T/main.yml" \
   && ok "a system named main is one rule, and the catch-all excludes its directory" \
   || bad "a system named main is one rule, and the catch-all excludes its directory" "$(grep -A3 '^        "' "$T/main.yml" | tr '\n' ' ')"
-# only a top-level module directive names the module: a look-alike line in a block does not
-gm() { printf '%b' "$1" >"$T/gm/go.mod"; python3 -I "$GEN" --module "$T/gm/go.mod" 2>&1 || true; }
-mkdir -p "$T/gm"
-[ "$(gm 'exclude (\n\tmodule v1.0.0\n)\nmodule example.com/real\n')" = example.com/real ] \
-  && [ "$(gm 'require (\n  module v1.2.3\n)\n\n  module\texample.com/real // c\r\n')" = example.com/real ] \
-  && [ "$(gm 'module (\n\texample.com/real\n)\n')" = example.com/real ] \
-  && [ "$(gm 'module "example.com/real"\n')" = example.com/real ] \
-  && ok "go.mod: only the top-level module directive names the module" \
-  || bad "go.mod: only the top-level module directive names the module" "$(gm 'exclude (\n\tmodule v1.0.0\n)\nmodule example.com/real\n')"
-out="$(gm 'module a.io/x\nmodule a.io/y\n')"; [[ "$out" == *"no single top-level"* ]] \
-  && out="$(gm 'exclude (\n\tmodule v1.0.0\n)\n')" && [[ "$out" == *"no single top-level"* ]] \
-  && ok "go.mod: two module directives, or only a look-alike in a block, are refused" \
-  || bad "go.mod: two module directives, or only a look-alike in a block, are refused" "$out"
-# the look-alike cannot stand in for the contract's module either
-mkdir -p "$T/gm2"; printf 'exclude (\n\tmodule v1.0.0\n)\nmodule example.com/real\n' >"$T/gm2/go.mod"
-printf '{"module": "v1.0.0", "modules": {"example.com/real": "why"}}\n' >"$T/gm2.json"
-rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/gm2" "$T/gm2.json" 2>&1 >/dev/null)" || rc=$?
-[ "$rc" = 2 ] && [[ "$out" == *"is not the go.mod's module"* ]] \
-  && ok "a contract module taken from a block's look-alike line is refused" || bad "a contract module taken from a block's look-alike line is refused" "exit $rc: $out"
-# the contract's module is the go.mod's
-mkdir -p "$T/mm"; printf 'module example.com/real\n\ngo 1.27\n' >"$T/mm/go.mod"
-printf '{"module": "example.com/other"}\n' >"$T/mm.json"
-rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/mm" "$T/mm.json" 2>&1 >/dev/null)" || rc=$?
-[ "$rc" = 2 ] && [[ "$out" == *"is not the go.mod's module"* ]] \
-  && ok "a contract module that is not go.mod's is refused" || bad "a contract module that is not go.mod's is refused" "exit $rc: $out"
-printf '{"module": "example.com/real"}\n' >"$T/mm.json"
-python3 -I "$GEN" "$KIT" "$T/mm" "$T/mm.json" >/dev/null 2>&1 \
-  && ok "a contract module equal to go.mod's is accepted" || bad "a contract module equal to go.mod's is accepted" "refused"
+# go.mod is read by the go command itself (go mod edit -json), so nothing here can disagree with Go's
+# own parser. Without go the contract cannot be checked and the script refuses.
+mkdir -p "$T/gm" "$T/empty"
+printf 'module example.com/real\n' >"$T/gm/go.mod"
+rc=0; out="$(PATH="$T/empty" "$(command -v python3)" -I "$GEN" --module "$T/gm/go.mod" 2>&1)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"go is not on PATH"* && "$out" != *Traceback* ]] \
+  && ok "go.mod: with no go on PATH the module read refuses" || bad "go.mod: with no go on PATH the module read refuses" "exit $rc: $out"
+if command -v go >/dev/null 2>&1; then
+  # gm <go.mod text>: sets GM_RC, GM_OUT (stdout) and GM_ERR (stderr), so the exit status is asserted
+  gm() { printf '%b' "$1" >"$T/gm/go.mod"; GM_RC=0; GM_OUT="$(python3 -I "$GEN" --module "$T/gm/go.mod" 2>"$T/gm.err")" || GM_RC=$?; GM_ERR="$(cat "$T/gm.err")"; }
+  gm_is() { # <name> <go.mod text> <module>: exit 0 and the path alone on stdout
+    gm "$2"
+    [ "$GM_RC" = 0 ] && [ "$GM_OUT" = "$3" ] && [ -z "$GM_ERR" ] && ok "go.mod: $1" || bad "go.mod: $1" "rc=$GM_RC out=[$GM_OUT] err=[$GM_ERR]"
+  }
+  gm_refused() { # <name> <go.mod text> <stderr needle>: exit 2, nothing on stdout
+    gm "$2"
+    [ "$GM_RC" = 2 ] && [ -z "$GM_OUT" ] && [[ "$GM_ERR" == *"$3"* && "$GM_ERR" != *Traceback* ]] && ok "go.mod: $1" || bad "go.mod: $1" "rc=$GM_RC out=[$GM_OUT] err=[$GM_ERR]"
+  }
+  gm_is "a module-looking line in an exclude block before the module line is ignored" 'exclude (\n\tmodule v1.0.0\n)\nmodule example.com/real\n' example.com/real
+  gm_is "unspaced exclude( ... ) and module( ... ) are read as go reads them" 'exclude(\n\tmodule v1.0.0\n)\nmodule(\n\texample.com/real\n)\n' example.com/real
+  gm_is "a block closed by )//comment does not desync" 'exclude (\n\tmodule v1.0.0\n)//c\nmodule example.com/real\n' example.com/real
+  gm_is "an indented module, a trailing comment and CRLF" 'require (\n  module v1.2.3\n)\n\n  module\texample.com/real // c\r\n' example.com/real
+  gm_is "a quoted module path" 'module "example.com/real"\n' example.com/real
+  gm_is "a Unicode line separator inside a // comment hides nothing" 'module example.com/real\n// a\xe2\x80\xa8module v1.0.0\n' example.com/real
+  gm_is "a Unicode line separator cannot smuggle a module out of a comment" '// x\xe2\x80\xa8module v1.0.0\nmodule example.com/real\n' example.com/real
+  gm_refused "two module directives are refused" 'module a.io/x\nmodule a.io/y\n' "go cannot parse"
+  gm_refused "a go.mod with only a look-alike in a block declares no module" 'exclude (\n\tmodule v1.0.0\n)\n' "declares no module"
+  gm_refused "a malformed module line is refused" 'module a b c\n' "go cannot parse"
+  # the look-alike cannot stand in for the contract's module either
+  mkdir -p "$T/gm2"; printf 'exclude (\n\tmodule v1.0.0\n)\nmodule example.com/real\n' >"$T/gm2/go.mod"
+  printf '{"module": "v1.0.0", "modules": {"example.com/real": "why"}}\n' >"$T/gm2.json"
+  rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/gm2" "$T/gm2.json" 2>&1 >/dev/null)" || rc=$?
+  [ "$rc" = 2 ] && [[ "$out" == *"is not the go.mod's module"* ]] \
+    && ok "a contract module taken from a block's look-alike line is refused" || bad "a contract module taken from a block's look-alike line is refused" "exit $rc: $out"
+  # the contract's module is the go.mod's
+  mkdir -p "$T/mm"; printf 'module example.com/real\n\ngo 1.27\n' >"$T/mm/go.mod"
+  printf '{"module": "example.com/other"}\n' >"$T/mm.json"
+  rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/mm" "$T/mm.json" 2>&1 >/dev/null)" || rc=$?
+  [ "$rc" = 2 ] && [[ "$out" == *"is not the go.mod's module"* ]] \
+    && ok "a contract module that is not go.mod's is refused" || bad "a contract module that is not go.mod's is refused" "exit $rc: $out"
+  printf '{"module": "example.com/real"}\n' >"$T/mm.json"
+  python3 -I "$GEN" "$KIT" "$T/mm" "$T/mm.json" >/dev/null 2>&1 \
+    && ok "a contract module equal to go.mod's is accepted" || bad "a contract module equal to go.mod's is accepted" "refused"
+else
+  echo "SKIP go.mod parsing cases — go is not on PATH"
+fi
 # a modules entry that is, contains or sits inside the module switches every system boundary off
 for k in example.com/x example.com example.com/x/internal/a; do
   printf '{"module": "example.com/x", "systems": {"internal/a": {}}, "modules": {"%s": "shared helpers"}}\n' "$k" >"$T/selfmod.json"

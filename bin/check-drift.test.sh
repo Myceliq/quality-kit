@@ -1721,6 +1721,21 @@ R="$(fresh)"; out="$(run "$R")" && ! echo "$out" | grep -q '^DRIFT:' \
   && ok "fresh marker with all keys is clean" || bad "fresh marker with all keys is clean" "$out"
 
 # --- the go profile: a generated .golangci.yml and the pinned toolchain line ---
+# the profile reads go.mod with the go command, so these cases need go (the CI job installs it)
+if ! command -v go >/dev/null 2>&1; then
+  echo "SKIP go profile drift cases — go is not on PATH"
+else
+# nogo_path: a PATH with the tools the scripts use and no go, to prove the go profile refuses without it
+nogo_path() {
+  local d t p; d="$(mktemp -d)"
+  for t in bash python3 git grep sed awk tr sort head tail cat cp mv rm ln mkdir rmdir dirname basename find xargs cmp diff \
+           mktemp touch chmod install env readlink date wc id uname cut tee true false stat realpath ls; do
+    p="$(command -v "$t" 2>/dev/null || true)"; [ -x "$p" ] && ln -s "$p" "$d/$t"
+  done
+  echo "$d"
+}
+# the exact spelling of a lowercase makefile can only differ from Makefile on a case-sensitive volume
+CI_FS=0; PROBE="$(mktemp -d)"; : > "$PROBE/aB"; [ -e "$PROBE/Ab" ] && CI_FS=1
 # shellcheck source=go/PINS
 . "$KITROOT/go/PINS"
 fresh_go() { # stamped go-profile fixture: a module on the pinned toolchain, one package, no
@@ -1777,6 +1792,7 @@ if [ "$rc" != 0 ] && drift_has "$out" "sub/go.mod is a second Go module root"; t
 R="$(fresh_go)"; sed -i 's|^module .*|module example.com/renamed|' "$R/go.mod"
 go_drift "go: a contract module that is not go.mod's is drift" "$R" "refused by go-config.py"
 for mf in GNUmakefile makefile; do
+  [ "$mf" = makefile ] && [ "$CI_FS" = 1 ] && continue # would overwrite the Makefile
   R="$(fresh_go)"; printf 'validate: ; true\n' > "$R/$mf"
   go_drift "go: a $mf without the include is drift" "$R" "$mf takes precedence"
   R="$(fresh_go)"; printf 'include Makefile.quality\n' > "$R/$mf"
@@ -1785,12 +1801,22 @@ for mf in GNUmakefile makefile; do
   go_drift "go: a $mf with a near-miss include (Makefile-quality) is drift" "$R" "$mf takes precedence"
 done
 # make runs only the first that exists: an unused lowercase makefile beside a good GNUmakefile is clean
-R="$(fresh_go)"; printf 'include Makefile.quality\n' > "$R/GNUmakefile"; printf 'validate: ; true\n' > "$R/makefile"
+R="$(fresh_go)"; printf 'include Makefile.quality\n' > "$R/GNUmakefile"
+[ "$CI_FS" = 1 ] || printf 'validate: ; true\n' > "$R/makefile"
 gate "$R"; chk "go: an unused makefile beside a GNUmakefile that includes the kit is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
-# a case-insensitive filesystem shows the Makefile as makefile too (a hard link is the same file): it is
-# the Makefile, never a higher-precedence file, so only the Makefile's own include is reported
-R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"; ln "$R/Makefile" "$R/makefile"
-gate "$R"; chk "go: the Makefile under another spelling is not reported as taking precedence" eval '[ "$rc" != 0 ] && drift_has "$out" "root Makefile no longer includes" && ! echo "$out" | grep -q "takes precedence"'
+# a lowercase makefile is a directory entry of its own: a symlink to a Makefile without the include
+# is what make selects, so it is reported as taking precedence; a plain Makefile without it is only
+# the root Makefile's own missing include
+if [ "$CI_FS" = 0 ]; then
+  R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"; ln -s Makefile "$R/makefile"
+  go_drift "go: a makefile symlinked to an include-less Makefile is drift" "$R" "makefile takes precedence"
+fi
+R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"
+gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift, not precedence" eval '[ "$rc" != 0 ] && drift_has "$out" "root Makefile no longer includes" && ! echo "$out" | grep -q "takes precedence"'
+# no go on PATH: DRIFT with the reason, never a hand-parsed go.mod
+R="$(fresh_go)"; NG="$(nogo_path)"
+rc=0; out="$(PATH="$NG" KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
+[ "$rc" != 0 ] && drift_has "$out" "go is not on PATH" && ok "go: drift reports go not on PATH instead of guessing" || bad "go: drift reports go not on PATH instead of guessing" "rc=$rc $out"
 R="$(fresh_go)"; printf 'go 1.27\n\nuse .\n' > "$R/go.work"
 go_drift "go: a go.work is drift" "$R" "go.work is a second Go module root"
 R="$(fresh_go)"; printf '{"module": "example.com/gofix", "systems": {"internl/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
@@ -1818,5 +1844,6 @@ R="$(fresh_go)"; qk_mut "$R" "d['ruleOverrides']['burnDown']['forbidigo'] = 3"
 go_drift "go: a burn-down entry is drift (no ledger on go)" "$R" "go profile"
 R="$(fresh_go)"; qk_mut "$R" "d['profile'] = 'python'"
 gate "$R"; chk "go: relabelled as python is drift" eval '[ "$rc" != 0 ]'
+fi
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What: check a go-profile repo's go.mod pins the kit's Go: the exact line `toolchain go<GO_VERSION>`
 #       (go/PINS), under a `go` line of the same major.minor and below it (pin 1.27.5: go 1.27, or
-#       1.27.0 through 1.27.4).
+#       1.27.0 through 1.27.4), and no godebug directive.
 # Where: quality-kit/bin; run by stamp.sh (refuses) and check-drift.sh (DRIFT), so the writer and
 #        the gate cannot disagree about what a pinned module is.
 # Why:  the profile's tools are pinned against that Go. The go line sets the language semantics
@@ -9,6 +9,8 @@
 #       pin's major.minor. It must be lower than the pin because the go command treats a
 #       toolchain equal to it as redundant: it refuses to build until `go mod tidy` deletes the
 #       line (measured, go1.27.5).
+#       go.mod is read by the go command itself (`go mod edit -json`, through go-config.py --fields),
+#       never by a hand-written parser; with no go on PATH this refuses, it does not guess.
 # Usage: go-toolchain.sh <repo>   Exit: 0 pinned; 1 not, with the reason and remedy on stderr.
 set -euo pipefail
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,13 +22,20 @@ if [ ! -f "$MOD" ]; then
   echo "the go profile needs go.mod at the repo root — run \`go mod init <module>\` and \`go mod edit -go=$MM -toolchain=go$GO_VERSION\`" >&2
   exit 1
 fi
-# CRLF line endings are valid in a go.mod: every check below reads it without the CRs.
-TXT="$(tr -d '\r' < "$MOD")"
-if ! grep -qxF "toolchain go$GO_VERSION" <<<"$TXT"; then
-  echo "go.mod must declare the kit's pinned toolchain as the exact line \`toolchain go$GO_VERSION\` (found: $(grep -m1 '^toolchain' <<<"$TXT" || echo none)) — run \`go mod edit -toolchain=go$GO_VERSION\`" >&2
+# four lines: the module path, the go line, the toolchain line, the number of godebug entries
+if ! FIELDS="$(python3 -I "$KIT/bin/go-config.py" --fields "$MOD" 2>&1)"; then
+  echo "$FIELDS" >&2
   exit 1
 fi
-GOLINE="$(sed -n 's/^go[[:space:]]\{1,\}\([0-9][0-9.]*\)[[:space:]]*$/\1/p' <<<"$TXT" | head -n 1)"
+{ read -r MODPATH; read -r GOLINE; read -r TOOLCHAIN; read -r NGODEBUG; } <<<"$FIELDS"
+if [ -z "$MODPATH" ]; then
+  echo "go.mod declares no module — run \`go mod edit -module=<path>\`" >&2
+  exit 1
+fi
+if [ "$TOOLCHAIN" != "go$GO_VERSION" ]; then
+  echo "go.mod must declare the kit's pinned toolchain as the exact line \`toolchain go$GO_VERSION\` (found: ${TOOLCHAIN:-none}) — run \`go mod edit -toolchain=go$GO_VERSION\`" >&2
+  exit 1
+fi
 # Same major.minor (MM itself, or MM.<patch>), and below the pin: sort -V orders
 # 1.27 < 1.27.0 < 1.27.5, as Go does for release versions.
 case "$GOLINE" in "$MM" | "$MM".[0-9] | "$MM".[0-9][0-9]) same=1 ;; *) same=0 ;; esac
@@ -37,7 +46,7 @@ if [ "$same" = 0 ] || [ "$GOLINE" = "$GO_VERSION" ] \
 fi
 # A godebug directive (single line or block) sets the runtime's compatibility behaviour per
 # module, which can bring back the very semantics the go line above rules out.
-if grep -qE '^[[:space:]]*godebug([[:space:]]|\()' <<<"$TXT"; then
-  echo "go.mod has a godebug directive, which can bring back old runtime behaviour the pinned Go removed — delete it (\`go mod edit -json\` lists it), and fix the code that needs it" >&2
+if [ "$NGODEBUG" != 0 ]; then
+  echo "go.mod has a godebug directive, which can bring back old runtime behaviour the pinned Go removed — delete it, and fix the code that needs it" >&2
   exit 1
 fi
