@@ -790,12 +790,64 @@ go_refused() { # <name> <repo> <needle>
 }
 go_refused "go: a wrong toolchain line is refused" "$(mk_go_repo 'toolchain go1.23.0')" "toolchain go$GO_VERSION"
 go_refused "go: a toolchain line with a suffix is refused" "$(mk_go_repo "toolchain go$GO_VERSION.1")" "toolchain go$GO_VERSION"
+# matched as a fixed string: a regex `.` would let any byte stand in for the dots
+go_refused "go: a toolchain line with other bytes for the dots is refused" "$(mk_go_repo "toolchain go$(printf '%s' "$GO_VERSION" | tr . x)")" "toolchain go$GO_VERSION"
 go_refused "go: a module with no toolchain line is refused" "$(mk_go_repo)" "toolchain go$GO_VERSION"
 # go drops a toolchain line equal to the go line and refuses to build until it is gone
 go_refused "go: a go line equal to the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" "$GO_VERSION")" "go mod edit -go=${GO_VERSION%.*}"
-go_refused "go: a go line above the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 9.0.0)" "must be below"
+go_refused "go: a go line above the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 9.0.0)" "must be go ${GO_VERSION%.*}"
+# an older language version brings back per-loop variables and pre-1.23 timers
+go_refused "go: a go line of an older major.minor (go 1.22) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.22)" "must be go ${GO_VERSION%.*}"
+go_refused "go: a go line of an older major.minor with a patch (go 1.26.9) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.26.9)" "must be go ${GO_VERSION%.*}"
+# the accepted forms: the bare major.minor and a patch below the pin's
+for gl in "${GO_VERSION%.*}" "${GO_VERSION%.*}.0"; do
+  R="$(mk_go_repo "toolchain go$GO_VERSION" "$gl")"
+  rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+  [ "$rc" = 0 ] && ok "go: go $gl under toolchain go$GO_VERSION is accepted" || bad "go: go $gl under toolchain go$GO_VERSION is accepted" "rc=$rc $out"
+done
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; rm "$R/go.mod"
 go_refused "go: a repo with no go.mod is refused" "$R" "go.mod"
+# a contract go-config.py refuses is refused before anything is written, exit 78
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; mkdir -p "$R/.quality"
+printf '{"module": "example.com/gofix", "bogus": 1}\n' > "$R/.quality/go-contract.json"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 78 ] && echo "$out" | grep -qF "unknown contract key 'bogus'" && echo "$out" | grep -qF "go-config.py refused" \
+  && [ ! -e "$R/.quality-kit.json" ] && [ ! -e "$R/.golangci.yml" ] \
+  && ok "go: a contract go-config.py refuses is refused with exit 78, nothing written" \
+  || bad "go: a contract go-config.py refuses is refused with exit 78, nothing written" "rc=$rc $out"
+
+# --- go: make fuzz discovers every Fuzz target in every package -------------
+# A fake `go` on PATH prints a canned `go test -list` and records each -fuzz call, so nothing
+# fuzzes here. Two targets in one package, none in a second, one in a third, and a Test name
+# that is not a Fuzz target.
+FZ="$(mktemp -d)"; mkdir -p "$FZ/bin"
+cp "$DIR/../go/Makefile.quality" "$FZ/Makefile"
+cat > "$FZ/bin/go" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *" -list "*)
+    [ -z "${FAKE_LIST_FAIL:-}" ] || { echo "# example.com/fz/c: build failed"; exit 1; }
+    printf 'FuzzOne\nFuzzTwo\nok  \texample.com/fz/a\t0.004s\n?   \texample.com/fz/b\t[no test files]\nFuzzThree\nok  \texample.com/fz/c\t0.003s\nok  \texample.com/fz/d\t0.002s\n' ;;
+  *" -fuzz="*) echo "$*" >> "$FAKE_LOG"; [ -z "${FAKE_FUZZ_FAIL:-}" ] || exit 1 ;;
+  *) echo "unexpected go $*" >&2; exit 2 ;;
+esac
+SH
+chmod +x "$FZ/bin/go"
+fz() { (cd "$FZ" && : > "$FZ/log" && PATH="$FZ/bin:$PATH" FAKE_LOG="$FZ/log" make fuzz FUZZTIME=7s "$@" 2>&1); }
+rc=0; out="$(fz)" || rc=$?
+want="test -run ^\$ -fuzz=^FuzzOne\$ -fuzztime=7s example.com/fz/a
+test -run ^\$ -fuzz=^FuzzTwo\$ -fuzztime=7s example.com/fz/a
+test -run ^\$ -fuzz=^FuzzThree\$ -fuzztime=7s example.com/fz/c"
+[ "$rc" = 0 ] && [ "$(cat "$FZ/log")" = "$want" ] \
+  && ok "go: make fuzz runs each Fuzz target in its own package, one at a time" \
+  || bad "go: make fuzz runs each Fuzz target in its own package, one at a time" "rc=$rc $out | log: $(cat "$FZ/log")"
+rc=0; out="$(FAKE_LIST_FAIL=1 fz)" || rc=$?
+[ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && echo "$out" | grep -q 'build failed' \
+  && ok "go: make fuzz fails when the target listing fails" || bad "go: make fuzz fails when the target listing fails" "rc=$rc $out"
+rc=0; out="$(FAKE_FUZZ_FAIL=1 fz)" || rc=$?
+[ "$rc" != 0 ] && [ "$(wc -l < "$FZ/log")" = 1 ] \
+  && ok "go: make fuzz stops at the first failing target" || bad "go: make fuzz stops at the first failing target" "rc=$rc $out | log: $(cat "$FZ/log")"
+rm -r "$FZ"
 
 # --- go: `make validate` passes on a freshly stamped module, with the pinned tools ---
 # Heavy (compiles, lints, fetches the vulnerability database), so it runs under nice and only
@@ -868,6 +920,17 @@ GO
   rc=0; out="$(mk validate)" || rc=$?
   [ "$rc" != 0 ] && echo "$out" | grep -q 'forbidigo' \
     && ok "go: armed — make validate fails on a forbidden fmt.Println" || bad "go: armed — make validate fails on a forbidden fmt.Println" "rc=$rc $out"
+  # golangci-lint reads a .golangci.yaml before .golangci.yml. One that turns everything off but
+  # ineffassign (golangci-lint refuses a config with no linter at all) silences a bare run (the
+  # control, so the case below is not vacuous); `make lint` still reads the generated file and
+  # reports the forbidden call.
+  printf 'version: "2"\nlinters:\n  default: none\n  enable: [ineffassign]\n' > "$V/.golangci.yaml"
+  rc=0; out="$(cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 golangci-lint run ./... 2>&1)" || rc=$?
+  [ "$rc" = 0 ] && ! echo "$out" | grep -q 'forbidigo' \
+    && ok "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" || bad "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" "rc=$rc $out"
+  rc=0; out="$(mk lint)" || rc=$?
+  [ "$rc" != 0 ] && echo "$out" | grep -q 'forbidigo' \
+    && ok "go: make lint uses .golangci.yml when a .golangci.yaml disables everything" || bad "go: make lint uses .golangci.yml when a .golangci.yaml disables everything" "rc=$rc $out"
 fi
 rm -rf "$GOT"
 

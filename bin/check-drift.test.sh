@@ -1755,9 +1755,20 @@ go_drift "go: a wrong toolchain line is drift" "$R" "toolchain go$GO_VERSION"
 R="$(fresh_go)"; sed -i '/^toolchain /d' "$R/go.mod"
 go_drift "go: a dropped toolchain line is drift" "$R" "toolchain go$GO_VERSION"
 R="$(fresh_go)"; sed -i "s/^go .*/go $GO_VERSION/" "$R/go.mod"
-go_drift "go: a go line equal to the toolchain is drift" "$R" "must be below the pinned toolchain"
+go_drift "go: a go line equal to the toolchain is drift" "$R" "must be go ${GO_VERSION%.*}"
+R="$(fresh_go)"; sed -i "s/^go .*/go 1.22/" "$R/go.mod"
+go_drift "go: a go line of an older major.minor (go 1.22) is drift" "$R" "must be go ${GO_VERSION%.*}"
 R="$(fresh_go)"; rm "$R/go.mod"
 go_drift "go: a missing go.mod is drift" "$R" "go.mod"
+R="$(fresh_go)"; printf '{"module": "example.com/gofix", "bogus": 1}\n' > "$R/.quality/go-contract.json"
+go_drift "go: a contract go-config.py refuses is drift" "$R" "refused by go-config.py"
+
+# golangci-lint reads .golangci.json, .toml and .yaml before .golangci.yml: any one of them
+# replaces the generated config for a bare run.
+for f in .golangci.yaml .golangci.toml .golangci.json; do
+  R="$(fresh_go)"; printf 'version: "2"\nlinters:\n  default: none\n' > "$R/$f"
+  go_drift "go: a $f beside the generated .golangci.yml is drift" "$R" "$f is present beside the generated .golangci.yml"
+done
 
 R="$(fresh_go)"; printf 'lint: ; true\n' >> "$R/Makefile.quality"
 go_drift "go: an edited Makefile.quality is drift" "$R" "Makefile.quality diverges"

@@ -7,7 +7,9 @@ format: ; gofumpt -w . && goimports -w .
 format-check:
 	@a="$$(gofumpt -l .)" && b="$$(goimports -l .)" || exit 1; \
 	if [ -n "$$a$$b" ]; then printf '%s\n' $$a $$b | sort -u >&2; echo "format-check: not formatted — run make format" >&2; exit 1; fi
-lint: ; golangci-lint run ./...
+# --config: golangci-lint prefers a .golangci.json/.toml/.yaml over .golangci.yml, so a sibling
+# file would otherwise replace the generated config (check-drift.sh also reports one).
+lint: ; golangci-lint run --config .golangci.yml ./...
 vuln: ; govulncheck ./...
 # ponytail: no-op. The go profile keeps no burn-down ledger (the drift check refuses one):
 # .golangci.yml is generated from the kit and .quality/go-contract.json only, and an exception

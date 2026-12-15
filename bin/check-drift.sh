@@ -103,6 +103,13 @@ elif [ "$PROFILE" = go ]; then
     fi
     rm -f "$RENDERED"
   fi
+  # golangci-lint 2.16.0 searches .golangci.json, .toml, .yaml, then .yml, so a sibling at the root
+  # replaces the generated file for any bare `golangci-lint run` (an editor, a hook, a CI step).
+  for f in .golangci.yaml .golangci.toml .golangci.json; do
+    if [ -e "$REPO/$f" ] || [ -L "$REPO/$f" ]; then
+      err "$f is present beside the generated .golangci.yml — golangci-lint reads it first, so it replaces the kit's config; delete it (import rules belong in .quality/go-contract.json, exceptions in //nolint:<linter> // <reason>)"
+    fi
+  done
   same go/Makefile.quality Makefile.quality
   grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"
