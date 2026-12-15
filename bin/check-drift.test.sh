@@ -1797,6 +1797,18 @@ for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
   printf 'include Makefile.quality\n' > "$R/$entry"
   go_drift "go: a $entry beside Makefile is drift" "$R" "spelled exactly Makefile; rename or remove $entry"
 done
+# on its own, with no Makefile (renamed through an intermediate name so it works on any volume)
+for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
+  R="$(fresh_go)"; mv "$R/Makefile" "$R/Makefile.tmp"; mv "$R/Makefile.tmp" "$R/$entry"
+  go_drift "go: a lone $entry (no Makefile) is drift" "$R" "spelled exactly Makefile; rename or remove $entry"
+done
+# the entries are listed, not parsed out of ls output
+R="$(fresh_go)"; printf 'all: ;\n' > "$R/GNUmakefile"
+rc=0; out="$(QUOTING_STYLE=c KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
+[ "$rc" != 0 ] && drift_has "$out" "rename or remove GNUmakefile" && ok "go: a GNUmakefile is drift under QUOTING_STYLE=c" || bad "go: a GNUmakefile is drift under QUOTING_STYLE=c" "rc=$rc $out"
+R="$(fresh_go)"; : > "$R/notes
+makefile"
+gate "$R"; chk "go: a file named notes<newline>makefile is not a makefile" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
 # a symlinked repo root is followed
 R="$(fresh_go)"; printf 'all: ;\n' > "$R/GNUmakefile"; L="$(mktemp -d)/link"; ln -s "$R" "$L"
 go_drift "go: a stray GNUmakefile in a symlinked repo root is drift" "$L" "rename or remove GNUmakefile"

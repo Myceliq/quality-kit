@@ -786,7 +786,7 @@ rc=0; out="$(FAKE_LIST_FAIL=1 fz)" || rc=$?
 [ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && echo "$out" | grep -q 'build failed' \
   && ok "go: make fuzz fails when the target listing fails" || bad "go: make fuzz fails when the target listing fails" "rc=$rc $out"
 rc=0; out="$(FAKE_FUZZ_FAIL=1 fz)" || rc=$?
-[ "$rc" != 0 ] && [ "$(wc -l < "$FZ/log")" = 1 ] \
+[ "$rc" != 0 ] && [ "$(wc -l < "$FZ/log")" -eq 1 ] \
   && ok "go: make fuzz stops at the first failing target" || bad "go: make fuzz stops at the first failing target" "rc=$rc $out | log: $(cat "$FZ/log")"
 rm -r "$FZ"
 
@@ -888,8 +888,22 @@ for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
   printf 'include Makefile.quality\n' > "$R/$entry"
   go_refused "go: a $entry beside Makefile is refused" "$R" "spelled exactly Makefile; rename or remove $entry"
 done
+# on its own, with no Makefile (so it runs on any volume: a lone lowercase makefile is what a
+# case-insensitive volume shows as the Makefile)
+for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile.quality\n' > "$R/$entry"
+  go_refused "go: a lone $entry (no Makefile) is refused" "$R" "spelled exactly Makefile; rename or remove $entry"
+done
+# the entries are listed, not parsed out of ls output: a quoting style does not hide one, and a name
+# holding a newline is one name, not a phantom makefile
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/GNUmakefile"
-go_refused "go: a GNUmakefile with no Makefile is refused" "$R" "rename or remove GNUmakefile"
+rc=0; out="$(QUOTING_STYLE=c bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 78 ] && echo "$out" | grep -qF "rename or remove GNUmakefile" \
+  && ok "go: a GNUmakefile is refused under QUOTING_STYLE=c" || bad "go: a GNUmakefile is refused under QUOTING_STYLE=c" "rc=$rc $out"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"; : > "$R/notes
+makefile"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && ok "go: a file named notes<newline>makefile is not a makefile" || bad "go: a file named notes<newline>makefile is not a makefile" "rc=$rc $out"
 # a symlinked repo root is followed
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/GNUmakefile"; L="$(mktemp -d)/link"; ln -s "$R" "$L"
 rc=0; out="$(bash "$S" "$L" --profile go 2>&1)" || rc=$?

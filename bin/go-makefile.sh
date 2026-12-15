@@ -7,21 +7,22 @@
 #       only governs `make validate` when the root file is Makefile. On a case-insensitive volume a
 #       lowercase `makefile` is also what `Makefile` resolves to, so a write through one lands in the
 #       other and a Linux checkout then has no `Makefile` at all. Rather than emulate make's search, the
-#       profile asks for the one spelling. Only the root's children are listed (ls -A, with a trailing
-#       slash so a symlinked root is followed), so a checkout directory named makefile is not an entry,
-#       and a listing error is a refusal.
+#       profile asks for the one spelling. The root's children are listed with os.listdir (a symlinked
+#       root is followed; a checkout directory named makefile is not an entry; a name holding a newline
+#       or a quote is one name, which parsing `ls` output would get wrong), and a listing error is a
+#       refusal.
 # Usage: go-makefile.sh <repo>   Exit: 0 fine; 1 not, with the entry and the remedy on stderr.
 set -euo pipefail
-REPO="${1:?usage: go-makefile.sh <repo>}"
-if ! ENTRIES="$(ls -A -- "$REPO/")"; then
-  echo "cannot list $REPO to check its makefile spelling" >&2
-  exit 1
-fi
-while IFS= read -r entry; do
-  [ -n "$entry" ] || continue
-  lower="$(printf '%s' "$entry" | tr '[:upper:]' '[:lower:]')"
-  if { [ "$lower" = makefile ] || [ "$lower" = gnumakefile ]; } && [ "$entry" != Makefile ]; then
-    echo "the go profile needs the root makefile spelled exactly Makefile; rename or remove $entry" >&2
-    exit 1
-  fi
-done <<<"$ENTRIES"
+exec python3 -I -c '
+import os
+import sys
+
+repo = sys.argv[1]
+try:
+    names = os.listdir(repo)
+except OSError as e:
+    sys.exit(f"cannot list {repo} to check its makefile spelling: {e}")
+for name in sorted(names):
+    if name.lower() in ("makefile", "gnumakefile") and name != "Makefile":
+        sys.exit(f"the go profile needs the root makefile spelled exactly Makefile; rename or remove {name}")
+' "${1:?usage: go-makefile.sh <repo>}"

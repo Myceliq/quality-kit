@@ -103,9 +103,13 @@ def gomod(path):
     if exe is None:
         die("go is not on PATH — the go profile reads go.mod with go itself (go mod edit -json), never by hand; "
             "install the Go in go/PINS, or put it on PATH")
+    exe = os.path.abspath(exe)
     with tempfile.TemporaryDirectory() as cwd:
-        p = subprocess.run([os.path.abspath(exe), "mod", "edit", "-json", os.path.abspath(path)], cwd=cwd, capture_output=True,
-                           text=True, check=False, env={**os.environ, "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": "off"})
+        try:
+            p = subprocess.run([exe, "mod", "edit", "-json", os.path.abspath(path)], cwd=cwd, capture_output=True,
+                               text=True, check=False, env={**os.environ, "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": "off"})
+        except OSError as e:  # on PATH but not launchable: a shim whose interpreter is gone, a bad binary
+            die(f"cannot run {exe}: {e}")
     if p.returncode != 0:
         die(f"go cannot parse {path}: {p.stderr.strip()}")
     try:
