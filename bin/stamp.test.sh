@@ -723,6 +723,8 @@ fi
 # --- the go profile -----------------------------------------------------------
 # shellcheck source=go/PINS
 . "$DIR/../go/PINS"
+# shellcheck source=go/toolchain-test.sh
+. "$DIR/../go/toolchain-test.sh"
 # nogo_path: a PATH with the tools the scripts use and no go, to prove the go profile refuses without it
 nogo_path() {
   local d t p; d="$(mktemp -d)"
@@ -817,17 +819,18 @@ rc=0; out="$(FAKE_LIST_JUNK=1 fz)" || rc=$?
   && ok "go: make fuzz fails on listing output it does not recognise" || bad "go: make fuzz fails on listing output it does not recognise" "rc=$rc $out"
 rm -r "$FZ"
 
-# the profile reads go.mod with the go command, so these cases need go (the CI job installs it)
-if ! command -v go >/dev/null 2>&1; then
-  echo "SKIP go profile stamp cases — go is not on PATH"
+# the profile reads go.mod with the go command, so these cases need the pinned go (the CI job installs it)
+GOMISS="$(go_missing go)"
+if [ -n "$GOMISS" ]; then
+  go_unavailable "go profile stamp cases" "$GOMISS"
 else
 GOR="$(mk_go_repo "toolchain go$GO_VERSION")"
 rc=0; out="$(bash "$S" "$GOR" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && ok "go: stamp succeeds on a module with the pinned toolchain" || bad "go: stamp succeeds on a module with the pinned toolchain" "rc=$rc $out"
 cmp -s "$DIR/../go/Makefile.quality" "$GOR/Makefile.quality" \
   && ok "go: Makefile.quality is the kit's" || bad "go: Makefile.quality is the kit's" "missing or different"
-grep -qx 'include Makefile.quality' "$GOR/Makefile" 2>/dev/null \
-  && ok "go: the root Makefile includes Makefile.quality" || bad "go: the root Makefile includes Makefile.quality" "$(cat "$GOR/Makefile" 2>&1)"
+cmp -s "$DIR/../go/Makefile.root" "$GOR/Makefile" && grep -qx 'include Makefile.quality' "$GOR/Makefile" \
+  && ok "go: the root Makefile is the kit's, including Makefile.quality" || bad "go: the root Makefile is the kit's, including Makefile.quality" "$(cat "$GOR/Makefile" 2>&1)"
 # The skeleton, with go.mod's module path filled in: an empty one lets no package import its own module.
 python3 -c "
 import json, sys
@@ -838,7 +841,8 @@ python3 -I "$DIR/go-config.py" "$DIR/.." "$GOR" > "$GOR.want" 2>&1 || true
 cmp -s "$GOR.want" "$GOR/.golangci.yml" \
   && ok "go: .golangci.yml is go-config.py's output" || bad "go: .golangci.yml is go-config.py's output" "missing or different"
 grep -q '  \.golangci\.yml$' "$GOR/.quality/manifest.sha256" && grep -q '  Makefile\.quality$' "$GOR/.quality/manifest.sha256" \
-  && ok "go: .golangci.yml and Makefile.quality are in the manifest" || bad "go: .golangci.yml and Makefile.quality are in the manifest" "$(cat "$GOR/.quality/manifest.sha256" 2>&1)"
+  && grep -q '  Makefile$' "$GOR/.quality/manifest.sha256" \
+  && ok "go: .golangci.yml, Makefile.quality and Makefile are in the manifest" || bad "go: .golangci.yml, Makefile.quality and Makefile are in the manifest" "$(cat "$GOR/.quality/manifest.sha256" 2>&1)"
 grep -q 'go-contract\.json' "$GOR/.quality/manifest.sha256" 2>/dev/null \
   && bad "go: the contract is repo-owned, not in the manifest" "$(cat "$GOR/.quality/manifest.sha256")" || ok "go: the contract is repo-owned, not in the manifest"
 python3 -c "
@@ -915,7 +919,7 @@ rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
 # the root makefile is exactly Makefile: make runs GNUmakefile, else makefile, else Makefile, and on a
 # case-insensitive volume a lowercase makefile is the Makefile, so none of them may sit beside it
 for entry in GNUmakefile gnumakefile makefile MAKEFILE; do
-  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; cp "$DIR/../go/Makefile.root" "$R/Makefile"
   if [ -e "$R/$entry" ]; then echo "SKIP go: $entry beside Makefile is refused — this volume treats it as the Makefile"; continue; fi
   printf 'include Makefile.quality\n' > "$R/$entry"
   go_refused "go: a $entry beside Makefile is refused" "$R" "spelled exactly Makefile; rename or remove $entry"
@@ -932,7 +936,7 @@ R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/GNUmakefile
 rc=0; out="$(QUOTING_STYLE=c bash "$S" "$R" --profile go 2>&1)" || rc=$?
 [ "$rc" = 78 ] && echo "$out" | grep -qF "rename or remove GNUmakefile" \
   && ok "go: a GNUmakefile is refused under QUOTING_STYLE=c" || bad "go: a GNUmakefile is refused under QUOTING_STYLE=c" "rc=$rc $out"
-R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"; : > "$R/notes
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; cp "$DIR/../go/Makefile.root" "$R/Makefile"; : > "$R/notes
 makefile"
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && ok "go: a file named notes<newline>makefile is not a makefile" || bad "go: a file named notes<newline>makefile is not a makefile" "rc=$rc $out"
@@ -942,14 +946,27 @@ rc=0; out="$(bash "$S" "$L" --profile go 2>&1)" || rc=$?
 [ "$rc" = 78 ] && echo "$out" | grep -qF "rename or remove GNUmakefile" && [ ! -e "$R/.quality-kit.json" ] \
   && ok "go: a stray GNUmakefile in a symlinked repo root is refused" || bad "go: a stray GNUmakefile in a symlinked repo root is refused" "rc=$rc $out"
 # a checkout directory named makefile is not an entry of the root
-R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; cp "$DIR/../go/Makefile.root" "$R/Makefile"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
 rc=0; out="$(bash "$S" "$P/makefile" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && ok "go: a repo checked out in a directory named makefile is stamped" || bad "go: a repo checked out in a directory named makefile is stamped" "rc=$rc $out"
-# the include line is matched whole: a near-miss in the Makefile does not stop the stamp adding the real one
-R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile-quality\n' > "$R/Makefile"
-rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 0 ] && grep -Fqx 'include Makefile.quality' "$R/Makefile" \
-  && ok "go: a near-miss include in the Makefile does not stand in for the real one" || bad "go: a near-miss include in the Makefile does not stand in for the real one" "rc=$rc $out"
+# The root Makefile is the kit's: a repo's own one could hold the include in a dead conditional, define
+# its own validate, or override lint after the include. It is refused, nothing written; --force replaces it.
+for body in 'include Makefile-quality' $'ifdef NEVER\ninclude Makefile.quality\nendif\nvalidate: ; @true' \
+            $'include Makefile.quality\nlint: ; @true'; do
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '%s\n' "$body" > "$R/Makefile"
+  go_refused "go: a repo-owned root Makefile is refused (${body%%$'\n'*}...)" "$R" "the go profile owns the root Makefile"
+done
+rc=0; out="$(bash "$S" "$R" --profile go --force 2>&1)" || rc=$?
+[ "$rc" = 0 ] && cmp -s "$DIR/../go/Makefile.root" "$R/Makefile" \
+  && ok "go: --force replaces a repo-owned root Makefile with the kit's" || bad "go: --force replaces a repo-owned root Makefile with the kit's" "rc=$rc $out"
+# a symlinked Makefile is refused even with --force, and its target is not written
+for f in "" --force; do
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; OUT="$(mktemp -d)"; printf 'all: ;\n' > "$OUT/target"; ln -s "$OUT/target" "$R/Makefile"
+  rc=0; out="$(bash "$S" "$R" --profile go $f 2>&1)" || rc=$?
+  [ "$rc" = 78 ] && echo "$out" | grep -qF "root Makefile is a symlink" && [ "$(cat "$OUT/target")" = 'all: ;' ] \
+    && [ ! -e "$R/.quality-kit.json" ] \
+    && ok "go: a symlinked root Makefile is refused${f:+ with $f}, its target untouched" || bad "go: a symlinked root Makefile is refused${f:+ with $f}, its target untouched" "rc=$rc $out"
+done
 # an older language version brings back per-loop variables and pre-1.23 timers
 go_refused "go: a go line of an older major.minor (go 1.22) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.22)" "must be go ${GO_VERSION%.*}"
 # a godebug directive can bring back old runtime behaviour, in either syntax
@@ -984,17 +1001,26 @@ rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
 
 # --- go: make fuzz against the real go: every Fuzz target of every package runs ---
 # Two packages with one target each, a Test that is not a target, and a package with no tests. 1x runs a
-# target once, so this stays short.
-RF="$(mktemp -d)"; mkdir -p "$RF/a" "$RF/b" "$RF/c"
+# target once, so this stays short. Each fuzz callback writes its own marker file, and TestKeep fails if
+# make fuzz ever selects it, so the case proves the targets ran, not just that they were announced.
+RF="$(mktemp -d)"; mkdir -p "$RF/a" "$RF/b" "$RF/c" "$RF/marks"
 cp "$DIR/../go/Makefile.quality" "$RF/Makefile"
 printf 'module example.com/rf\n\ngo %s\n' "${GO_VERSION%.*}" > "$RF/go.mod"
-printf 'package a\n\nimport "testing"\n\nfunc FuzzA(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) { _ = i }) }\n\nfunc TestKeep(t *testing.T) {}\n' > "$RF/a/a_test.go"
-printf 'package b\n\nimport "testing"\n\nfunc FuzzB(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) { _ = i }) }\n' > "$RF/b/b_test.go"
+fz_target() { # <dir> <package> <Fuzz name> [extra source]
+  printf 'package %s\n\nimport (\n\t"os"\n\t"path/filepath"\n\t"testing"\n)\n\nfunc %s(f *testing.F) {\n\tf.Add(1)\n\tf.Fuzz(func(t *testing.T, i int) {\n\t\t_ = i\n\t\tif err := os.WriteFile(filepath.Join(os.Getenv("FUZZ_MARKS"), "%s"), nil, 0o600); err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t})\n}\n%s' \
+    "$2" "$3" "$3" "${4:-}" > "$RF/$1/$1_test.go"
+}
+fz_target a a FuzzA $'\nfunc TestKeep(t *testing.T) { t.Fatal("make fuzz ran an ordinary test") }\n'
+fz_target b b FuzzB
 printf 'package c\n' > "$RF/c/c.go"
-rc=0; out="$(cd "$RF" && GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 make fuzz FUZZTIME=1x 2>&1)" || rc=$?
-[ "$rc" = 0 ] && echo "$out" | grep -qF "fuzz: FuzzA in example.com/rf/a for 1x" && echo "$out" | grep -qF "fuzz: FuzzB in example.com/rf/b for 1x" \
-  && ! echo "$out" | grep -q "TestKeep" \
-  && ok "go: make fuzz runs every Fuzz target of every package with the real go" || bad "go: make fuzz runs every Fuzz target of every package with the real go" "rc=$rc $out"
+rc=0; out="$(cd "$RF" && FUZZ_MARKS="$RF/marks" GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 make fuzz FUZZTIME=1x 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [ -e "$RF/marks/FuzzA" ] && [ -e "$RF/marks/FuzzB" ] && ! echo "$out" | grep -q "TestKeep" \
+  && ok "go: make fuzz runs every Fuzz target of every package with the real go" \
+  || bad "go: make fuzz runs every Fuzz target of every package with the real go" "rc=$rc marks=[$(ls "$RF/marks" | tr '\n' ' ')] $out"
+# the control: the same module's ordinary tests do run TestKeep, so its Fatal is live
+rc=0; out="$(cd "$RF" && GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 go test ./a 2>&1)" || rc=$?
+[ "$rc" != 0 ] && echo "$out" | grep -q "make fuzz ran an ordinary test" \
+  && ok "go: control — TestKeep fails when it runs" || bad "go: control — TestKeep fails when it runs" "rc=$rc $out"
 rm -r "$RF"
 
 # --- go: `make validate` passes on a freshly stamped module, with the pinned tools ---
@@ -1007,19 +1033,10 @@ if [ -n "${GOLANGCI_BIN:-}" ] && GLB="$(command -v "$GOLANGCI_BIN")"; then
   ln -s "$GLB" "$GOT/bin/golangci-lint"
 fi
 GOPATHS="$GOT/bin:$PATH"
-missing=""
-v="$(PATH="$GOPATHS" GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
-[ "$v" = "go$GO_VERSION" ] || missing="$missing go$GO_VERSION(found:${v:-none})"
-v="$(PATH="$GOPATHS" golangci-lint --version 2>/dev/null || true)"
-case "$v" in "golangci-lint has version $GOLANGCI_VERSION "*) ;; *) missing="$missing golangci-lint-$GOLANGCI_VERSION" ;; esac
-v="$(PATH="$GOPATHS" gofumpt --version 2>/dev/null || true)"
-case "$v" in "$GOFUMPT_VERSION "*) ;; *) missing="$missing gofumpt-$GOFUMPT_VERSION" ;; esac
-PATH="$GOPATHS" command -v goimports >/dev/null 2>&1 || missing="$missing goimports"
-v="$(PATH="$GOPATHS" govulncheck -version 2>/dev/null || true)"
-case "$v" in *"govulncheck@$GOVULNCHECK_VERSION"*) ;; *) missing="$missing govulncheck-$GOVULNCHECK_VERSION" ;; esac
-command -v make >/dev/null 2>&1 || missing="$missing make"
+# golangci-lint is found on PATH here (make lint runs it by name), so GOLANGCI_BIN is linked in above
+missing="$(PATH="$GOPATHS" GOLANGCI_BIN= go_missing go golangci-lint gofumpt goimports govulncheck make)"
 if [ -n "$missing" ]; then
-  echo "SKIP go: make validate on a stamped module — not on PATH:$missing"
+  go_unavailable "go: make validate on a stamped module" "$missing"
 else
   V="$GOT/m"; mkdir -p "$V/p"
   (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local go mod init example.com/gofix 2>/dev/null \

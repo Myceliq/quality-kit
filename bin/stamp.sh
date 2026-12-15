@@ -239,6 +239,17 @@ if [ "$PROFILE" = go ]; then
   bash "$KIT/bin/go-toolchain.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
   # the root makefile is exactly Makefile (bin/go-makefile.sh says why)
   bash "$KIT/bin/go-makefile.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix the makefile, then re-stamp." >&2; exit 78; }
+  # The root Makefile is the kit's (go/Makefile.root says why). A symlink or other non-regular entry
+  # is refused even with --force: writing through one would land outside the checkout. A regular
+  # Makefile that is not the kit's holds the repo's own rules, which --force alone may replace.
+  if [ -L "$REPO/Makefile" ] || { [ -e "$REPO/Makefile" ] && [ ! -f "$REPO/Makefile" ]; }; then
+    echo "Refusing to stamp the go profile: the root Makefile is a symlink or not a regular file; delete it, then re-stamp." >&2
+    exit 78
+  fi
+  if [ -e "$REPO/Makefile" ] && [ "$FORCE" -ne 1 ] && ! cmp -s "$KIT/go/Makefile.root" "$REPO/Makefile"; then
+    echo "Refusing to stamp the go profile: the go profile owns the root Makefile (one line, include Makefile.quality), so make validate runs exactly the kit's recipes. Move this Makefile's own rules to another file (run them with make -f <file>), then delete it and re-stamp, or re-stamp with --force to replace it." >&2
+    exit 78
+  fi
   # The contract is repo-owned (which package may import which), and a re-stamp renders from
   # the repo's own. A first stamp writes the kit's skeleton with go.mod's module path filled in:
   # with an empty module the generated depguard rules let a package import nothing of its own
@@ -309,8 +320,7 @@ if [ "$PROFILE" = python ]; then
 elif [ "$PROFILE" = go ]; then
   RUNNER=make
   put go/Makefile.quality 644 Makefile.quality
-  touch "$REPO/Makefile"
-  grep -Fqx 'include Makefile.quality' "$REPO/Makefile" || printf '\ninclude Makefile.quality\n' >> "$REPO/Makefile"
+  put go/Makefile.root    644 Makefile
   [ -f "$REPO/.quality/go-contract.json" ] || install -m 644 "$CONTRACT" "$REPO/.quality/go-contract.json"
   # generated, like ruff.toml, and byte-owned: the drift check diffs it against a fresh render
   install -m 644 "$GOTMP/golangci.yml" "$REPO/.golangci.yml"

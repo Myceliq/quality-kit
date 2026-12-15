@@ -595,18 +595,25 @@ def js_lines(lines, is_jsx=False):
     return counted
 
 
+GO_CGO_IMPORT = re.compile(r'\s*import\s+"C"\s*(//.*|/\*.*)?')
+
+
 def go_lines(lines):
     """What: counted lines of Go. Where: the .go branch of count().
     Why: a raw string (backticks) spans lines and its body is payload, so '//'
     or '/*' in it is code; '"' and "'" literals end at the line's end (Go has no
     multi-line ones) and honour a backslash. Block-comment and raw-string state
     carry across lines; a line is counted when any code char is seen on it.
+    The comment group right before `import "C"` is cgo's preamble, C source that
+    cgo compiles, so its non-blank lines count: `pending` holds the comment-only
+    lines since the last code or blank line outside a comment.
     ponytail: no tokenizer, so a literal cut off by malformed source is closed
     at EOL; ambiguity counts, same as every other language here — a block
     comment left open at EOF gives its swallowed lines back, as js_lines does."""
-    counted = swallowed = 0
+    counted = swallowed = pending = 0
     in_comment = in_raw = False
     for line in lines:
+        starts_in_comment = in_comment
         has_code = in_raw
         quote = None
         i = 0
@@ -644,8 +651,16 @@ def go_lines(lines):
                 i += 1
         if has_code:
             counted += 1
-        elif in_comment:
-            swallowed += 1
+            if GO_CGO_IMPORT.fullmatch(line):
+                counted += pending
+            pending = 0
+        else:
+            if line.strip():
+                pending += 1
+            elif not starts_in_comment and not in_comment:
+                pending = 0  # a blank line outside a comment ends the group
+            if in_comment:
+                swallowed += 1
     return counted + (swallowed if in_comment else 0)
 
 

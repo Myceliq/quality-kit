@@ -17,7 +17,11 @@ Contract (see go/go-contract.json): {"module": "example.com/x",
 One depguard rule per system (its directory under the go.mod directory, recursively, minus any system
 nested in it) allows $gostd, its own packages, its may_import and the modules; a system nested under
 the system itself or under a may_import entry is denied unless listed in may_import. "<main>" covers
-every other file and allows $gostd, the whole module and the modules.
+every other file and allows $gostd, the whole module and the modules. Every rule denies a module that
+go.mod requires inside an allowed module's path but that the contract does not list: it is a module of
+its own (github.com/aws/aws-sdk-go-v2/service/s3 beside github.com/aws/aws-sdk-go-v2), which the
+allowed module's path prefix would otherwise let in without its own entry and reason.
+At most MAX_ENTRIES systems and MAX_ENTRIES modules: the rules repeat the module list per system.
 """
 import json
 import os
@@ -31,6 +35,7 @@ from typing import NoReturn
 MARKER = "# @depguard@"  # a line in the base config, alone, indented like the settings it joins
 TOP = {"module", "systems", "modules"}
 SYSTEM = {"may_import"}
+MAX_ENTRIES = 256  # ponytail: a fixed bound on systems and on modules, raise it when a real repo needs more
 CATCH_ALL = "<main>"  # the depguard rule for every file outside a system; not a valid PATH
 PATH = re.compile(r"^[A-Za-z0-9_.~-]+(/[A-Za-z0-9_.~-]+)*$")  # no glob, `$` or YAML-significant byte
 
@@ -66,6 +71,10 @@ def load(path):
         die("systems and modules must be objects")
     if systems and not module:
         die("systems need a module")
+    # The rendered rules hold every module once per system, so the output grows with their product:
+    # bound both before anything is expanded.
+    if len(systems) > MAX_ENTRIES or len(modules) > MAX_ENTRIES:
+        die(f"the contract lists {len(systems)} systems and {len(modules)} modules; the limit is {MAX_ENTRIES} each")
     for name, s in systems.items():
         check_path("system", name)
         if not isinstance(s, dict):
@@ -98,6 +107,10 @@ def gomod(path):
     separators, and a disagreement is a way to name a module the build never sees. Run from an
     empty directory with the toolchain pinned local, so nothing is downloaded and no workspace or
     module in the caller's tree is read. A missing go or an unparseable go.mod is a refusal."""
+    # Only a regular file: go quotes a line it cannot parse, so a go.mod symlinked at a file outside the
+    # checkout (a token) would have that file's text printed into a CI log.
+    if os.path.islink(path) or not os.path.isfile(path):
+        die(f"{path} is a symlink or not a regular file — the go profile reads only a regular go.mod")
     # resolved here, in the caller's directory: a relative PATH entry means something else from the empty one
     exe = shutil.which("go")
     if exe is None:
@@ -142,8 +155,12 @@ def pkgs(prefix):
     return [prefix + "$", prefix + "/"]
 
 
-def render(module, systems, modules):
+def render(module, systems, modules, requires=()):
     q = json.dumps
+    # required modules inside an allowed module's path that the contract does not list: denied everywhere
+    split = sorted(r for r in set(requires) - set(modules) if any(r.startswith(m + "/") for m in modules))
+    split_deny = [(pk, f"module {r} is not in the contract's modules: it is a module of its own, "
+                   "not a package of the allowed module whose path it extends") for r in split for pk in pkgs(r)]
     ext = [m for name in sorted(modules) for m in pkgs(name)]
     own = lambda p: pkgs(f"{module}/{p}")  # noqa: E731
     names = sorted(systems)
@@ -159,10 +176,11 @@ def render(module, systems, modules):
         # that is not itself listed in may_import is denied; deny beats the shorter allow entry.
         covered = [n, *mi]
         deny = [m for m in names if m != n and m not in mi and any(m.startswith(c + "/") for c in covered)]
-        rules.append((n, [where(n), *nested], allow, deny))
+        deny = [(pk, f"system {m} is not in may_import of {n}") for m in deny for pk in own(m)]
+        rules.append((n, [where(n), *nested], allow, deny + split_deny))
     # a key no system can have: a system directory named main must not collide with the catch-all
     rules.append((CATCH_ALL, ["$all", *[f"!{where(n)}" for n in names]],
-                  ["$gostd", *(pkgs(module) if module else []), *ext], []))
+                  ["$gostd", *(pkgs(module) if module else []), *ext], split_deny))
     out = ["    depguard:", "      rules:"]
     for n, files, allow, deny in rules:
         out += [
@@ -173,9 +191,8 @@ def render(module, systems, modules):
         ]
         if deny:
             out.append("          deny:")
-            for m in deny:
-                for pk in own(m):
-                    out += [f"            - pkg: {q(pk)}", f"              desc: {q(f'system {m} is not in may_import of {n}')}"]
+            for pk, desc in deny:
+                out += [f"            - pkg: {q(pk)}", f"              desc: {q(desc)}"]
     return out
 
 
@@ -203,15 +220,19 @@ def main(argv):
     if len(hits) != 1:
         die(f"the base config needs exactly one {MARKER} line, found {len(hits)}")
     loaded = load(contract)
-    gomod = os.path.join(repo, "go.mod")
-    if os.path.exists(gomod):
-        declared = gomod_module(gomod)
+    mod_path = os.path.join(repo, "go.mod")
+    requires = set()
+    if os.path.lexists(mod_path):  # lexists: a dangling go.mod symlink is refused by gomod(), not skipped
+        d = gomod(mod_path)
+        declared = (d.get("Module") or {}).get("Path", "")
         if not declared:
-            die(f"{gomod} declares no module")
+            die(f"{mod_path} declares no module")
         if declared != loaded[0]:
             die(f"the contract's module {loaded[0]!r} is not the go.mod's module {declared!r} — set \"module\" in {contract} "
                 "to the go.mod's path, then re-stamp")
-    block = render(*loaded)
+        # every module go.mod requires, direct or indirect: render() denies the unlisted ones nested in a listed one
+        requires = {r.get("Path", "") for r in d.get("Require") or []}
+    block = render(*loaded, requires)
     lines = ["# Generated by quality-kit bin/go-config.py from the go base config and the repo's", "# .quality/go-contract.json. Do not edit: change the contract and regenerate."]
     lines += base[: hits[0]] + block + base[hits[0] + 1 :]
     sys.stdout.write("\n".join(lines))

@@ -1750,9 +1750,14 @@ R="$(fresh)"; out="$(run "$R")" && ! echo "$out" | grep -q '^DRIFT:' \
   && ok "fresh marker with all keys is clean" || bad "fresh marker with all keys is clean" "$out"
 
 # --- the go profile: a generated .golangci.yml and the pinned toolchain line ---
-# the profile reads go.mod with the go command, so these cases need go (the CI job installs it)
-if ! command -v go >/dev/null 2>&1; then
-  echo "SKIP go profile drift cases — go is not on PATH"
+# the profile reads go.mod with the go command, so these cases need the pinned go (the CI job installs it)
+# shellcheck source=go/PINS
+. "$KITROOT/go/PINS"
+# shellcheck source=go/toolchain-test.sh
+. "$KITROOT/go/toolchain-test.sh"
+GOMISS="$(go_missing go)"
+if [ -n "$GOMISS" ]; then
+  go_unavailable "go profile drift cases" "$GOMISS"
 else
 # nogo_path: a PATH with the tools the scripts use and no go, to prove the go profile refuses without it
 nogo_path() {
@@ -1816,6 +1821,14 @@ go_drift "go: a tracked nested go.mod is drift" "$R" "sub/go.mod is a second Go 
 SNAP="$(mktemp -d)"; cp -a "$R/." "$SNAP/"; rm -r "$SNAP/.git"
 rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$SNAP" 2>&1)" || rc=$?
 if [ "$rc" != 0 ] && drift_has "$out" "sub/go.mod is a second Go module root"; then ok "go: a nested go.mod is drift in the gate's snapshot too"; else bad "go: a nested go.mod is drift in the gate's snapshot too" "rc=$rc $out"; fi
+# an ignored, untracked go.mod is invisible to git listings, and go still honours it: tracked sub/q.go drops out of ./...
+R="$(fresh_go)"; mkdir -p "$R/sub"; printf 'package sub\n' > "$R/sub/q.go"; printf 'sub/go.mod\n' >> "$R/.gitignore"
+(cd "$R" && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m sub)
+printf 'module example.com/sub\n\ngo 1.27\n' > "$R/sub/go.mod"
+go_drift "go: an ignored, untracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
+# go's ./... skips testdata and directories starting with . or _, so a go.mod there splits nothing off
+R="$(fresh_go)"; for d in testdata/m _tools/m .cache/m; do mkdir -p "$R/$d"; printf 'module example.com/x\n' > "$R/$d/go.mod"; done
+gate "$R"; chk "go: a go.mod under testdata, _tools or .cache is not a second module root" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
 R="$(fresh_go)"; sed -i 's|^module .*|module example.com/renamed|' "$R/go.mod"
 go_drift "go: a contract module that is not go.mod's is drift" "$R" "refused by go-config.py"
 # the root makefile is exactly Makefile: make runs GNUmakefile, else makefile, else Makefile, and on a
@@ -1844,11 +1857,16 @@ go_drift "go: a stray GNUmakefile in a symlinked repo root is drift" "$L" "renam
 # a checkout directory named makefile is not an entry of the root
 R="$(fresh_go)"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
 gate "$P/makefile"; chk "go: a repo checked out in a directory named makefile is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
-# a Makefile without the include is only the root Makefile's own drift
+# the root Makefile is the kit's: an edit there is only the root Makefile's own drift
 R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"
-gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift" eval '[ "$rc" != 0 ] && drift_has "$out" "root Makefile no longer includes" && ! echo "$out" | grep -q "spelled exactly"'
+gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift" eval '[ "$rc" != 0 ] && drift_has "$out" "Makefile diverges from kit" && ! echo "$out" | grep -q "spelled exactly"'
 R="$(fresh_go)"; printf 'include Makefile-quality\n' > "$R/Makefile"
-go_drift "go: a near-miss include in the Makefile is drift" "$R" "root Makefile no longer includes"
+go_drift "go: a near-miss include in the Makefile is drift" "$R" "Makefile diverges from kit"
+# each way a repo-owned root Makefile could run something other than the kit's recipes
+R="$(fresh_go)"; printf 'ifdef NEVER\ninclude Makefile.quality\nendif\nvalidate: ; @true\n' > "$R/Makefile"
+go_drift "go: an include in a dead conditional beside a repo validate is drift" "$R" "Makefile diverges from kit"
+R="$(fresh_go)"; printf 'lint: ; @true\n' >> "$R/Makefile"
+go_drift "go: a lint rule after the include is drift" "$R" "Makefile diverges from kit"
 # no go on PATH: DRIFT with the reason, never a hand-parsed go.mod
 R="$(fresh_go)"; NG="$(nogo_path)"
 rc=0; out="$(PATH="$NG" KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
@@ -1883,10 +1901,12 @@ done
 
 R="$(fresh_go)"; printf 'lint: ; true\n' >> "$R/Makefile.quality"
 go_drift "go: an edited Makefile.quality is drift" "$R" "Makefile.quality diverges"
-R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"
-go_drift "go: a dropped Makefile include is drift" "$R" "include"
 R="$(fresh_go)"; mkdir -p "$R/.github/workflows"; cp "$KITROOT/ts/quality.npm.yml" "$R/.github/workflows/quality.yml"
-go_drift "go: a TS workflow beside profile go is drift" "$R" "quality.yml"
+go_drift "go: the kit's TS workflow beside profile go is drift" "$R" "quality.yml is the kit's stamped TS workflow"
+# a repo-owned workflow at the same path, wiring the drift check and make validate, is the repo's own
+R="$(fresh_go)"; mkdir -p "$R/.github/workflows"
+printf 'name: quality\non: [pull_request]\njobs:\n  quality:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash kit/bin/check-drift.sh .\n      - run: make validate\n' > "$R/.github/workflows/quality.yml"
+gate "$R"; chk "go: a repo-owned .github/workflows/quality.yml is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
 R="$(fresh_go)"; qk_mut "$R" "d['ruleOverrides']['burnDown']['forbidigo'] = 3"
 go_drift "go: a burn-down entry is drift (no ledger on go)" "$R" "go profile"
 R="$(fresh_go)"; qk_mut "$R" "d['profile'] = 'python'"

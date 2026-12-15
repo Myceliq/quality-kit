@@ -718,9 +718,12 @@ s := `a
 /* nor this */
 b`
 EOF
-gocase "// inside a double-quoted string is code" 1 <<'EOF'
+# a scanner that ended the line at the // in the URL would never see the backtick, so the next line
+# would read as a comment: 1 instead of 2
+gocase "// inside a double-quoted string is code" 2 <<'EOF'
 // c
-u := "http://x"
+u := "http://x" + `
+// raw payload`
 EOF
 gocase "/* inside a raw string does not open a comment" 3 <<'EOF'
 s := `/*`
@@ -765,8 +768,9 @@ gocase "code after a block close counts" 1 <<'EOF'
 EOF
 # Go ends a // comment at \n only: U+2028 inside one is not a line break, so the /* after it is comment text
 # and the two code lines stay counted (str.splitlines() would open a block comment there and hide them)
-printf 'x := 1\n// note\xe2\x80\xa8/*\ny := 2\nz := 3\n// */\n' | gocase "U+2028 inside a // comment does not open a block comment" 3
-printf 'x := 1\r\n// note\r\ny := 2\r\n' | gocase "CRLF line endings count the same" 2
+# input redirected, not piped: a pipeline would run gocase in a subshell, where bad() cannot fail the suite
+gocase "U+2028 inside a // comment does not open a block comment" 3 < <(printf 'x := 1\n// note\xe2\x80\xa8/*\ny := 2\nz := 3\n// */\n')
+gocase "CRLF line endings count the same" 2 < <(printf 'x := 1\r\n// note\r\ny := 2\r\n')
 # a /* inside a double-quoted string opens nothing: the next line is code, then a closing // */ is a comment
 gocase "/* inside a double-quoted string does not open a comment" 2 <<'EOF'
 s := "/*"
@@ -790,6 +794,35 @@ EOF
 gocase "raw string then comment on its closing line counts" 2 <<'EOF'
 s := `a
 b` // trailing
+EOF
+# cgo compiles the comment right before import "C" as C: its non-blank lines count
+gocase "a cgo preamble block comment counts" 6 <<'EOF'
+package p
+
+/*
+#include <stdlib.h>
+
+int two(void) { return 2; }
+*/
+import "C"
+EOF
+gocase "a cgo preamble of // lines counts" 4 <<'EOF'
+package p
+// #include <stdlib.h>
+// int two(void) { return 2; }
+import "C"
+EOF
+# a blank line ends the comment group, so that comment is not the preamble
+gocase "a comment separated from import \"C\" by a blank line is free" 2 <<'EOF'
+package p
+// ordinary documentation
+
+import "C"
+EOF
+gocase "a doc comment before an ordinary import is free" 2 <<'EOF'
+package p
+// fmt formats
+import "fmt"
 EOF
 
 # --- FACTORY_GATE short-circuits before any measurement (#15) ---

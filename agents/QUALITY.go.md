@@ -21,19 +21,26 @@ where the repo wires them — pre-commit, and `bin/check-drift.sh` in its own CI
 
 Rules (the drift check enforces these in any repo that wires it into its CI):
 
-- Never edit stamped files: `.golangci.yml` (generated), `Makefile.quality`, and
-  `.quality/` except the repo-owned `.quality/go-contract.json`. Change the kit at
-  github.com/Myceliq/quality-kit and re-stamp instead.
-- Every golangci-lint linter is on. The only exception mechanism is one
-  `//nolint:<linter> // <reason>` on the offending line, never a config edit. Each
-  one is counted: a genuinely needed one = bump `.quality/suppression-baseline.json`
-  in the same PR and justify it in the PR body. There are no burn-down, `permanent`
+- Never edit stamped files: `.golangci.yml` (generated), `Makefile.quality`, the
+  root `Makefile` (the kit's one include line: other build steps go in a script or
+  a second makefile run with `make -f`), and `.quality/` except the repo-owned
+  `.quality/go-contract.json`. Change the kit at github.com/Myceliq/quality-kit
+  and re-stamp instead.
+- Every golangci-lint linter is on. The only exception mechanism is a
+  `//nolint:<linter> // <reason>`, never a config edit. Put it on the offending
+  line: on a declaration (a `func`, `type` or `var`) golangci-lint applies it to
+  the whole declaration. Each one is counted: a genuinely needed one = bump
+  `.quality/suppression-baseline.json` in the same PR and justify it in the PR body. There are no burn-down, `permanent`
   or `ignoreOverrides` entries on this profile, and the drift check refuses them.
 - Import boundaries live in `.quality/go-contract.json` (`module`, `systems` with
-  `may_import`, `modules` with a reason each). `.golangci.yml` is generated from it
-  and the kit: change the contract and re-stamp, never the YAML.
-- Read with `io.CopyN`, not `io.ReadAll`; use `exec.CommandContext`, not
-  `exec.Command`; no `fmt.Print*`, `print` or `println`.
+  `may_import`, `modules` with a reason each). An allowed module does not cover a
+  separate module under its path (`.../service/s3` beside `.../aws-sdk-go-v2`): list
+  that one too. `.golangci.yml` is generated from the contract, the kit and
+  `go.mod`'s requirements: change the contract or `go.mod`, then re-stamp, never
+  the YAML.
+- Bound every read: `io.ReadAll(io.LimitReader(r, n))` on one line, or `io.CopyN`;
+  a bare `io.ReadAll` fails lint. Use `exec.CommandContext`, not `exec.Command`;
+  no `fmt.Print*`, `print` or `println`.
 - `go.mod` carries `go <major.minor>` (or `<major.minor>.<patch>`) below the pin
   plus `toolchain go<pin>`, no `godebug` or `ignore` directive, and is the only
   `go.mod` (no nested one, no `go.work`). The root makefile is exactly `Makefile`.

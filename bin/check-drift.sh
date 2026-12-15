@@ -86,7 +86,10 @@ if [ "$PROFILE" = python ]; then
   grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"
 elif [ "$PROFILE" = go ]; then
-  [ -f "$REPO/.github/workflows/quality.yml" ] && err "profile=go but .github/workflows/quality.yml (ts-profile artifact) is present — profile field does not match the repo's actual stamped file set"
+  # The go profile stamps no workflow, so a repo's own quality.yml is fine; the kit's TS one is not.
+  # It is recognised by the marker its first comment carries, not by its path.
+  grep -qs '^# quality-kit stamped workflow' "$REPO/.github/workflows/quality.yml" \
+    && err "profile=go but .github/workflows/quality.yml is the kit's stamped TS workflow — profile field does not match the repo's actual stamped file set"
   # the same check stamp.sh refuses on, so the writer and the gate agree on a pinned module
   GOMOD_WHY="$(bash "$KIT/bin/go-toolchain.sh" "$REPO" 2>&1)" || err "$GOMOD_WHY"
   # .golangci.yml is generated, not copied — compare against a fresh render of this repo's own
@@ -112,13 +115,11 @@ elif [ "$PROFILE" = go ]; then
   done
   # A nested go.mod makes its subtree a different module, which `./...` from the root, golangci-lint
   # and govulncheck all skip; a go.work does the same across modules. Only the root go.mod may exist.
-  # The gate's snapshot has no .git (FACTORY_GATE=1, read as count-suppressions' budget reads it, never
-  # inferred from git failing), so there the files come from the tree, minus .git and node_modules.
-  if [ "${FACTORY_GATE:-}" = 1 ]; then
-    GOMODS="$(cd "$REPO" && find . \( -name .git -o -name node_modules \) -prune -o \( -name go.mod -o -name go.work \) \( -type f -o -type l \) -print | sed 's|^\./||' | sort)" || err "cannot list go.mod files in $REPO"
-  else
-    GOMODS="$(git -C "$REPO" ls-files --cached --others --exclude-standard -- go.mod go.work ':(glob)**/go.mod' ':(glob)**/go.work' | sort -u)" || err "cannot list go.mod files: git ls-files failed in $REPO"
-  fi
+  # The files come from the working tree make validate runs on, never from git: an untracked, ignored
+  # go.mod is invisible to git and still honoured by go. The walk skips what go's ./... skips (a
+  # directory named testdata, or starting with . or _), and node_modules, never Go code of the repo's.
+  GOMODS="$(cd "$REPO" && find . -mindepth 1 \( -type d \( -name '.*' -o -name '_*' -o -name testdata -o -name node_modules \) \) -prune \
+    -o \( -name go.mod -o -name go.work \) \( -type f -o -type l \) -print | sed 's|^\./||' | sort)" || err "cannot list go.mod files in $REPO"
   while IFS= read -r f; do
     [ -n "$f" ] && [ "$f" != go.mod ] && err "$f is a second Go module root — a nested go.mod or a go.work takes its tree outside make lint, test and vuln; delete it and keep one go.mod at the repo root"
   done <<<"$GOMODS"
@@ -129,11 +130,11 @@ elif [ "$PROFILE" = go ]; then
     done < <(python3 -I -c 'import json,sys
 for s in json.load(open(sys.argv[1])).get("systems", {}): print(s)' "$REPO/.quality/go-contract.json" 2>/dev/null || true)
   fi
-  # the root makefile is exactly Makefile (bin/go-makefile.sh says why)
+  # the root makefile is exactly Makefile (bin/go-makefile.sh says why), and it is the kit's
+  # (go/Makefile.root says why): a repo rule or conditional there could skip the kit's recipes
   GOMK_WHY="$(bash "$KIT/bin/go-makefile.sh" "$REPO" 2>&1)" || err "$GOMK_WHY"
   same go/Makefile.quality Makefile.quality
-  grep -Fqx 'include Makefile.quality' "$REPO/Makefile" 2>/dev/null \
-    || err "root Makefile no longer includes Makefile.quality — restore the include line"
+  same go/Makefile.root Makefile
 else
   [ -f "$REPO/Makefile.quality" ] && err "profile=$PROFILE but Makefile.quality (python-profile artifact) is present — profile field does not match the repo's actual stamped file set"
   same "ts/oxlint.config.$PROFILE.ts" oxlint.config.ts

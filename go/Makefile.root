@@ -1,0 +1,5 @@
+# quality-kit stamped file — do not edit in the repo; change the kit instead.
+# The go profile owns the root Makefile, so `make validate` runs exactly Makefile.quality's recipes:
+# a repo rule, conditional or include here could replace or skip them. Other build steps belong in
+# a script or a second makefile run with `make -f <file>`.
+include Makefile.quality

@@ -1,7 +1,9 @@
 # What: the go profile's golangci-lint v2 rules. Every linter is on, bar the three
 #       deprecated ones `default: all` also enables beside their replacements; a repo's
-#       exception is one `//nolint:<linter> // <reason>` at a time, which nolintlint
-#       holds to that shape.
+#       exception is a `//nolint:<linter> // <reason>`, which nolintlint holds to that
+#       shape. golangci-lint applies one to the line it sits on, or, on a declaration
+#       (a func, type or var), to that whole declaration: the scope the approved design
+#       allows ("on the line or declaration").
 # Where: quality-kit/go. The stamped .golangci.yml is generated from this file plus
 #       the repo's .quality/go-contract.json (depguard rules); never edit it by hand.
 # Why:  a rule turned on after code exists costs a burn-down, so the profile starts
@@ -16,6 +18,21 @@ run:
 
 linters:
   default: all
+  # Each rule drops one report that another rule makes, and a go/rule-fixtures pair proves it
+  # (go/golangci-rules.test.sh counts these against its EXCLUDED list).
+  exclusions:
+    rules:
+      # forbidigo reports exec.Command (#184), so noctx's report of the same call would be a duplicate:
+      # proved by forbidigo-exec, whose incorrect.go must raise forbidigo alone.
+      - linters: [noctx]
+        text: '^os/exec\.Command must not be called'
+      # The bounded read #184 prescribes: io.ReadAll(io.LimitReader(r, n)), the whole right-hand side
+      # or return value of a line with no `;`, quote, backtick or `/` beyond the call (so no comment or
+      # string can imitate it). Any other ReadAll, a wrapped one split over lines included, is still
+      # reported. Proved by forbidigo-readall.
+      - linters: [forbidigo]
+        text: '^use of `io\.ReadAll` forbidden'
+        source: '^\s*(return |[\w.]+(, *[\w.]+)* :?= )?io\.ReadAll\(io\.LimitReader\([^;"`/]*\)\)$'
   disable:
     - exhaustruct # superseded by exhaustruct_v5, which is on — operator ruling 2026-12-14
     - wsl # superseded by wsl_v5, which is on — operator ruling 2026-12-14
@@ -28,17 +45,18 @@ linters:
     forbidigo:
       # Type-aware, so an aliased import (`x "io"`) is caught too. Setting `forbid`
       # replaces forbidigo's default list, so the first pattern restores it verbatim.
-      # exec.Command is not here: noctx reports it (use exec.CommandContext).
       analyze-types: true
       forbid:
         - pattern: ^(fmt\.Print(|f|ln)|print|println)$
+        - pattern: ^exec\.Command$
+          pkg: ^os/exec$
+          msg: use exec.CommandContext, which a context can cancel
         - pattern: ^(io|ioutil)\.ReadAll$
           pkg: ^io(/ioutil)?$
-          # forbidigo sees the name, not the argument, so a wrapped call is reported too.
+          # forbidigo sees the name, not the argument: the exclusion above lets the bounded form through.
           msg: >-
-            read with io.CopyN into a bytes.Buffer, which bounds the size. A
-            ReadAll(io.LimitReader(...)) is acceptable only with
-            //nolint:forbidigo // bounded by io.LimitReader(<n>).
+            no size bound; wrap the reader, on one line: io.ReadAll(io.LimitReader(r, n)),
+            or copy at most n bytes with io.CopyN
     nolintlint:
       require-specific: true
       require-explanation: true

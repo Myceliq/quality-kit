@@ -15,6 +15,8 @@ GEN="$DIR/go-config.py"
 fail=0
 ok()  { echo "PASS $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }
+# shellcheck source=go/toolchain-test.sh
+. "$KIT/go/toolchain-test.sh"
 
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
@@ -132,7 +134,8 @@ printf 'module example.com/real\n' >"$T/badgo/go.mod"
 rc=0; out="$(PATH="$T/badgo" "$(command -v python3)" -I "$GEN" --module "$T/badgo/go.mod" 2>&1)" || rc=$?
 [ "$rc" = 2 ] && [[ "$out" == *"cannot run $T/badgo/go"* && "$out" != *Traceback* ]] \
   && ok "go.mod: an unlaunchable go is a refusal naming it" || bad "go.mod: an unlaunchable go is a refusal naming it" "exit $rc: $out"
-if command -v go >/dev/null 2>&1; then
+GOMISS="$(go_missing go)"
+if [ -z "$GOMISS" ]; then
   # gm <go.mod text>: sets GM_RC, GM_OUT (stdout) and GM_ERR (stderr), so the exit status is asserted
   gm() { printf '%b' "$1" >"$T/gm/go.mod"; GM_RC=0; GM_OUT="$(python3 -I "$GEN" --module "$T/gm/go.mod" 2>"$T/gm.err")" || GM_RC=$?; GM_ERR="$(cat "$T/gm.err")"; }
   gm_is() { # <name> <go.mod text> <module>: exit 0 and the path alone on stdout
@@ -175,9 +178,51 @@ if command -v go >/dev/null 2>&1; then
   rc=0; out="$(cd "$T/relpath" && PATH=rel/bin "$(command -v python3)" -I "$GEN" --module go.mod 2>&1)" || rc=$?
   [ "$rc" = 0 ] && [ "$out" = example.com/real ] \
     && ok "go.mod: a go found through a relative PATH entry is run" || bad "go.mod: a go found through a relative PATH entry is run" "exit $rc: $out"
+  # go quotes a line it cannot parse, so a go.mod symlinked at another file would print that file
+  mkdir -p "$T/ln"; printf 'TOKEN-abc123\n' >"$T/ln-secret"; ln -s "$T/ln-secret" "$T/ln/go.mod"
+  for mode in --module --fields; do
+    rc=0; out="$(python3 -I "$GEN" "$mode" "$T/ln/go.mod" 2>&1)" || rc=$?
+    [ "$rc" = 2 ] && [[ "$out" == *"symlink or not a regular file"* && "$out" != *TOKEN* ]] \
+      && ok "go.mod: a symlinked go.mod is refused unread ($mode)" || bad "go.mod: a symlinked go.mod is refused unread ($mode)" "exit $rc: $out"
+  done
+  printf '{"module": "example.com/real"}\n' >"$T/ln.json"
+  rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/ln" "$T/ln.json" 2>&1)" || rc=$?
+  [ "$rc" = 2 ] && [[ "$out" == *"symlink or not a regular file"* && "$out" != *TOKEN* ]] \
+    && ok "go.mod: a symlinked go.mod is refused unread when rendering" || bad "go.mod: a symlinked go.mod is refused unread when rendering" "exit $rc: $out"
+  rm "$T/ln/go.mod"; ln -s "$T/nowhere" "$T/ln/go.mod"
+  rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/ln" "$T/ln.json" 2>&1)" || rc=$?
+  [ "$rc" = 2 ] && [[ "$out" == *"symlink or not a regular file"* ]] \
+    && ok "go.mod: a dangling go.mod symlink is refused, not skipped" || bad "go.mod: a dangling go.mod symlink is refused, not skipped" "exit $rc: $out"
+  # A module go.mod requires inside an allowed module's path is a module of its own: denied until listed.
+  mkdir -p "$T/split"
+  printf 'module example.com/m\n\ngo 1.27\n\nrequire (\n\texample.org/big v1.0.0\n\texample.org/big/sub v1.0.0 // indirect\n\texample.org/bigger v1.0.0\n)\n' >"$T/split/go.mod"
+  printf '{"module": "example.com/m", "systems": {"a": {}}, "modules": {"example.org/big": "why"}}\n' >"$T/split.json"
+  python3 -I "$GEN" "$KIT" "$T/split" "$T/split.json" >"$T/split.yml"
+  [ "$(grep -c '^            - pkg: "example.org/big/sub[$/]"$' "$T/split.yml")" = 4 ] && ! grep -q 'pkg: "example.org/bigger' "$T/split.yml" \
+    && ok "a required module nested in an allowed one is denied in every rule; a lookalike is not" \
+    || bad "a required module nested in an allowed one is denied in every rule; a lookalike is not" "$(sed -n '/depguard/,/govet/p' "$T/split.yml" | tr '\n' ' ')"
+  printf '{"module": "example.com/m", "systems": {"a": {}}, "modules": {"example.org/big": "why", "example.org/big/sub": "why too"}}\n' >"$T/split2.json"
+  python3 -I "$GEN" "$KIT" "$T/split" "$T/split2.json" >"$T/split2.yml"
+  ! grep -q '    deny:' "$T/split2.yml" && grep -q '"example.org/big/sub\$"' "$T/split2.yml" \
+    && ok "listing the nested module in modules allows it" || bad "listing the nested module in modules allows it" "$(sed -n '/depguard/,/govet/p' "$T/split2.yml" | tr '\n' ' ')"
 else
-  echo "SKIP go.mod parsing cases — go is not on PATH"
+  go_unavailable "go.mod parsing cases" "$GOMISS"
 fi
+# the rules repeat the module list per system, so both counts are bounded before anything is expanded
+python3 - "$T/big.json" <<'PY'
+import json, sys
+json.dump({"module": "example.com/x", "systems": {f"s{i}": {} for i in range(257)}, "modules": {}}, open(sys.argv[1], "w"))
+PY
+rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/big.json" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"257 systems"*"limit is 256"* ]] \
+  && ok "a contract over the system limit is refused" || bad "a contract over the system limit is refused" "exit $rc: $out"
+python3 - "$T/big.json" <<'PY'
+import json, sys
+json.dump({"module": "example.com/x", "modules": {f"example.org/m{i}": "why" for i in range(257)}}, open(sys.argv[1], "w"))
+PY
+rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/big.json" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"257 modules"*"limit is 256"* ]] \
+  && ok "a contract over the module limit is refused" || bad "a contract over the module limit is refused" "exit $rc: $out"
 # a modules entry that is, contains or sits inside the module switches every system boundary off
 for k in example.com/x example.com example.com/x/internal/a; do
   printf '{"module": "example.com/x", "systems": {"internal/a": {}}, "modules": {"%s": "shared helpers"}}\n' "$k" >"$T/selfmod.json"
@@ -197,13 +242,12 @@ python3 -I "$GEN" "$KIT" "$T/repo" | cmp -s - "$T/two.yml" \
   || bad "the contract is read from <repo>/.quality/go-contract.json by default" "output differs from the explicit path"
 
 # --- the real linter ---
-if [ -n "${GOLANGCI_BIN:-}" ]; then GL="$GOLANGCI_BIN"
-elif command -v golangci-lint >/dev/null 2>&1; then GL=golangci-lint
-else
-  echo "SKIP golangci-lint checks (set GOLANGCI_BIN to golangci-lint $GOLANGCI_VERSION)"
+GLMISS="$(go_missing go golangci-lint)"
+if [ -n "$GLMISS" ]; then
+  go_unavailable "golangci-lint checks" "$GLMISS"
   [ "$fail" = 0 ] && { echo "ALL PASS"; exit 0; } || { echo FAILURES; exit 1; }
 fi
-GL="$(command -v "$GL")"
+GL="$(command -v "${GOLANGCI_BIN:-golangci-lint}")"
 case "$GL" in /*) ;; *) GL="$PWD/$GL" ;; esac
 v="$("$GL" --version 2>&1 || true)"
 case "$v" in
@@ -224,10 +268,11 @@ gofile() {
     [ -z "${4:-}" ] || printf '\nimport _ "%s"\n' "$4"; } >"$1/$3"
 }
 # reported <module-dir> <contract> — the sorted files depguard reports there under the config
-# generated from <contract>; a golangci-lint failure prints its stderr and fails.
+# generated from <contract> and that dir's go.mod; a golangci-lint failure prints its stderr and fails.
 reported() {
   local rc=0
-  gen "$2" >"$T/armed.yml"
+  # rendered for the module dir itself, so its go.mod's requires shape the rules as a stamp's would
+  python3 -I "$GEN" "$KIT" "$1" "$2" >"$T/armed.yml"
   (cd "$1" && "$GL" run --config "$T/armed.yml" --enable-only depguard --issues-exit-code 0 \
     --show-stats=false --output.text.path "$T/armed.out" ./... >"$T/armed.err" 2>&1) || rc=$?
   [ "$rc" = 0 ] || { echo "golangci-lint exited $rc: $(tr '\n' ' ' <"$T/armed.err")" >&2; return 1; }
@@ -288,5 +333,23 @@ armed "a deep p/z/p/q file is governed by p, and a parent may not import its nes
 printf '{"module": "example.com/n", "systems": {"p": {"may_import": ["p/q"]}, "p/q": {"may_import": ["c"]}, "c": {}}}\n' >"$T/nest2.json"
 got="$(reported "$N" "$T/nest2.json")" || got="error: $got"
 armed "listing the nested system in the parent's may_import silences the parent's import" "$got" "p/z/p/q/f.go"
+
+# A module nested in an allowed module's path is a module of its own: two local replacement modules,
+# example.org/big and example.org/big/sub, required by go.mod; only big is in the contract.
+SP="$T/splitmod"
+mkdir -p "$SP/_big" "$SP/_sub" "$SP/app"
+printf 'module example.com/s\n\ngo %s\n\nrequire (\n\texample.org/big v0.0.0\n\texample.org/big/sub v0.0.0\n)\n\nreplace example.org/big => ./_big\n\nreplace example.org/big/sub => ./_sub\n' "$GO_VERSION" >"$SP/go.mod"
+printf 'module example.org/big\n\ngo %s\n' "$GO_VERSION" >"$SP/_big/go.mod"
+printf 'module example.org/big/sub\n\ngo %s\n' "$GO_VERSION" >"$SP/_sub/go.mod"
+gofile "$SP/_big" big b.go
+gofile "$SP/_sub" sub s.go
+gofile "$SP/app" app a.go example.org/big
+gofile "$SP/app" app b.go example.org/big/sub
+printf '{"module": "example.com/s", "modules": {"example.org/big": "the allowed one"}}\n' >"$T/splitmod.json"
+got="$(reported "$SP" "$T/splitmod.json")" || got="error: $got"
+armed "an import of a module nested in an allowed module's path is reported until it is listed" "$got" "app/b.go"
+printf '{"module": "example.com/s", "modules": {"example.org/big": "the allowed one", "example.org/big/sub": "its own reason"}}\n' >"$T/splitmod2.json"
+got="$(reported "$SP" "$T/splitmod2.json")" || got="error: $got"
+armed "listing the nested module silences it" "$got" ""
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

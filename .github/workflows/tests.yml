@@ -56,16 +56,19 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/squawk"
           "$RUNNER_TEMP/squawk/bin/pip" install --quiet squawk-cli==2.74.0
           echo "SQUAWK_BIN=$RUNNER_TEMP/squawk/bin/squawk" >> "$GITHUB_ENV"
-      # go/PINS's Go and golangci-lint, read from that file so the two cannot drift, so
-      # go/golangci-rules.test.sh executes here instead of skipping; it refuses any other
-      # golangci-lint. The tarball is checked against GOLANGCI_SHA256 before it is unpacked.
-      - name: Read the go profile pins
-        id: gopins
-        run: grep -E '^GO_VERSION=' go/PINS >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ steps.gopins.outputs.GO_VERSION }}
-          cache: false
+      # go/PINS's Go and tools, read from that file so the two cannot drift, so the go suites
+      # execute here instead of skipping (KIT_SELFTEST_REQUIRE_GO below makes a missing one a FAIL).
+      # Every download is checked against its pinned hash before it is used: the Go and
+      # golangci-lint tarballs by sha256, each go-installed tool's module by its go.sum hash.
+      - name: Install the pinned Go
+        run: |
+          set -euo pipefail
+          . go/PINS
+          f="go$GO_VERSION.linux-amd64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$f" "https://go.dev/dl/$f"
+          echo "$GO_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
       - name: Install the pinned golangci-lint for the Go rule fixtures
         run: |
           set -euo pipefail
@@ -76,19 +79,26 @@ jobs:
           echo "$GOLANGCI_SHA256  $d/$f" | sha256sum -c -
           tar -xzf "$d/$f" -C "$d"
           echo "GOLANGCI_BIN=$d/golangci-lint-$GOLANGCI_VERSION-linux-amd64/golangci-lint" >> "$GITHUB_ENV"
-      # The rest of the go profile's pinned tools, so bin/stamp.test.sh runs `make validate` on a
-      # stamped module here instead of skipping it. go install verifies each module download
-      # against the Go checksum database.
       - name: Install the pinned gofumpt, goimports and govulncheck for the go profile
         run: |
           set -euo pipefail
           . go/PINS
-          export GOBIN="$RUNNER_TEMP/gotools"
-          go install "mvdan.cc/gofumpt@$GOFUMPT_VERSION"
-          go install "golang.org/x/tools/cmd/goimports@$GOIMPORTS_VERSION"
-          go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+          export GOBIN="$RUNNER_TEMP/gotools" GOTOOLCHAIN=local
+          go version | grep -qF "go$GO_VERSION " || { go version; echo "go on PATH is not go$GO_VERSION" >&2; exit 1; }
+          inst() { # <module> <version> <go.sum hash> <package>
+            got="$(go mod download -json "$1@$2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["Sum"])')"
+            [ "$got" = "$3" ] || { echo "$1@$2 has hash $got, go/PINS pins $3" >&2; exit 1; }
+            go install "$4@$2"
+          }
+          inst mvdan.cc/gofumpt "$GOFUMPT_VERSION" "$GOFUMPT_SUM" mvdan.cc/gofumpt
+          inst golang.org/x/tools "$GOIMPORTS_VERSION" "$GOIMPORTS_SUM" golang.org/x/tools/cmd/goimports
+          inst golang.org/x/vuln "$GOVULNCHECK_VERSION" "$GOVULNCHECK_SUM" golang.org/x/vuln/cmd/govulncheck
           echo "$GOBIN" >> "$GITHUB_PATH"
+      # KIT_SELFTEST_REQUIRE_GO: here the go suites must run on go/PINS' tools, so a missing or
+      # different one FAILS instead of skipping (go/toolchain-test.sh).
       - name: Run all kit test suites
+        env:
+          KIT_SELFTEST_REQUIRE_GO: '1'
         run: |
           set -euo pipefail
           git config --global user.email ci@example.com

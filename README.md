@@ -781,7 +781,7 @@ stamp PR — most of them BLOCK a green stamp.
 ## The go profile
 
 `bin/stamp.sh <repo> --profile go` stamps a Go module. The runner is `make`: the
-kit's `Makefile.quality` (included from the repo's `Makefile`), a generated
+kit's `Makefile.quality`, a root `Makefile` that is also the kit's, a generated
 `.golangci.yml`, and a repo-owned `.quality/go-contract.json`. Like the python
 profile it stamps no CI workflow (see *python-profile CI gap*). The drift check
 (`bin/check-drift.sh`) runs only where the repo wires it into its own CI, the same
@@ -795,13 +795,20 @@ auto-fix drops comments). Exactly three linters are disabled, by operator ruling
 successor (`exhaustruct_v5`, `wsl_v5`, `gomodguard_v2`) that is on. Complexity and
 length limits stay at each linter's own default; the kit sets no number.
 
-**Banned calls (forbidigo).** `fmt.Print*`, `print` and `println`, and
-`io.ReadAll` / `ioutil.ReadAll`, which have no size bound. The bounded form is
-`io.CopyN` into a `bytes.Buffer`. `exec.Command` is reported by noctx: use
-`exec.CommandContext`.
+**Banned calls (forbidigo).** `fmt.Print*`, `print` and `println`;
+`exec.Command` (use `exec.CommandContext`); and `io.ReadAll` / `ioutil.ReadAll`,
+which have no size bound. The bounded read is `io.ReadAll(io.LimitReader(r, n))`
+written on one line as the whole right-hand side or return value (an exclusion
+rule in the config lets exactly that shape through; forbidigo itself sees only
+the callee), or `io.CopyN` into a `bytes.Buffer`. noctx also reports
+`exec.Command`; the config drops that duplicate, so an exception names forbidigo
+alone. The `forbidigo-exec` and `forbidigo-readall` fixtures prove both rules.
 
 **An exception is one comment:** `//nolint:<linter> // <reason>`. nolintlint
 requires the linter name and the reason, so a bare or blanket `//nolint` fails.
+golangci-lint applies it to its line, or, on a declaration line (a `func`,
+`type` or `var`), to that whole declaration, as the design allows; keep it on the
+offending line.
 Go has no burn-down, `permanent` or `ignoreOverrides` entries, and `ratchet` is a
 no-op; `check-drift.sh` reports DRIFT if `.quality-kit.json` carries any.
 
@@ -823,6 +830,13 @@ kit's skeleton (with `module` taken from `go.mod`) and never overwritten.
   misspelled one, which would otherwise guard nothing.
 - Code under no system may import the whole module, the standard library and
   `modules`. Every rule is a depguard rule.
+- An allowed module covers its packages, not a separate module under its path:
+  a module `go.mod` requires inside a listed one's path (`.../service/s3` beside
+  `github.com/aws/aws-sdk-go-v2`) is denied in every rule until it has its own
+  `modules` entry. So the generated file depends on `go.mod` too: re-stamp after
+  `go get`.
+- At most 256 systems and 256 modules: the rules repeat the module list for every
+  system.
 - golangci-lint v2 has no config includes, so `.golangci.yml` is **generated**
   from the kit's base plus the contract (`bin/go-config.py`). Never edit it. The
   drift check regenerates it and compares byte for byte; a hand edit, or a
@@ -847,7 +861,10 @@ two cannot be equal: Go drops a `toolchain` line equal to the `go` line, so
 needed". Fix a module with `go mod edit -go=1.27 -toolchain=go1.27.5`. The
 repo must have exactly one `go.mod`, at the root, and no `go.work`: a nested
 module takes its tree outside `make lint`, `test-unit` and `vuln`, and the drift
-check reports one. The kit reads `go.mod` with the go command itself
+check reports one. It walks the working tree, not git's listing, so an ignored,
+untracked `go.mod` is found too; like `./...`, it skips `testdata` and
+directories starting with `.` or `_`. `go.mod` must be a regular file: a symlink
+is refused unread, since go quotes a line it cannot parse. The kit reads `go.mod` with the go command itself
 (`go mod edit -json`), never with a parser of its own, so **go must be on PATH**
 wherever `stamp.sh` and `check-drift.sh` run for this profile: with no go, the
 stamp refuses (exit 78) and the drift check reports DRIFT, "go is not on PATH".
@@ -861,6 +878,14 @@ refuses (exit 78) and the drift check reports DRIFT ("rename or remove <entry>")
 Only the root's children are looked at, so a checkout directory named `makefile`
 is fine.
 
+**The root `Makefile` is the kit's:** one line, `include Makefile.quality`. A
+repo's own rule there could define its own `validate`, wrap the include in a
+conditional that never holds, or override `lint` after it, and `make validate`
+would then pass without the kit's recipes. So the stamp refuses an existing
+`Makefile` that is not the kit's (exit 78; `--force` replaces it) and a symlinked
+one (always), and the drift check compares it byte for byte. Put other build
+steps in a script or a second makefile run with `make -f <file>`.
+
 **Targets** (`Makefile.quality`):
 
 - `format` runs gofumpt then goimports. `format-check` fails, listing the files.
@@ -872,7 +897,9 @@ is fine.
   for the no-op `ratchet`.
 
 The pinned tools (Go, golangci-lint, gofumpt, goimports, govulncheck) are in
-`go/PINS`. The PostToolUse hook formats changed `.go` files with gofumpt and
+`go/PINS`, each with its checksum: the Go and golangci-lint tarballs by sha256,
+the go-installed tools' modules by their go.sum hash. The kit's CI checks each
+download against it. The PostToolUse hook formats changed `.go` files with gofumpt and
 goimports when both are on PATH, and skips quietly when they are not.
 
 **Known limit.** golangci-lint prefers a `.golangci.json`, `.toml` or `.yaml` over
