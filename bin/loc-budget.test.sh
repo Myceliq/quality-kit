@@ -874,6 +874,20 @@ package p
 // int two(void) { return 2; }
 import ("C")
 EOF
+# a "C" that is not an import is an ordinary string: that file's comments stay free
+gocase "a \"C\" string outside an import is not cgo" 2 <<'EOF'
+package p
+// Grade is the pass mark.
+const grade = "C"
+EOF
+# a cgo file whose block comment is left open at EOF gives back its blank lines too, as any file does
+gocase "an unterminated /* in a cgo file returns its swallowed blank lines" 5 <<'EOF'
+package p
+import "C"
+/* unterminated
+x
+
+EOF
 # a comment before another spec in the same group is documentation
 gocase "a comment before a grouped \"fmt\" spec is free" 4 <<'EOF'
 package p

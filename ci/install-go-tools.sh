@@ -37,9 +37,9 @@ if done_already; then
   exit 0
 fi
 # One install at a time (parallel worktrees and hooks share the cache), and the dir is only ever
-# swapped in whole: the tools go into a staging dir, renamed into place once complete. The lock file
-# is the root's own and is opened for append, so it is never truncated.
-exec 9>>"$root/.lock"
+# swapped in whole: the tools go into a staging dir, renamed into place once complete. The lock is
+# taken on the root dir itself, opened read-only: no lock file to create, truncate or share.
+exec 9<"$root"
 flock 9
 if done_already; then # another run finished it while this one waited
   echo "$dir/bin"
@@ -48,9 +48,7 @@ fi
 echo "install-go-tools: installing go/PINS' Go tools into $dir" >&2
 stage="$(mktemp -d "$root/.staging.XXXXXX")"
 trap 'rm -r "$stage"' EXIT
-# mktemp makes it 0700; the published dir gets the mode the caller's umask gives any new dir
-chmod "$(printf '%o' $((0777 & ~0$(umask))))" "$stage"
-mkdir "$stage/bin"
+mkdir "$stage/bin" # the stage stays mktemp's 0700 until every download is checked and built
 dl() { # <url> <sha256> <file>
   curl -sSfL -o "$3" "$1" || { echo "install-go-tools: cannot download $1" >&2; exit 1; }
   echo "$2  $3" | sha256sum -c --quiet - >&2 || { echo "install-go-tools: $1 does not match its pinned sha256" >&2; exit 1; }
@@ -81,7 +79,13 @@ mv "$stage/golangci-lint-$GOLANGCI_VERSION-linux-amd64/golangci-lint" "$stage/bi
 rm -r "$stage/golangci-lint-$GOLANGCI_VERSION-linux-amd64"
 echo "$pins" >"$stage/.complete"
 cd /
-[ ! -e "$dir" ] || rm -r "$dir" # a half-finished or stale install of this script's own, under its root
-mv "$stage" "$dir"
+# Only now does the dir get the mode the caller's umask gives any new dir. The rename never replaces
+# or deletes anything: the dir name carries the pins hash and a finished install returned above, so a
+# dir already there is not this script's, and the rename fails on it instead of touching it.
+chmod "$(printf '%o' $((0777 & ~0$(umask))))" "$stage"
+mv -T "$stage" "$dir" 2>/dev/null || {
+  echo "install-go-tools: $dir exists but is not a complete install of these pins; it was not made by this script, so remove it yourself" >&2
+  exit 1
+}
 trap - EXIT
 echo "$dir/bin"

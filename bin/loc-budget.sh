@@ -595,8 +595,12 @@ def js_lines(lines, is_jsx=False):
     return counted
 
 
-# A cgo file: its code holds the literal "C" or `C`, which every form of cgo's import does.
-GO_C_LITERAL = re.compile(r'"C"|`C`')
+# A cgo file: one of its lines' code (comments blanked) is an import of "C": a declaration of its own
+# (`import "C"`, `import /* c */ "C"`, ``import `C` ``, `import ("C")`, an optional `;`), or the spec
+# line of an `import (` group. Only these literal spellings: cgo itself matches the path as written.
+GO_CGO_DECL = re.compile(r'import\s*(\(\s*("C"|`C`)\s*;?\s*\)|"C"|`C`)\s*;?')
+GO_CGO_SPEC = re.compile(r'("C"|`C`)\s*;?')
+GO_IMPORT_GROUP = re.compile(r'import\s*\(')
 
 
 def go_lines(lines):
@@ -605,17 +609,17 @@ def go_lines(lines):
     or '/*' in it is code; '"' and "'" literals end at the line's end (Go has no
     multi-line ones) and honour a backslash. Block-comment and raw-string state
     carry across lines; a line is counted when any code char is seen on it.
-    A file that imports "C" carries a cgo preamble, C source that cgo compiles,
-    in a comment; there every non-blank comment line counts too.
-    ponytail: a cgo file's comments all count, its documentation included, and
-    a file merely holding the literal "C" in code counts as one: the ceiling is
-    that over-count, in the conservative direction. Telling the preamble apart
+    A file that imports "C" (in one of the literal spellings GO_CGO_DECL and
+    GO_CGO_SPEC name) carries a cgo preamble, C source that cgo compiles, in a
+    comment; there every non-blank comment line counts too.
+    ponytail: a cgo file's comments all count, its documentation included: the
+    ceiling is that over-count, in the conservative direction. Telling the preamble apart
     takes Go's parser, which beats chasing its forms one by one (#184). Also no
     tokenizer, so a literal cut off by malformed source is closed at EOL;
     ambiguity counts, same as every other language here — a block comment left
     open at EOF gives its swallowed lines back, as js_lines does."""
-    counted = swallowed = comment_lines = 0
-    in_comment = in_raw = cgo = False
+    counted = swallowed = swallowed_blank = comment_lines = 0
+    in_comment = in_raw = in_group = cgo = False
     for line in lines:
         has_code = in_raw
         code = []
@@ -660,14 +664,24 @@ def go_lines(lines):
                 i += 1
         if has_code:
             counted += 1
-            cgo = cgo or bool(GO_C_LITERAL.search("".join(code)))
+            text = "".join(code).strip()
+            if GO_CGO_DECL.fullmatch(text) or (in_group and GO_CGO_SPEC.fullmatch(text)):
+                cgo = True
+            if GO_IMPORT_GROUP.fullmatch(text):
+                in_group = True
+            elif in_group and text.startswith(")"):
+                in_group = False
         else:
             if line.strip():
                 comment_lines += 1
             if in_comment:
                 swallowed += 1
+                swallowed_blank += not line.strip()
+        if not in_comment:
+            swallowed_blank = 0
     if cgo:
-        return counted + comment_lines
+        # its comment lines already count; a block comment left open at EOF also gives back its blanks
+        return counted + comment_lines + (swallowed_blank if in_comment else 0)
     return counted + (swallowed if in_comment else 0)
 
 
