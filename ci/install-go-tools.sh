@@ -37,10 +37,14 @@ TOOLS=(bin/go bin/gofmt bin/gofumpt bin/goimports bin/govulncheck bin/golangci-l
 key="$(cat "$KIT/go/PINS" "$KIT/ci/install-go-tools.sh" | sha256sum | cut -c1-16)"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}"
 root="$cache/quality-kit-go-tools"
-# private_dir <dir> — create it 0700 if missing; refuse it unless it is a real directory of this user's
-# that no group or other account can write.
+# private_dir <dir> — create it 0700 if missing, then check_private it.
 private_dir() {
   [ -e "$1" ] || [ -L "$1" ] || mkdir -p -m 700 "$1" # parents too, 0700 under the umask above
+  check_private "$1"
+}
+# check_private <dir> — refuse it unless it is a real directory of this user's that no group or
+# other account can write. Creates nothing.
+check_private() {
   local why=""
   if [ -L "$1" ] || [ ! -d "$1" ]; then why="is a symlink or not a directory"
   elif [ "$(stat -c %u "$1")" != "$(id -u)" ]; then why="is not owned by $(id -un)"
@@ -55,7 +59,7 @@ for d in "$cache" "$root"; do private_dir "$d"; done
 entry="$root/$key"
 # use_entry — print the entry's bin dir if it is complete and intact; a hard error otherwise
 use_entry() {
-  private_dir "$entry"
+  check_private "$entry"
   [ -f "$entry/.complete" ] || {
     echo "install-go-tools: $entry has no .complete marker, so it is not a finished install — remove it" >&2
     exit 1
@@ -74,7 +78,10 @@ stage="$(mktemp -d "$root/.stage.XXXXXX")"
 trap 'rm -r "$stage"' EXIT # every exit path; cleared once the stage is published
 mkdir "$stage/bin"
 dl() { # <url> <sha256> <file>
-  curl -sSfL -o "$3" "$1" || { echo "install-go-tools: cannot download $1" >&2; exit 1; }
+  # python3, which the kit needs anyway, rather than curl, which a gate runner may not have
+  python3 -I -c 'import shutil, sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=300) as r, open(sys.argv[2], "wb") as f:
+    shutil.copyfileobj(r, f)' "$1" "$3" 2>/dev/null || { echo "install-go-tools: cannot download $1" >&2; exit 1; }
   echo "$2  $3" | sha256sum -c --quiet - >&2 || { echo "install-go-tools: $1 does not match its pinned sha256" >&2; exit 1; }
 }
 f="go$GO_VERSION.linux-amd64.tar.gz"
@@ -107,8 +114,14 @@ cd /
 # Publish without replacing: rename(2) would replace an existing EMPTY directory, so an entry that
 # appeared meanwhile (another run of this script, the only other writer in a private root) is used
 # instead, and mv -T fails rather than replace a non-empty one.
-if [ -e "$entry" ] || [ -L "$entry" ] || ! mv -T "$stage" "$entry" 2>/dev/null; then
+if [ -e "$entry" ] || [ -L "$entry" ]; then
   use_entry # theirs; the trap discards ours
+elif ! mv -T "$stage" "$entry" 2>/dev/null; then
+  # a racing run's entry landed first: use it. Anything else is a failed publish: nothing is left
+  # behind (the trap removes the stage, and no entry is ever created outside one).
+  if [ -e "$entry" ] || [ -L "$entry" ]; then use_entry; fi
+  echo "install-go-tools: cannot publish $stage as $entry" >&2
+  exit 1
 fi
 trap - EXIT
 echo "$entry/bin"

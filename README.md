@@ -920,6 +920,14 @@ never a silent reinstall.
 The PostToolUse hook formats changed `.go` files with gofumpt and
 goimports when both are on PATH, and skips quietly when they are not.
 
+**The line budget (`bin/loc-budget.sh`).** In the go profile, Go code is counted
+by Go's rules: blank lines, `//` lines and `/* */` blocks are free, raw-string
+lines count. The script asks `go list` which files use cgo, and every comment
+line of those counts, since a cgo preamble is C source; go missing or `go list`
+failing fails the budget closed. A repo that has not adopted the go profile is
+not budgeted by Go rules: its `.go` files count as pure Go, cgo or not, and need
+no go.
+
 **Known limit.** golangci-lint prefers a `.golangci.json`, `.toml` or `.yaml` over
 `.golangci.yml`. The drift check reports one at the repo root, and `make lint` is
 immune (`--config .golangci.yml`). A `.golangci.*` in a **subdirectory** is not

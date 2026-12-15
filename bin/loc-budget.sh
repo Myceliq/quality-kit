@@ -91,15 +91,19 @@ mapfile -d '' FILES <"$list"
 PROFILE=""
 [ ! -f "$QK" ] || PROFILE="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('profile',''))" "$QK")"
 CGO_LIST=""
-if [ "$PROFILE" = go ] && printf '%s\0' "${FILES[@]}" | grep -qz '\.go$'; then
-  CGO_LIST="$(mktemp)"
-  trap 'rm -f "$list" "$CGO_LIST" "$CGO_LIST.err"' EXIT
+# grep reads the saved list: a pipe from printf could take SIGPIPE when grep stops at the first match,
+# and under pipefail that would read as "no .go file" and empty the cgo set.
+if [ "$PROFILE" = go ] && grep -qz '\.go$' "$list"; then
+  # both go list outputs in one private dir of this run's, so concurrent runs never share a path
+  CGO_DIR="$(mktemp -d)"
+  trap 'rm -f "$list"; rm -r "$CGO_DIR"' EXIT
+  CGO_LIST="$CGO_DIR/cgo.json"
   command -v go >/dev/null 2>&1 || {
     echo "loc-budget.sh: cannot tell cgo files from pure Go — the go profile asks go list which files use cgo, and go is not on PATH; install the Go in the kit's go/PINS" >&2
     exit 1
   }
-  if ! (cd "$REPO" && GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=1 go list -e -json=Dir,CgoFiles ./... >"$CGO_LIST" 2>"$CGO_LIST.err"); then
-    echo "loc-budget.sh: cannot tell cgo files from pure Go — go list -e -json=Dir,CgoFiles ./... failed in $REPO: $(cat "$CGO_LIST.err")" >&2
+  if ! (cd "$REPO" && GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=1 go list -e -json=Dir,CgoFiles ./... >"$CGO_LIST" 2>"$CGO_DIR/err"); then
+    echo "loc-budget.sh: cannot tell cgo files from pure Go — go list -e -json=Dir,CgoFiles ./... failed in $REPO: $(cat "$CGO_DIR/err")" >&2
     exit 1
   fi
 fi

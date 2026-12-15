@@ -847,12 +847,16 @@ package p
 import
 "C"
 EOF
-# a "C" argument in a pure-Go file is just a string: its comments stay free
-cgocase "an importGrade(\"C\") call in a pure-Go file does not charge its comments" 3 <<'EOF'
+# a "C" argument in a pure-Go file is just a string: its comments stay free. The call starts its own
+# line, so a scanner keyed on lines starting with `import` and holding "C" would charge the comment.
+cgocase "an importGrade(\"C\") call in a pure-Go file does not charge its comments" 6 <<'EOF'
 package p
 
 // Grade returns the pass mark.
-func Grade() string { return importGrade("C") }
+func Grade() string {
+importGrade("C")
+return "C"
+}
 
 func importGrade(s string) string { return s }
 EOF

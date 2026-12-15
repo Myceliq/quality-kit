@@ -38,7 +38,6 @@ rc=0; out="$(XDG_CACHE_HOME="$X" bash "$INST" somewhere 2>&1)" || rc=$?
 X="$T/reuse"; mkdir -m 700 "$X"; E="$(ready "$X")"
 run "$X"
 [ "$rc" = 0 ] && [ "$out" = "$E/bin" ] && ok "a complete, intact entry is reused without a download" || bad "a complete, intact entry is reused without a download" "rc=$rc $out"
-[ "$(stat -c %a "$X/quality-kit-go-tools")" = 700 ] && ok "the cache dirs are 0700" || bad "the cache dirs are 0700" "$(stat -c %a "$X/quality-kit-go-tools")"
 
 printf '#!/bin/sh\necho swapped\n' >"$E/bin/golangci-lint"
 run "$X"
@@ -70,5 +69,15 @@ X="$T/entrymode"; mkdir -m 700 "$X"; E="$(ready "$X")"; chmod 770 "$E"
 run "$X"
 [ "$rc" = 1 ] && [[ "$out" == *"$E is writable by its group or by others"* ]] \
   && ok "an entry its group can write is refused" || bad "an entry its group can write is refused" "rc=$rc $out"
+
+# A cold install from nothing, under a permissive umask, stopped at its first download by a proxy that
+# refuses every connection: the cache dirs the installer itself made are 0700, and its staging dir is gone.
+X="$T/cold/home"
+rc=0; out="$(umask 022; https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 XDG_CACHE_HOME="$X" bash "$INST" 2>&1)" || rc=$?
+modes="$(stat -c %a "$X" "$X/quality-kit-go-tools" 2>&1 | tr '\n' ' ')"
+left="$(ls -A "$X/quality-kit-go-tools" 2>&1)"
+[ "$rc" = 1 ] && [[ "$out" == *"cannot download"* ]] && [ "$modes" = "700 700 " ] && [ -z "$left" ] \
+  && ok "a cold install makes its cache dirs 0700 and leaves no stage on failure" \
+  || bad "a cold install makes its cache dirs 0700 and leaves no stage on failure" "rc=$rc modes=$modes left=[$left] $out"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
