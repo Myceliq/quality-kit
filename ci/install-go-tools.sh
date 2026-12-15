@@ -22,6 +22,8 @@ case "$(uname -s)-$(uname -m)" in
 esac
 pins="$(sha256sum "$KIT/go/PINS" | cut -c1-12)"
 dir="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit/go-$GO_VERSION-$pins}"
+# absolute: the install cds into it, and go wants an absolute GOBIN
+mkdir -p "$dir" && dir="$(cd "$dir" && pwd)"
 # the marker holds the pins file's hash, written only after every tool is in place
 if [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$pins" ]; then
   echo "$dir/bin"
