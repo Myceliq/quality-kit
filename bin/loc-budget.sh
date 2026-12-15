@@ -602,8 +602,9 @@ def go_lines(lines):
     multi-line ones) and honour a backslash. Block-comment and raw-string state
     carry across lines; a line is counted when any code char is seen on it.
     ponytail: no tokenizer, so a literal cut off by malformed source is closed
-    at EOL; ambiguity counts, same as every other language here."""
-    counted = 0
+    at EOL; ambiguity counts, same as every other language here — a block
+    comment left open at EOF gives its swallowed lines back, as js_lines does."""
+    counted = swallowed = 0
     in_comment = in_raw = False
     for line in lines:
         has_code = in_raw
@@ -613,6 +614,7 @@ def go_lines(lines):
             if in_comment:
                 if line.startswith("*/", i):
                     in_comment = False
+                    swallowed = 0
                     i += 2
                 else:
                     i += 1
@@ -640,8 +642,11 @@ def go_lines(lines):
                     elif c in "\"'":
                         quote = c
                 i += 1
-        counted += has_code
-    return counted
+        if has_code:
+            counted += 1
+        elif in_comment:
+            swallowed += 1
+    return counted + (swallowed if in_comment else 0)
 
 
 def count(path, src):

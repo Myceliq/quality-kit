@@ -35,7 +35,8 @@ the burn-down no-raise rule below, which the local pre-commit hook enforces):
 - Never edit stamped files (`.quality/`, `oxlint.config.ts`, `oxfmt.config.ts`,
   `tsconfig.quality.json`, `.github/workflows/quality.yml`;
   python profile: `ruff.toml`, `pyrightconfig.json`, `Makefile.quality`;
-  nextjs profile: `oxlint-react-rules.mjs`).
+  nextjs profile: `oxlint-react-rules.mjs`;
+  go profile: `.golangci.yml`, `Makefile.quality`).
   Change the kit at github.com/Myceliq/quality-kit and re-stamp instead.
 - Never add lint/type suppressions — including any oxlint disable /
   disable-line / disable-next-line comment, any TypeScript ts-expect-error or
@@ -60,6 +61,14 @@ the burn-down no-raise rule below, which the local pre-commit hook enforces):
     code), appended to the fleet preset's patterns. Every glob needs a reason
     in `ignoreOverridesWhy` (`glob → why`): an ignore silences every rule on
     the path, so the bar is at least that of a `permanent` entry.
+- Go profile: every golangci-lint linter is on. An exception is one
+  `//nolint:<linter> // <reason>` on its line, never a config edit; there are no
+  burn-down or override entries. `.golangci.yml` is generated from the kit and
+  `.quality/go-contract.json` (`module`, `systems` with `may_import`, `modules`
+  with a reason each): change the contract and re-stamp, never the YAML. Read
+  with `io.CopyN`, not `io.ReadAll`; use `exec.CommandContext`, not
+  `exec.Command`; no `fmt.Print*`, `print` or `println`. `go.mod` carries
+  `go <major.minor>` below the pin plus `toolchain go<pin>`.
 - Never delete or skip tests to get green.
 - CHORE markers record out-of-footprint cleanup instead of doing it:
   `CHORE(<what is wrong>): <the cheaper shape>`, in that file's own comment syntax. Only in

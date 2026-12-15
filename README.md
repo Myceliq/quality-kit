@@ -1,7 +1,7 @@
 # quality-kit
 
 Fleet validation standard. Stamp it into a repo with
-`bin/stamp.sh <repo> --profile <nextjs|vite|node|python>`; the repo's CI runs
+`bin/stamp.sh <repo> --profile <nextjs|vite|node|python|go>`; the repo's CI runs
 `bin/check-drift.sh` against this kit at the repo's pinned version tag
 (`quality-kit-v<VERSION>`), then runs the repo's own `validate`.
 
@@ -422,7 +422,7 @@ re-stamp byte-exact.
 `bin/sql-check.sh` checks Postgres / Supabase migrations. It is **not wired into
 `stamp.sh`, `check-drift.sh` or a stamped CI workflow yet**; run it by hand until
 that lands. SQL is an add-on to a repo's one profile (a `.sql` file lives inside a
-nextjs, vite, node or python repo), not a fifth profile.
+nextjs, vite, node, python or go repo), not a sixth profile.
 
     SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh --changed origin/main
     SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh path/to/001_x.sql ...
@@ -776,6 +776,84 @@ stamp PR — most of them BLOCK a green stamp.
   weakening — every entry is counted, ratcheted, and must reach zero. Do not trim
   it by hand to look smaller; a count lower than reality fails the ratchet on the
   very next CI run.
+
+## The go profile
+
+`bin/stamp.sh <repo> --profile go` stamps a Go module. The runner is `make`: the
+kit's `Makefile.quality` (included from the repo's `Makefile`), a generated
+`.golangci.yml`, and a repo-owned `.quality/go-contract.json`. Like the python
+profile it stamps no CI workflow (see *python-profile CI gap*), so enforcement is
+the pre-commit `validate-fast` plus `bin/check-drift.sh`.
+
+**Every linter is on.** `.golangci.yml` is golangci-lint v2 with `default: all`
+and govet `enable-all` (fieldalignment included; reorder structs by hand, its
+auto-fix drops comments). Exactly three linters are disabled, by operator ruling:
+`exhaustruct`, `wsl` and `gomodguard`, each deprecated and each superseded by a
+successor (`exhaustruct_v5`, `wsl_v5`, `gomodguard_v2`) that is on. Complexity and
+length limits stay at each linter's own default; the kit sets no number.
+
+**Banned calls (forbidigo).** `fmt.Print*`, `print` and `println`, and
+`io.ReadAll` / `ioutil.ReadAll`, which have no size bound. The bounded form is
+`io.CopyN` into a `bytes.Buffer`. `exec.Command` is reported by noctx: use
+`exec.CommandContext`.
+
+**An exception is one comment:** `//nolint:<linter> // <reason>`. nolintlint
+requires the linter name and the reason, so a bare or blanket `//nolint` fails.
+Go has no burn-down, `permanent` or `ignoreOverrides` entries, and `ratchet` is a
+no-op; `check-drift.sh` reports DRIFT if `.quality-kit.json` carries any.
+
+**The contract, `.quality/go-contract.json`.** Repo-owned: stamped once from the
+kit's skeleton (with `module` taken from `go.mod`) and never overwritten.
+
+    {
+      "module": "example.com/app",
+      "systems": { "internal/store": { "may_import": ["internal/clock"] } },
+      "modules": { "golang.org/x/sys": "why this external module is allowed" }
+    }
+
+- `module` is the module path. `systems` maps a directory under the `go.mod`
+  directory to the packages it may import, beyond the standard library, its own
+  packages and `modules`. `modules` lists each allowed external module with the
+  reason.
+- Code under no system may import the whole module, the standard library and
+  `modules`. Every rule is a depguard rule.
+- golangci-lint v2 has no config includes, so `.golangci.yml` is **generated**
+  from the kit's base plus the contract (`bin/go-config.py`). Never edit it. The
+  drift check regenerates it and compares byte for byte; a hand edit, or a
+  contract changed without a re-stamp, is DRIFT. Change the contract, then
+  re-stamp.
+
+**The `go.mod` shape.** `stamp.sh` refuses, and the drift check reports, a
+`go.mod` without both of these:
+
+    go 1.27
+    toolchain go1.27.5
+
+The `toolchain` line is the kit's pinned Go (`go/PINS`). The `go` line is the
+pin's major.minor (or `<major.minor>.<patch>`) and must be below the pin. The
+two cannot be equal: Go drops a `toolchain` line equal to the `go` line, so
+`go mod tidy` removes it and every go command then fails with "updates to go.mod
+needed". Fix a module with `go mod edit -go=1.27 -toolchain=go1.27.5`.
+
+**Targets** (`Makefile.quality`):
+
+- `format` runs gofumpt then goimports. `format-check` fails, listing the files.
+- `lint` runs golangci-lint with `--config .golangci.yml`. `vuln` runs govulncheck.
+- `test-unit` runs `go test -race -shuffle=on ./...`.
+- `fuzz` runs each `Fuzz` target for `FUZZTIME` (default 30s), one at a time. A
+  module with no fuzz target passes.
+- `validate` is `format-check lint vuln test-unit`; `validate-fast` swaps `vuln`
+  for the no-op `ratchet`.
+
+The pinned tools (Go, golangci-lint, gofumpt, goimports, govulncheck) are in
+`go/PINS`. The PostToolUse hook formats changed `.go` files with gofumpt and
+goimports when both are on PATH, and skips quietly when they are not.
+
+**Known limit.** golangci-lint prefers a `.golangci.json`, `.toml` or `.yaml` over
+`.golangci.yml`. The drift check reports one at the repo root, and `make lint` is
+immune (`--config .golangci.yml`). A `.golangci.*` in a **subdirectory** is not
+reported: it affects a bare `golangci-lint run` started in that directory, but
+not `make lint` and not a run from the root.
 
 ## Releasing
 

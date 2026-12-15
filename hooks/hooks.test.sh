@@ -28,6 +28,32 @@ grep -q "oxfmt a.ts" "$SHIM_LOG" && ok "ts routed to oxfmt" || bad "ts routed to
 grep -q "ruff format b.py" "$SHIM_LOG" && ok "py routed to ruff" || bad "py routed to ruff" "$(cat "$SHIM_LOG")"
 grep -q "c.lock" "$SHIM_LOG" && bad "lock skipped" "was formatted" || ok "lock skipped"
 
+# go, real tools: a misformatted file is rewritten (loud SKIP when the pinned tools are absent)
+if command -v gofumpt >/dev/null && command -v goimports >/dev/null; then
+  printf 'package p\nimport "os"\nfunc  F( ){ }\n' >"$T/repo/m.go"
+  (cd "$T/repo" && bash "$DIR/format-changed.sh" m.go)
+  [ "$(cat "$T/repo/m.go")" = "package p
+
+func F() {}" ] && ok "go: a misformatted file is formatted" || bad "go: a misformatted file is formatted" "$(cat "$T/repo/m.go")"
+else
+  echo "SKIP go: a misformatted file is formatted — gofumpt/goimports not on PATH"
+fi
+# go: gofumpt then goimports (the Makefile's order), only when both are on PATH
+touch "$T/repo/d.go"
+for t in gofumpt goimports; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "$SHIM_LOG"\n' "$t" >"$T/bin/$t"
+  chmod +x "$T/bin/$t"
+done
+: > "$SHIM_LOG"
+(cd "$T/repo" && bash "$DIR/format-changed.sh" d.go)
+[ "$(cat "$SHIM_LOG")" = "gofumpt -w d.go
+goimports -w d.go" ] && ok "go routed to gofumpt then goimports" || bad "go routed to gofumpt then goimports" "$(cat "$SHIM_LOG")"
+# one tool missing: PATH holds only gofumpt, so nothing runs and the hook still exits 0
+mkdir "$T/only"; cp "$T/bin/gofumpt" "$T/only/"
+: > "$SHIM_LOG"
+(cd "$T/repo" && PATH="$T/only" "$BASH" "$DIR/format-changed.sh" d.go) && [ ! -s "$SHIM_LOG" ] && ok "go skipped quietly when goimports is missing" || bad "go skipped quietly when goimports is missing" "$(cat "$SHIM_LOG")"
+rm "$T/bin/gofumpt" "$T/bin/goimports"
+
 (cd "$T/repo" && bash "$DIR/format-changed.sh" missing.ts) && ok "missing file no-op" || bad "missing file no-op" "exited nonzero"
 
 # --- adapter: stdin JSON → file path ---

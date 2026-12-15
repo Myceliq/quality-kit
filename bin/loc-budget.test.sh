@@ -758,6 +758,14 @@ gocase "code after a block close counts" 1 <<'EOF'
  c
 */ x := 1
 EOF
+# a block comment open at EOF hands back the opener line and the lines it ate,
+# as js_lines does: x, the opener, foo() and bar() are all counted
+gocase "unterminated /* at EOF returns its swallowed lines" 4 <<'EOF'
+x
+/* unterminated
+foo()
+bar()
+EOF
 gocase "// inside a block comment stays free" 1 <<'EOF'
 /*
 // still free
