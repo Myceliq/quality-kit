@@ -41,7 +41,9 @@ fi
 # go: gofumpt then goimports (the Makefile's order), only when both are on PATH
 touch "$T/repo/d.go"
 for t in gofumpt goimports; do
-  printf '#!/usr/bin/env bash\necho "%s $*" >> "$SHIM_LOG"\n' "$t" >"$T/bin/$t"
+  # /bin/sh, not env: the missing-tool case below runs with a PATH that holds no bash, where an
+  # env shebang would fail to start and the test could not tell a skipped tool from a broken shim
+  printf '#!/bin/sh\necho "%s $*" >> "$SHIM_LOG"\n' "$t" >"$T/bin/$t"
   chmod +x "$T/bin/$t"
 done
 : > "$SHIM_LOG"

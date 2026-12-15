@@ -1770,8 +1770,18 @@ R="$(fresh_go)"; mkdir -p "$R/sub"; printf 'module example.com/sub\n\ngo 1.27\n'
 go_drift "go: an untracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
 (cd "$R" && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m nested)
 go_drift "go: a tracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
-rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
+# the gate mounts a snapshot with no .git: the files must come from the tree, not from git
+SNAP="$(mktemp -d)"; cp -a "$R/." "$SNAP/"; rm -r "$SNAP/.git"
+rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$SNAP" 2>&1)" || rc=$?
 if [ "$rc" != 0 ] && drift_has "$out" "sub/go.mod is a second Go module root"; then ok "go: a nested go.mod is drift in the gate's snapshot too"; else bad "go: a nested go.mod is drift in the gate's snapshot too" "rc=$rc $out"; fi
+R="$(fresh_go)"; sed -i 's|^module .*|module example.com/renamed|' "$R/go.mod"
+go_drift "go: a contract module that is not go.mod's is drift" "$R" "refused by go-config.py"
+for mf in GNUmakefile makefile; do
+  R="$(fresh_go)"; printf 'validate: ; true\n' > "$R/$mf"
+  go_drift "go: a $mf without the include is drift" "$R" "$mf takes precedence"
+  R="$(fresh_go)"; printf 'include Makefile.quality\n' > "$R/$mf"
+  gate "$R"; chk "go: a $mf that includes Makefile.quality is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+done
 R="$(fresh_go)"; printf 'go 1.27\n\nuse .\n' > "$R/go.work"
 go_drift "go: a go.work is drift" "$R" "go.work is a second Go module root"
 R="$(fresh_go)"; printf '{"module": "example.com/gofix", "systems": {"internl/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"

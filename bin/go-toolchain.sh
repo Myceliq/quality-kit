@@ -20,11 +20,13 @@ if [ ! -f "$MOD" ]; then
   echo "the go profile needs go.mod at the repo root — run \`go mod init <module>\` and \`go mod edit -go=$MM -toolchain=go$GO_VERSION\`" >&2
   exit 1
 fi
-if ! grep -qxF "toolchain go$GO_VERSION" "$MOD"; then
-  echo "go.mod must declare the kit's pinned toolchain as the exact line \`toolchain go$GO_VERSION\` (found: $(grep -m1 '^toolchain' "$MOD" || echo none)) — run \`go mod edit -toolchain=go$GO_VERSION\`" >&2
+# CRLF line endings are valid in a go.mod: every check below reads it without the CRs.
+TXT="$(tr -d '\r' < "$MOD")"
+if ! grep -qxF "toolchain go$GO_VERSION" <<<"$TXT"; then
+  echo "go.mod must declare the kit's pinned toolchain as the exact line \`toolchain go$GO_VERSION\` (found: $(grep -m1 '^toolchain' <<<"$TXT" || echo none)) — run \`go mod edit -toolchain=go$GO_VERSION\`" >&2
   exit 1
 fi
-GOLINE="$(sed -n 's/^go[[:space:]]\{1,\}\([0-9][0-9.]*\)[[:space:]]*$/\1/p' "$MOD" | head -n 1)"
+GOLINE="$(sed -n 's/^go[[:space:]]\{1,\}\([0-9][0-9.]*\)[[:space:]]*$/\1/p' <<<"$TXT" | head -n 1)"
 # Same major.minor (MM itself, or MM.<patch>), and below the pin: sort -V orders
 # 1.27 < 1.27.0 < 1.27.5, as Go does for release versions.
 case "$GOLINE" in "$MM" | "$MM".[0-9] | "$MM".[0-9][0-9]) same=1 ;; *) same=0 ;; esac
@@ -35,7 +37,7 @@ if [ "$same" = 0 ] || [ "$GOLINE" = "$GO_VERSION" ] \
 fi
 # A godebug directive (single line or block) sets the runtime's compatibility behaviour per
 # module, which can bring back the very semantics the go line above rules out.
-if grep -qE '^[[:space:]]*godebug([[:space:]]|\()' "$MOD"; then
+if grep -qE '^[[:space:]]*godebug([[:space:]]|\()' <<<"$TXT"; then
   echo "go.mod has a godebug directive, which can bring back old runtime behaviour the pinned Go removed — delete it (\`go mod edit -json\` lists it), and fix the code that needs it" >&2
   exit 1
 fi

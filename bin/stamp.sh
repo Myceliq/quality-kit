@@ -237,6 +237,14 @@ fi
 #        another toolchain lints and tests against a Go the profile was never checked with.
 if [ "$PROFILE" = go ]; then
   bash "$KIT/bin/go-toolchain.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
+  # make runs GNUmakefile, else makefile, else Makefile: a higher-precedence one that does not include
+  # Makefile.quality leaves `make validate` running something else.
+  for mf in GNUmakefile makefile; do
+    if [ -e "$REPO/$mf" ] && ! grep -q '^include Makefile.quality$' "$REPO/$mf"; then
+      echo "$mf takes precedence over Makefile and does not include Makefile.quality — add the line \`include Makefile.quality\` to it (or rename it to Makefile), then re-stamp." >&2
+      exit 78
+    fi
+  done
   # The contract is repo-owned (which package may import which), and a re-stamp renders from
   # the repo's own. A first stamp writes the kit's skeleton with go.mod's module path filled in:
   # with an empty module the generated depguard rules let a package import nothing of its own
@@ -246,13 +254,14 @@ if [ "$PROFILE" = go ]; then
   trap 'rm -r "$GOTMP"' EXIT
   if [ ! -f "$CONTRACT" ]; then
     CONTRACT="$GOTMP/go-contract.json"
+    # no readable module line is a refusal, never an empty module: that would block every intra-module import
+    GOMODULE="$(python3 -I "$KIT/bin/go-config.py" --module "$REPO/go.mod")" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
     python3 -I -c '
-import json, re, sys
-skeleton, gomod, out = sys.argv[1:]
-m = re.search(r"^module[ \t]+\"?([^\"\s]+)\"?[ \t]*(?://.*)?$", open(gomod).read(), re.M)
+import json, sys
+skeleton, module, out = sys.argv[1:]
 c = json.load(open(skeleton))
-c["module"] = m.group(1) if m else ""
-open(out, "w").write(json.dumps(c) + "\n")' "$KIT/go/go-contract.json" "$REPO/go.mod" "$CONTRACT"
+c["module"] = module
+open(out, "w").write(json.dumps(c) + "\n")' "$KIT/go/go-contract.json" "$GOMODULE" "$CONTRACT"
   fi
   python3 -I "$KIT/bin/go-config.py" "$KIT" "$REPO" "$CONTRACT" > "$GOTMP/golangci.yml" || {
     echo "go-config.py refused $CONTRACT — fix it, then re-stamp" >&2

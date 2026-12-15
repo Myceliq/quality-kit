@@ -736,6 +736,11 @@ gocase "escaped quote keeps the string open" 1 <<'EOF'
 s := "a\"//b"
 // c
 EOF
+# closing the string at the escaped quote would open a raw string that swallows the next line
+gocase "escaped quote before a backtick keeps the string open" 1 <<'EOF'
+s := "a\"`"
+// c
+EOF
 gocase "rune quote does not open a string" 2 <<'EOF'
 q := '"'
 r := '\''

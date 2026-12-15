@@ -796,6 +796,33 @@ go_refused "go: a module with no toolchain line is refused" "$(mk_go_repo)" "too
 # go drops a toolchain line equal to the go line and refuses to build until it is gone
 go_refused "go: a go line equal to the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" "$GO_VERSION")" "go mod edit -go=${GO_VERSION%.*}"
 go_refused "go: a go line above the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 9.0.0)" "must be go ${GO_VERSION%.*}"
+# the same major.minor with a higher patch is past the pin: only the sort -V bound refuses it
+go_refused "go: a go line of the pin's major.minor above the pin is refused" "$(mk_go_repo "toolchain go$GO_VERSION" "${GO_VERSION%.*}.$((${GO_VERSION##*.} + 1))")" "must be go ${GO_VERSION%.*}"
+# go.mod whitespace is insignificant: an indented directive and CRLF line endings are still a module
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; sed -i 's/^module /  module\t/' "$R/go.mod"
+(cd "$R" && git commit -qam indent)
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"module": "example.com/gofix"' "$R/.quality/go-contract.json" \
+  && ok "go: an indented module line is read into the contract" || bad "go: an indented module line is read into the contract" "rc=$rc $out"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; sed -i 's/$/\r/' "$R/go.mod"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"module": "example.com/gofix"' "$R/.quality/go-contract.json" \
+  && ok "go: a CRLF go.mod is read into the contract" || bad "go: a CRLF go.mod is read into the contract" "rc=$rc $out"
+# no module line at all: refused, never an empty module that blocks every intra-module import
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; sed -i '/^module /d' "$R/go.mod"
+go_refused "go: a go.mod with no module line is refused" "$R" "module"
+# the contract's module must be the go.mod's
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; mkdir "$R/.quality"
+printf '{"module": "example.com/other", "systems": {}, "modules": {}}\n' > "$R/.quality/go-contract.json"
+go_refused "go: a contract module that is not go.mod's is refused" "$R" "is not the go.mod's module"
+# make runs GNUmakefile, then makefile, before Makefile
+for mf in GNUmakefile makefile; do
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'validate: ; true\n' > "$R/$mf"
+  go_refused "go: a $mf without the include is refused" "$R" "$mf takes precedence"
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile.quality\n' > "$R/$mf"
+  rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+  [ "$rc" = 0 ] && ok "go: a $mf that includes Makefile.quality is accepted" || bad "go: a $mf that includes Makefile.quality is accepted" "rc=$rc $out"
+done
 # an older language version brings back per-loop variables and pre-1.23 timers
 go_refused "go: a go line of an older major.minor (go 1.22) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.22)" "must be go ${GO_VERSION%.*}"
 # a godebug directive can bring back old runtime behaviour, in either syntax

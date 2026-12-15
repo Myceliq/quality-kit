@@ -129,6 +129,12 @@ elif [ "$PROFILE" = go ]; then
     done < <(python3 -I -c 'import json,sys
 for s in json.load(open(sys.argv[1])).get("systems", {}): print(s)' "$REPO/.quality/go-contract.json" 2>/dev/null || true)
   fi
+  # make runs GNUmakefile, else makefile, else Makefile
+  for mf in GNUmakefile makefile; do
+    if [ -e "$REPO/$mf" ] && ! grep -q '^include Makefile.quality$' "$REPO/$mf"; then
+      err "$mf takes precedence over Makefile and does not include Makefile.quality — make validate would run it instead of the kit's targets; add the include line to it, or rename it"
+    fi
+  done
   same go/Makefile.quality Makefile.quality
   grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"

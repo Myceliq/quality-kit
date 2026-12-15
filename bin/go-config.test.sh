@@ -23,7 +23,7 @@ gen() { python3 -I "$GEN" "$KIT" "$T" "$@"; } # gen <contract>
 # --- the skeleton: one main rule, standard library only ---
 gen "$KIT/go/go-contract.json" >"$T/skel.yml"
 rules="$(grep -c '^          list-mode: strict$' "$T/skel.yml" || true)"
-[ "$rules" = 1 ] && grep -qx '        "main":' "$T/skel.yml" \
+[ "$rules" = 1 ] && grep -qx '        "<main>":' "$T/skel.yml" \
   && grep -qx '          allow: \["\$gostd"\]' "$T/skel.yml" \
   && [ "$(grep -c '^          allow:' "$T/skel.yml")" = 1 ] \
   && ok "the skeleton contract yields one main rule allowing only \$gostd" \
@@ -92,6 +92,30 @@ gen "$T/partial.json" | cmp -s - "$T/skel.yml" \
 rc=0; out="$(python3 -I "$GEN" "$T/no-such-kit" "$T" "$T/two.json" 2>&1 >/dev/null)" || rc=$?
 [ "$rc" = 2 ] && [[ "$out" == *"cannot read the base config"* && "$out" != *Traceback* ]] \
   && ok "a wrong kit dir exits 2 with a message, not a traceback" || bad "a wrong kit dir exits 2 with a message, not a traceback" "exit $rc: $out"
+# `$` matches before a trailing newline: a path that ends in one is not a plain path
+for c in '{"module": "example.com/x", "systems": {"internal/store\n": {}}}' \
+         '{"module": "example.com/app\n", "modules": {"example.com/app": "why"}}' \
+         '{"module": "example.com/x", "systems": {"a": {"may_import": ["..\n"]}}}'; do
+  printf '%s\n' "$c" >"$T/nl.json"
+  rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/nl.json" 2>&1 >/dev/null)" || rc=$?
+  [ "$rc" = 2 ] && [[ "$out" == *"not a plain relative path"* && "$out" != *Traceback* ]] \
+    && ok "a path with a trailing newline is refused: ${c:0:60}" || bad "a path with a trailing newline is refused: ${c:0:60}" "exit $rc: $out"
+done
+# a system named main gets its own rule beside the catch-all, not a duplicate key
+printf '{"module": "example.com/x", "systems": {"main": {}}}\n' >"$T/main.json"
+gen "$T/main.json" >"$T/main.yml"
+[ "$(grep -c '^        "main":$' "$T/main.yml")" = 1 ] && [ "$(grep -c '^        "<main>":$' "$T/main.yml")" = 1 ] \
+  && ok "a system named main does not collide with the catch-all rule" \
+  || bad "a system named main does not collide with the catch-all rule" "$(grep '^        "' "$T/main.yml" | tr '\n' ' ')"
+# the contract's module is the go.mod's
+mkdir -p "$T/mm"; printf 'module example.com/real\n\ngo 1.27\n' >"$T/mm/go.mod"
+printf '{"module": "example.com/other"}\n' >"$T/mm.json"
+rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/mm" "$T/mm.json" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"is not the go.mod's module"* ]] \
+  && ok "a contract module that is not go.mod's is refused" || bad "a contract module that is not go.mod's is refused" "exit $rc: $out"
+printf '{"module": "example.com/real"}\n' >"$T/mm.json"
+python3 -I "$GEN" "$KIT" "$T/mm" "$T/mm.json" >/dev/null 2>&1 \
+  && ok "a contract module equal to go.mod's is accepted" || bad "a contract module equal to go.mod's is accepted" "refused"
 # a modules entry that is, contains or sits inside the module switches every system boundary off
 for k in example.com/x example.com example.com/x/internal/a; do
   printf '{"module": "example.com/x", "systems": {"internal/a": {}}, "modules": {"%s": "shared helpers"}}\n' "$k" >"$T/selfmod.json"

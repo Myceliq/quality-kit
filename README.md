@@ -720,9 +720,10 @@ stamp PR — most of them BLOCK a green stamp.
   whose vitest config resolves changed files against a base ref
   (`experimental.vcsProvider`) has tests to run after a commit, and they run.
   With uncommitted changes, zero collected tests still passes (a docs-only edit).
-- **A stamped repo must have at least one test file, and the drift gate enforces
-  it.** `test:unit` is in the canonical `validate` chain, and both runners treat
-  an empty collection as a failure — `vitest run` exits 1, `pytest` exits 5 and
+- **A stamped ts or python repo must have at least one test file, and the drift
+  gate enforces it.** (The go profile is exempt: `go test ./...` passes on a
+  module with no test file.) `test:unit` is in the canonical `validate` chain,
+  and both runners treat an empty collection as a failure — `vitest run` exits 1, `pytest` exits 5 and
   `make` propagates it — so a repo stamped with no tests is **red on day one**,
   for a reason its own build log explains badly. The gate matches the runner's
   real collection rules — including each runner's own exclusions, plus every
