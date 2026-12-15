@@ -122,6 +122,13 @@ printf 'module example.com/real\n' >"$T/gm/go.mod"
 rc=0; out="$(PATH="$T/empty" "$(command -v python3)" -I "$GEN" --module "$T/gm/go.mod" 2>&1)" || rc=$?
 [ "$rc" = 2 ] && [[ "$out" == *"go is not on PATH"* && "$out" != *Traceback* ]] \
   && ok "go.mod: with no go on PATH the module read refuses" || bad "go.mod: with no go on PATH the module read refuses" "exit $rc: $out"
+# on PATH but not launchable (a shim whose interpreter is gone): a refusal naming the file, no traceback.
+# Needs no real go, so it runs on every host.
+mkdir -p "$T/badgo"; printf '#!/nonexistent/interpreter\n' >"$T/badgo/go"; chmod +x "$T/badgo/go"
+printf 'module example.com/real\n' >"$T/badgo/go.mod"
+rc=0; out="$(PATH="$T/badgo" "$(command -v python3)" -I "$GEN" --module "$T/badgo/go.mod" 2>&1)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"cannot run $T/badgo/go"* && "$out" != *Traceback* ]] \
+  && ok "go.mod: an unlaunchable go is a refusal naming it" || bad "go.mod: an unlaunchable go is a refusal naming it" "exit $rc: $out"
 if command -v go >/dev/null 2>&1; then
   # gm <go.mod text>: sets GM_RC, GM_OUT (stdout) and GM_ERR (stderr), so the exit status is asserted
   gm() { printf '%b' "$1" >"$T/gm/go.mod"; GM_RC=0; GM_OUT="$(python3 -I "$GEN" --module "$T/gm/go.mod" 2>"$T/gm.err")" || GM_RC=$?; GM_ERR="$(cat "$T/gm.err")"; }
@@ -158,12 +165,6 @@ if command -v go >/dev/null 2>&1; then
   printf '{"module": "example.com/real"}\n' >"$T/mm.json"
   python3 -I "$GEN" "$KIT" "$T/mm" "$T/mm.json" >/dev/null 2>&1 \
     && ok "a contract module equal to go.mod's is accepted" || bad "a contract module equal to go.mod's is accepted" "refused"
-  # on PATH but not launchable (a shim whose interpreter is gone): a refusal naming the file, no traceback
-  mkdir -p "$T/badgo"; printf '#!/nonexistent/interpreter\n' >"$T/badgo/go"; chmod +x "$T/badgo/go"
-  printf 'module example.com/real\n' >"$T/badgo/go.mod"
-  rc=0; out="$(PATH="$T/badgo" "$(command -v python3)" -I "$GEN" --module "$T/badgo/go.mod" 2>&1)" || rc=$?
-  [ "$rc" = 2 ] && [[ "$out" == *"cannot run $T/badgo/go"* && "$out" != *Traceback* ]] \
-    && ok "go.mod: an unlaunchable go is a refusal naming it" || bad "go.mod: an unlaunchable go is a refusal naming it" "exit $rc: $out"
   # a relative PATH entry means the caller's directory, not the empty one go runs in
   mkdir -p "$T/relpath/rel/bin"
   printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v go)" >"$T/relpath/rel/bin/go"; chmod +x "$T/relpath/rel/bin/go"
