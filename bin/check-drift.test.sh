@@ -40,8 +40,10 @@ fresh() { # stamped nextjs fixture repo (carries a "next" dependency so the
 # stamp surfaces baseline-rules.sh's stderr (the dirty-tree warning fires on
 # every fixture here), so fixture setup keeps stamp's output and shows it only
 # when the stamp itself fails. $2 picks the profile (default nextjs).
-stamp_quiet() { local log; log="$(mktemp)"
-  bash "$DIR/stamp.sh" "$1" --profile "${2:-nextjs}" >"$log" 2>&1 || cat "$log" >&2; }
+stamp_quiet() { local log rc=0; log="$(mktemp)"
+  bash "$DIR/stamp.sh" "$1" --profile "${2:-nextjs}" >"$log" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || cat "$log" >&2
+  rm -f "$log"; return "$rc"; }
 fresh_node() { # stamped node-profile fixture, otherwise shaped like fresh()
   local r; r="$(mktemp -d)"
   (cd "$r" && git init -q && git config core.hooksPath /dev/null \
@@ -49,6 +51,7 @@ fresh_node() { # stamped node-profile fixture, otherwise shaped like fresh()
     && printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > smoke.test.ts \
     && printf 'export default { test: { maxWorkers: 2 } };\n' > vitest.config.ts \
     && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m init)
+  if [ "$#" -gt 0 ]; then printf '%s\n' "$1" > "$r/legacy.go"; fi
   stamp_quiet "$r" node
   echo "$r"
 }
@@ -109,6 +112,32 @@ echo "$out" | grep -q "DRIFT.*validate" && ok "rewired validate script caught" |
 R="$(fresh)"; printf '// @ts-ignore\nconst q=1;\n' > "$R/new.ts"
 out="$(run "$R" || true)"
 echo "$out" | grep -q "DRIFT.*suppression" && ok "new suppression over budget caught" || bad "new suppression over budget caught" "$out"
+
+R="$(fresh_node '//nolint:errcheck // error checked upstream')"
+python3 -c 'import json, sys; n = json.load(open(sys.argv[1])).get("nolint"); sys.exit(not (type(n) is int and n == 1))' "$R/.quality/suppression-baseline.json" \
+  && ok "first stamp records one Go directive" || bad "first stamp records one Go directive" "$(cat "$R/.quality/suppression-baseline.json")"
+out="$(run "$R")" && ok "recorded Go count is accepted" || bad "recorded Go count is accepted" "$out"
+printf '//nolint:unused // reserved for compatibility\n' >> "$R/legacy.go"
+rc=0; out="$(run "$R")" || rc=$?
+[[ "$rc" = 1 && "$out" == *"suppression budget exceeded: nolint 2 > baseline 1"* ]] \
+  && ok "one additional Go directive is rejected" || bad "one additional Go directive is rejected" "rc=$rc $out"
+
+R="$(fresh_node)"
+python3 -c 'import hashlib, json, os, sys
+r = sys.argv[1]
+p = os.path.join(r, ".quality/suppression-baseline.json")
+d = json.load(open(p)); del d["nolint"]; json.dump(d, open(p, "w"))
+mp = os.path.join(r, ".quality/manifest.sha256")
+h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+lines = [f"{h}  .quality/suppression-baseline.json\n" if l.endswith("  .quality/suppression-baseline.json\n") else l for l in open(mp)]
+open(mp, "w").writelines(lines)' "$R"
+stamp_quiet "$R" node \
+  && ok "restamp succeeds on legacy baseline without nolint" || bad "restamp succeeds on legacy baseline without nolint" "stamp.sh failed"
+run "$R" >/dev/null && ok "legacy baseline without Go directives stays clean after restamp" || bad "legacy baseline without Go directives stays clean after restamp" "$(run "$R" || true)"
+printf '//nolint:errcheck\n' > "$R/new.go"
+rc=0; out="$(run "$R")" || rc=$?
+[[ "$rc" = 1 && "$out" == *"suppression budget exceeded: nolint 1 > baseline 0"* ]] \
+  && ok "legacy baseline rejects new Go directives" || bad "legacy baseline rejects new Go directives" "rc=$rc $out"
 
 # Worker-bound parsing accepts quoted keys (a commented key is in the #105 loop).
 R="$(fresh_node)"; printf 'export default { test: { "maxWorkers": 2, "fileParallelism": false } };\n' > "$R/vitest.config.ts"
