@@ -763,6 +763,16 @@ gocase "code after a block close counts" 1 <<'EOF'
  c
 */ x := 1
 EOF
+# Go ends a // comment at \n only: U+2028 inside one is not a line break, so the /* after it is comment text
+# and the two code lines stay counted (str.splitlines() would open a block comment there and hide them)
+printf 'x := 1\n// note\xe2\x80\xa8/*\ny := 2\nz := 3\n// */\n' | gocase "U+2028 inside a // comment does not open a block comment" 3
+printf 'x := 1\r\n// note\r\ny := 2\r\n' | gocase "CRLF line endings count the same" 2
+# a /* inside a double-quoted string opens nothing: the next line is code, then a closing // */ is a comment
+gocase "/* inside a double-quoted string does not open a comment" 2 <<'EOF'
+s := "/*"
+y := 2
+// */
+EOF
 # a block comment open at EOF hands back the opener line and the lines it ate,
 # as js_lines does: x, the opener, foo() and bar() are all counted
 gocase "unterminated /* at EOF returns its swallowed lines" 4 <<'EOF'

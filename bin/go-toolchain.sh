@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What: check a go-profile repo's go.mod pins the kit's Go: the exact line `toolchain go<GO_VERSION>`
 #       (go/PINS), under a `go` line of the same major.minor and below it (pin 1.27.5: go 1.27, or
-#       1.27.0 through 1.27.4), and no godebug directive.
+#       1.27.0 through 1.27.4), and no godebug or ignore directive.
 # Where: quality-kit/bin; run by stamp.sh (refuses) and check-drift.sh (DRIFT), so the writer and
 #        the gate cannot disagree about what a pinned module is.
 # Why:  the profile's tools are pinned against that Go. The go line sets the language semantics
@@ -22,12 +22,12 @@ if [ ! -f "$MOD" ]; then
   echo "the go profile needs go.mod at the repo root — run \`go mod init <module>\` and \`go mod edit -go=$MM -toolchain=go$GO_VERSION\`" >&2
   exit 1
 fi
-# four lines: the module path, the go line, the toolchain line, the number of godebug entries
+# five lines: the module path, the go line, the toolchain line, the numbers of godebug and ignore entries
 if ! FIELDS="$(python3 -I "$KIT/bin/go-config.py" --fields "$MOD" 2>&1)"; then
   echo "$FIELDS" >&2
   exit 1
 fi
-{ read -r MODPATH; read -r GOLINE; read -r TOOLCHAIN; read -r NGODEBUG; } <<<"$FIELDS"
+{ read -r MODPATH; read -r GOLINE; read -r TOOLCHAIN; read -r NGODEBUG; read -r NIGNORE; } <<<"$FIELDS"
 if [ -z "$MODPATH" ]; then
   echo "go.mod declares no module — run \`go mod edit -module=<path>\`" >&2
   exit 1
@@ -48,5 +48,11 @@ fi
 # module, which can bring back the very semantics the go line above rules out.
 if [ "$NGODEBUG" != 0 ]; then
   echo "go.mod has a godebug directive, which can bring back old runtime behaviour the pinned Go removed — delete it, and fix the code that needs it" >&2
+  exit 1
+fi
+# An ignore directive (Go 1.25+) drops directories from ./..., so make lint, test-unit and vuln would
+# silently skip them.
+if [ "$NIGNORE" != 0 ]; then
+  echo "go.mod has an ignore directive, which drops directories from ./... and so from make lint, test-unit and vuln — delete it" >&2
   exit 1
 fi

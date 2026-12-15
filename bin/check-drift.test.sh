@@ -1853,6 +1853,17 @@ go_drift "go: a near-miss include in the Makefile is drift" "$R" "root Makefile 
 R="$(fresh_go)"; NG="$(nogo_path)"
 rc=0; out="$(PATH="$NG" KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
 [ "$rc" != 0 ] && drift_has "$out" "go is not on PATH" && ok "go: drift reports go not on PATH instead of guessing" || bad "go: drift reports go not on PATH instead of guessing" "rc=$rc $out"
+# a symlinked go.work or nested go.mod is followed by go, so the snapshot gate must see it too
+R="$(fresh_go)"; mkdir -p "$R/sub"; printf 'module example.com/sub\n' > "$R/sub/real.mod"; ln -s real.mod "$R/sub/go.mod"
+SNAP="$(mktemp -d)"; cp -a "$R/." "$SNAP/"; rm -r "$SNAP/.git"
+rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$SNAP" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && drift_has "$out" "sub/go.mod is a second Go module root"; then ok "go: a symlinked nested go.mod is drift in the gate's snapshot"; else bad "go: a symlinked nested go.mod is drift in the gate's snapshot" "rc=$rc $out"; fi
+R="$(fresh_go)"; printf 'go 1.27\n\nuse .\n' > "$R/ws.txt"; ln -s ws.txt "$R/go.work"
+SNAP="$(mktemp -d)"; cp -a "$R/." "$SNAP/"; rm -r "$SNAP/.git"
+rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$SNAP" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && drift_has "$out" "go.work is a second Go module root"; then ok "go: a symlinked go.work is drift in the gate's snapshot"; else bad "go: a symlinked go.work is drift in the gate's snapshot" "rc=$rc $out"; fi
+R="$(fresh_go)"; printf '\nignore ./p\n' >> "$R/go.mod"
+go_drift "go: an ignore line in go.mod is drift" "$R" "ignore directive"
 R="$(fresh_go)"; printf 'go 1.27\n\nuse .\n' > "$R/go.work"
 go_drift "go: a go.work is drift" "$R" "go.work is a second Go module root"
 R="$(fresh_go)"; printf '{"module": "example.com/gofix", "systems": {"internl/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"

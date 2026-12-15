@@ -839,7 +839,8 @@ The `toolchain` line is the **minimum** Go, not an exact pin: with
 `GOTOOLCHAIN=auto` (the default) the go command may use a newer one. The kit's
 tools are pinned in `go/PINS`; the line records the version they were built for.
 A `godebug` directive in `go.mod` is refused, since it can bring back old runtime
-behaviour. The `go` line is the
+behaviour, and so is an `ignore` directive (Go 1.25+), which drops directories
+from `./...` and so from `make lint`, `test-unit` and `vuln`. The `go` line is the
 pin's major.minor (or `<major.minor>.<patch>`) and must be below the pin. The
 two cannot be equal: Go drops a `toolchain` line equal to the `go` line, so
 `go mod tidy` removes it and every go command then fails with "updates to go.mod

@@ -6,7 +6,7 @@ Why:  golangci-lint v2 has no config includes, so the repo-owned part (which pac
 
 Usage: go-config.py <kit-dir> <repo-dir> [contract.json]
        go-config.py --module <go.mod>   print the module path the go.mod declares
-       go-config.py --fields <go.mod>   print its module, go line, toolchain line and godebug count
+       go-config.py --fields <go.mod>   print its module, go line, toolchain line, godebug count and ignore count
        both read go.mod with `go mod edit -json`: go must be on PATH (exit 2 when it is not)
        the contract defaults to <repo-dir>/.quality/go-contract.json.
 Exit:  0 printed, 2 bad usage, a missing or invalid contract, or a base without its marker line.
@@ -125,14 +125,15 @@ def gomod_module(gomod_path):
 
 
 def gomod_fields(gomod_path):
-    """Four lines for go-toolchain.sh: the module, the go line, the toolchain line, the godebug count."""
+    """Five lines for go-toolchain.sh: the module, the go line, the toolchain line, the godebug count, the ignore count."""
     d = gomod(gomod_path)
     vals = [(d.get("Module") or {}).get("Path", ""), d.get("Go", ""), d.get("Toolchain", "")]
     if any(c < " " for v in vals for c in v):
         die(f"a control character in a go.mod field of {gomod_path}")
     # go1.27.5's `go mod edit -json` prints the key as "GoDebug" (measured; the Go struct field is
     # Godebug). Any go may be on PATH, so both spellings count: a miss would pass a godebug directive.
-    return [*vals, str(len(d.get("GoDebug") or []) + len(d.get("Godebug") or []))]
+    # `ignore` (Go 1.25+) drops directories from `./...`, and so from make lint, test-unit and vuln
+    return [*vals, str(len(d.get("GoDebug") or []) + len(d.get("Godebug") or [])), str(len(d.get("Ignore") or []))]
 
 
 def pkgs(prefix):

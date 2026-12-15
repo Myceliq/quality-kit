@@ -649,6 +649,17 @@ def go_lines(lines):
     return counted + (swallowed if in_comment else 0)
 
 
+def go_split(src):
+    """Go's lines: a // comment ends at \n only (a CR before it is whitespace), so U+2028, U+2029, NEL,
+    VT and FF inside a comment or a string do not split a line the way str.splitlines() does.
+    ponytail: JS treats U+2028 as a line terminator and keeps splitlines(); sh over-counts on it,
+    the safe direction."""
+    lines = src.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def count(path, src):
     """What: countable lines in one file. Where: called per tracked file below.
     Why: an unknown extension raises KeyError into the raw-count fallback."""
@@ -657,7 +668,9 @@ def count(path, src):
         return len(src.splitlines())
     if ext == "py":
         return py_lines(src)
-    return {"sh": sh_lines, "go": go_lines, "js": js_lines, "ts": js_lines,
+    if ext == "go":
+        return go_lines(go_split(src))
+    return {"sh": sh_lines, "js": js_lines, "ts": js_lines,
             "tsx": lambda lines: js_lines(lines, is_jsx=True),
             "jsx": lambda lines: js_lines(lines, is_jsx=True)}[ext](src.splitlines())
 

@@ -115,7 +115,7 @@ elif [ "$PROFILE" = go ]; then
   # The gate's snapshot has no .git (FACTORY_GATE=1, read as count-suppressions' budget reads it, never
   # inferred from git failing), so there the files come from the tree, minus .git and node_modules.
   if [ "${FACTORY_GATE:-}" = 1 ]; then
-    GOMODS="$(cd "$REPO" && find . \( -name .git -o -name node_modules \) -prune -o \( -name go.mod -o -name go.work \) -type f -print | sed 's|^\./||' | sort)" || err "cannot list go.mod files in $REPO"
+    GOMODS="$(cd "$REPO" && find . \( -name .git -o -name node_modules \) -prune -o \( -name go.mod -o -name go.work \) \( -type f -o -type l \) -print | sed 's|^\./||' | sort)" || err "cannot list go.mod files in $REPO"
   else
     GOMODS="$(git -C "$REPO" ls-files --cached --others --exclude-standard -- go.mod go.work ':(glob)**/go.mod' ':(glob)**/go.work' | sort -u)" || err "cannot list go.mod files: git ls-files failed in $REPO"
   fi

@@ -765,10 +765,29 @@ FZ="$(mktemp -d)"; mkdir -p "$FZ/bin"
 cp "$DIR/../go/Makefile.quality" "$FZ/Makefile"
 cat > "$FZ/bin/go" <<'SH'
 #!/usr/bin/env bash
+# A canned module: a has FuzzOne, FuzzTwo and TestKeep; b has no test files; c has FuzzThree; d has no
+# tests. `-list RE PATTERN` prints, for each package of PATTERN, the names matching RE and then the
+# package's result line, as go does, and refuses any pattern but ./... . With GOFLAGS=-json and no
+# -json=false it prints events instead, as go does.
 case " $* " in
   *" -list "*)
     [ -z "${FAKE_LIST_FAIL:-}" ] || { echo "# example.com/fz/c: build failed"; exit 1; }
-    printf 'FuzzOne\nFuzzTwo\nok  \texample.com/fz/a\t0.004s\n?   \texample.com/fz/b\t[no test files]\nFuzzThree\nok  \texample.com/fz/c\t0.003s\nok  \texample.com/fz/d\t0.002s\n' ;;
+    [ -z "${FAKE_LIST_JUNK:-}" ] || { echo "something else entirely"; exit 0; }
+    args=("$@"); re=""; pat="${args[${#args[@]}-1]}"
+    for i in "${!args[@]}"; do [ "${args[$i]}" = -list ] && re="${args[$((i + 1))]}"; done
+    case "${GOFLAGS:-}" in
+      *-json*) case " $* " in *" -json=false "*) ;; *) echo '{"Action":"start","Package":"example.com/fz/a"}'; exit 0 ;; esac ;;
+    esac
+    [ "$pat" = './...' ] || { echo "unexpected package pattern $pat" >&2; exit 2; }
+    emit() { # <result line> <names...>
+      local res="$1" n; shift
+      for n in "$@"; do if [[ $n =~ $re ]]; then echo "$n"; fi; done
+      printf '%b\n' "$res"
+    }
+    emit 'ok  \texample.com/fz/a\t0.004s' FuzzOne FuzzTwo TestKeep
+    emit '?   \texample.com/fz/b\t[no test files]'
+    emit 'ok  \texample.com/fz/c\t0.003s' FuzzThree
+    emit 'ok  \texample.com/fz/d\t0.002s' ;;
   *" -fuzz="*) echo "$*" >> "$FAKE_LOG"; [ -z "${FAKE_FUZZ_FAIL:-}" ] || exit 1 ;;
   *) echo "unexpected go $*" >&2; exit 2 ;;
 esac
@@ -788,6 +807,14 @@ rc=0; out="$(FAKE_LIST_FAIL=1 fz)" || rc=$?
 rc=0; out="$(FAKE_FUZZ_FAIL=1 fz)" || rc=$?
 [ "$rc" != 0 ] && [ "$(wc -l < "$FZ/log")" -eq 1 ] \
   && ok "go: make fuzz stops at the first failing target" || bad "go: make fuzz stops at the first failing target" "rc=$rc $out | log: $(cat "$FZ/log")"
+# GOFLAGS=-json turns the listing into events: the target asks for plain output, so it still finds all three
+rc=0; out="$(GOFLAGS=-json fz)" || rc=$?
+[ "$rc" = 0 ] && [ "$(wc -l < "$FZ/log")" -eq 3 ] \
+  && ok "go: make fuzz still finds its targets under GOFLAGS=-json" || bad "go: make fuzz still finds its targets under GOFLAGS=-json" "rc=$rc $out | log: $(cat "$FZ/log")"
+# output with no package result line at all is not "no targets"
+rc=0; out="$(FAKE_LIST_JUNK=1 fz)" || rc=$?
+[ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && echo "$out" | grep -q 'no package result line' \
+  && ok "go: make fuzz fails on listing output it does not recognise" || bad "go: make fuzz fails on listing output it does not recognise" "rc=$rc $out"
 rm -r "$FZ"
 
 # the profile reads go.mod with the go command, so these cases need go (the CI job installs it)
@@ -824,6 +851,11 @@ for f in package.json tsconfig.json tsconfig.quality.json oxlint.config.ts oxfmt
   if [ -e "$GOR/$f" ]; then left="$left $f"; fi
 done
 [ -z "$left" ] && ok "go: no TS or python file is stamped" || bad "go: no TS or python file is stamped" "$left"
+# the stamped AGENTS.md describes this profile's pipeline, not the npm one
+am="$(sed -n '/<!-- quality-kit:begin -->/,/<!-- quality-kit:end -->/p' "$GOR/AGENTS.md")"
+grep -qF 'make validate' <<<"$am" && grep -qF 'govulncheck' <<<"$am" && grep -qF 'go-contract.json' <<<"$am" \
+  && ! grep -qiF 'npm run' <<<"$am" && ! grep -qF 'typecheck' <<<"$am" && ! grep -qF 'merge-queue' <<<"$am" \
+  && ok "go: the stamped AGENTS.md block describes the go pipeline" || bad "go: the stamped AGENTS.md block describes the go pipeline" "$am"
 echo "$out" | grep -q 'toolchain not ready\|burn-down' \
   && bad "go: no burn-down seeding (the go profile keeps no ledger)" "$out" || ok "go: no burn-down seeding (the go profile keeps no ledger)"
 
@@ -927,6 +959,11 @@ R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '\ngodebug (\n\tasynctimerch
 go_refused "go: a godebug block in go.mod is refused" "$R" "godebug"
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '\n  godebug asynctimerchan=1\n' >> "$R/go.mod"
 go_refused "go: an indented godebug line in go.mod is refused" "$R" "godebug"
+# an ignore directive (Go 1.25+) drops directories from ./..., and so from lint, test and vuln
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '\nignore ./p\n' >> "$R/go.mod"
+go_refused "go: an ignore line in go.mod is refused" "$R" "ignore directive"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '\nignore (\n\t./p\n)\n' >> "$R/go.mod"
+go_refused "go: an ignore block in go.mod is refused" "$R" "ignore directive"
 go_refused "go: a go line of an older major.minor with a patch (go 1.26.9) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.26.9)" "must be go ${GO_VERSION%.*}"
 # the accepted forms: the bare major.minor and a patch below the pin's
 for gl in "${GO_VERSION%.*}" "${GO_VERSION%.*}.0"; do
@@ -944,6 +981,21 @@ rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
   && [ ! -e "$R/.quality-kit.json" ] && [ ! -e "$R/.golangci.yml" ] \
   && ok "go: a contract go-config.py refuses is refused with exit 78, nothing written" \
   || bad "go: a contract go-config.py refuses is refused with exit 78, nothing written" "rc=$rc $out"
+
+# --- go: make fuzz against the real go: every Fuzz target of every package runs ---
+# Two packages with one target each, a Test that is not a target, and a package with no tests. 1x runs a
+# target once, so this stays short.
+RF="$(mktemp -d)"; mkdir -p "$RF/a" "$RF/b" "$RF/c"
+cp "$DIR/../go/Makefile.quality" "$RF/Makefile"
+printf 'module example.com/rf\n\ngo %s\n' "${GO_VERSION%.*}" > "$RF/go.mod"
+printf 'package a\n\nimport "testing"\n\nfunc FuzzA(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) { _ = i }) }\n\nfunc TestKeep(t *testing.T) {}\n' > "$RF/a/a_test.go"
+printf 'package b\n\nimport "testing"\n\nfunc FuzzB(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) { _ = i }) }\n' > "$RF/b/b_test.go"
+printf 'package c\n' > "$RF/c/c.go"
+rc=0; out="$(cd "$RF" && GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 make fuzz FUZZTIME=1x 2>&1)" || rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -qF "fuzz: FuzzA in example.com/rf/a for 1x" && echo "$out" | grep -qF "fuzz: FuzzB in example.com/rf/b for 1x" \
+  && ! echo "$out" | grep -q "TestKeep" \
+  && ok "go: make fuzz runs every Fuzz target of every package with the real go" || bad "go: make fuzz runs every Fuzz target of every package with the real go" "rc=$rc $out"
+rm -r "$RF"
 
 # --- go: `make validate` passes on a freshly stamped module, with the pinned tools ---
 # Heavy (compiles, lints, fetches the vulnerability database), so it runs under nice and only

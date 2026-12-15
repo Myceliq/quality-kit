@@ -482,7 +482,8 @@ for event, entries in frag["hooks"].items():
 w(cs_path, cs)
 
 # AGENTS.md: replace/append the marker-delimited section
-qm = open(os.path.join(kit, "agents/QUALITY.md")).read()
+# the go profile's pipeline is make and golangci-lint, not npm: it has its own text
+qm = open(os.path.join(kit, "agents/QUALITY.go.md" if profile == "go" else "agents/QUALITY.md")).read()
 am_path = os.path.join(repo, "AGENTS.md")
 am = open(am_path).read() if os.path.exists(am_path) else ""
 b, e = "<!-- quality-kit:begin -->", "<!-- quality-kit:end -->"

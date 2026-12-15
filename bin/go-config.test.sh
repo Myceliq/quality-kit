@@ -58,7 +58,10 @@ grep -qx 'run:' "$T/nest.yml" && grep -qx '  relative-path-mode: gomod' "$T/nest
 [ "$(grep -c 'pkg: "m.io/x/p/q' "$T/nest.yml")" = 2 ] && grep -q 'system p/q is not in may_import of p' "$T/nest.yml" \
   && ok "a parent system denies its nested system" || bad "a parent system denies its nested system" "no deny entries"
 printf '{"module": "m.io/x", "systems": {"p": {"may_import": ["p/q"]}, "p/q": {}}}\n' >"$T/nest-ok.json"
-gen "$T/nest-ok.json" | grep -q 'deny:' && bad "a listed nested system is not denied" "deny entries present" || ok "a listed nested system is not denied"
+gen "$T/nest-ok.json" >"$T/nest-ok.yml"
+grep -q 'deny:' "$T/nest-ok.yml" && bad "a listed nested system is not denied" "deny entries present" || ok "a listed nested system is not denied"
+grep -qxF '        "p":' "$T/nest-ok.yml" && grep -qxF '        "p/q":' "$T/nest-ok.yml" \
+  && ok "a nested system listed in may_import still gets its own rule" || bad "a nested system listed in may_import still gets its own rule" "$(grep '^        "' "$T/nest-ok.yml" | tr '\n' ' ')"
 
 # --- determinism ---
 gen "$T/two.json" >"$T/two2.yml"

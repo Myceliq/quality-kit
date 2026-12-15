@@ -17,9 +17,13 @@ vuln: ; govulncheck ./...
 ratchet: ; @echo "ratchet: the go profile keeps no burn-down ledger"
 test-unit: ; go test -race -shuffle=on ./...
 # Each Fuzz target, one at a time in its own package, for FUZZTIME. `go test -list` prints a
-# package's names before its "ok <package>" line. A module with no Fuzz target passes.
+# package's names before its "ok <package>" line. -json=false because GOFLAGS=-json would turn the
+# listing into events that match nothing. A module with no Fuzz target passes; output that holds no
+# package result line at all does not.
 fuzz:
-	@list="$$(go test -list '^Fuzz' ./...)" || { printf '%s\n' "$$list" >&2; exit 1; }; \
+	@list="$$(go test -json=false -list '^Fuzz' ./...)" || { printf '%s\n' "$$list" >&2; exit 1; }; \
+	[ -z "$$list" ] || printf '%s\n' "$$list" | grep -Eq '^(ok|\?|FAIL)[[:space:]]' \
+	  || { echo "fuzz: go test -list printed output with no package result line (is GOFLAGS rewriting it?)" >&2; printf '%s\n' "$$list" >&2; exit 1; }; \
 	printf '%s\n' "$$list" | awk '/^Fuzz/ { n[++c] = $$1; next } /^ok[ \t]/ { for (i = 1; i <= c; i++) print $$2, n[i]; c = 0 }' \
 	| while read -r pkg name; do \
 	  echo "fuzz: $$name in $$pkg for $(FUZZTIME)"; \
