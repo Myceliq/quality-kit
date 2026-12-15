@@ -7,6 +7,7 @@ set -euo pipefail
 REPO="${1:?usage: count-suppressions.sh <repo>}"
 TS=('*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.mts' '*.cts')
 PY=('*.py')
+GO=('*.go')
 
 # Enumerate via `git ls-files --cached --others --exclude-standard`, matching
 # loc-budget.sh's approach, not `grep -r .` with a hardcoded --exclude-dir
@@ -60,7 +61,7 @@ fi
 # symlink pointing at one — is perfectly "readable" by `-r`, but grep fails
 # to open it ("Is a directory") exactly like a permission error would, and
 # that failure is just as swallowed by the `|| true` below if not caught here.
-if ! (cd "$REPO" && git ls-files -z --cached --others --exclude-standard -- "${TS[@]}" "${PY[@]}" \
+if ! (cd "$REPO" && git ls-files -z --cached --others --exclude-standard -- "${TS[@]}" "${PY[@]}" "${GO[@]}" \
     | xargs -0 -r bash -c 'bad=0; for f; do { [ -L "$f" ] || [ -e "$f" ]; } && { [ ! -f "$f" ] || [ ! -r "$f" ]; } && { echo "unreadable: $f" >&2; bad=1; }; done; exit "$bad"' _); then
   echo "cannot count suppressions: an unreadable tracked file would read as zero matches" >&2
   exit 1
@@ -84,9 +85,10 @@ cnt() {
     | xargs -0 -r grep -o -E "$pattern" -- 2>/dev/null \
     | wc -l | tr -d ' ') || true
 }
-printf '{"oxlint-disable":%s,"ts-expect-error":%s,"ts-ignore":%s,"noqa":%s,"type-ignore":%s}\n' \
+printf '{"oxlint-disable":%s,"ts-expect-error":%s,"ts-ignore":%s,"noqa":%s,"type-ignore":%s,"nolint":%s}\n' \
   "$(cnt 'oxlint-disable' "${TS[@]}")" \
   "$(cnt '@ts-expect-error' "${TS[@]}")" \
   "$(cnt '@ts-ignore' "${TS[@]}")" \
   "$(cnt '#[[:space:]]*noqa' "${PY[@]}")" \
-  "$(cnt '#[[:space:]]*type:[[:space:]]*ignore' "${PY[@]}")"
+  "$(cnt '#[[:space:]]*type:[[:space:]]*ignore' "${PY[@]}")" \
+  "$(cnt '//nolint(:|[[:space:]]|$)' "${GO[@]}")"

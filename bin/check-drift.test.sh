@@ -49,6 +49,7 @@ fresh_node() { # stamped node-profile fixture, otherwise shaped like fresh()
     && printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > smoke.test.ts \
     && printf 'export default { test: { maxWorkers: 2 } };\n' > vitest.config.ts \
     && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m init)
+  if [ "$#" -gt 0 ]; then printf '%s\n' "$1" > "$r/legacy.go"; fi
   stamp_quiet "$r" node
   echo "$r"
 }
@@ -109,6 +110,15 @@ echo "$out" | grep -q "DRIFT.*validate" && ok "rewired validate script caught" |
 R="$(fresh)"; printf '// @ts-ignore\nconst q=1;\n' > "$R/new.ts"
 out="$(run "$R" || true)"
 echo "$out" | grep -q "DRIFT.*suppression" && ok "new suppression over budget caught" || bad "new suppression over budget caught" "$out"
+
+R="$(fresh_node '//nolint:errcheck // error checked upstream')"
+python3 -c 'import json, sys; n = json.load(open(sys.argv[1])).get("nolint"); sys.exit(not (type(n) is int and n == 1))' "$R/.quality/suppression-baseline.json" \
+  && ok "first stamp records one Go directive" || bad "first stamp records one Go directive" "$(cat "$R/.quality/suppression-baseline.json")"
+out="$(run "$R")" && ok "recorded Go count is accepted" || bad "recorded Go count is accepted" "$out"
+printf '//nolint:unused // reserved for compatibility\n' >> "$R/legacy.go"
+rc=0; out="$(run "$R")" || rc=$?
+[[ "$rc" = 1 && "$out" == *"suppression budget exceeded: nolint 2 > baseline 1"* ]] \
+  && ok "one additional Go directive is rejected" || bad "one additional Go directive is rejected" "rc=$rc $out"
 
 # Worker-bound parsing accepts quoted keys (a commented key is in the #105 loop).
 R="$(fresh_node)"; printf 'export default { test: { "maxWorkers": 2, "fileParallelism": false } };\n' > "$R/vitest.config.ts"
