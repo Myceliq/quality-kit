@@ -28,7 +28,7 @@ dir="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit/go-$GO_VERSION-$pins}"
 mkdir -p "$(dirname "$dir")"
 dir="$(CDPATH= cd "$(dirname "$dir")" && pwd)/$(basename "$dir")"
 # .complete holds the pins file's hash, written only after every tool is in place
-done_already() { [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$pins" ]; }
+done_already() { [ -f "$dir/.install-go-tools" ] && [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$pins" ]; }
 if done_already; then
   echo "$dir/bin"
   exit 0
