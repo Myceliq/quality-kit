@@ -91,4 +91,4 @@ printf '{"oxlint-disable":%s,"ts-expect-error":%s,"ts-ignore":%s,"noqa":%s,"type
   "$(cnt '@ts-ignore' "${TS[@]}")" \
   "$(cnt '#[[:space:]]*noqa' "${PY[@]}")" \
   "$(cnt '#[[:space:]]*type:[[:space:]]*ignore' "${PY[@]}")" \
-  "$(cnt '//nolint(:|[[:space:]]|$)' "${GO[@]}")"
+  "$(cnt '(//|/\*)[[:space:]]*nolint(:|[[:space:]]|//|\*/|$)' "${GO[@]}")"

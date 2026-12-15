@@ -48,7 +48,7 @@ G="$T/go-fixture"
 mkdir -p "$G/pkg"
 git -C "$G" init -q
 printf 'generated.go\n' > "$G/.gitignore"
-printf '%s\n' '//nolint:errcheck,gosec // checked by the caller' 'var legacy = 1 //nolint:unused // retained for compatibility' > "$G/pkg/a.go"
+printf '%s\n' '//nolint:errcheck,gosec,revive // checked by the caller' 'var legacy = 1 //nolint:unused // retained for compatibility' > "$G/pkg/a.go"
 printf '//nolint\n' > "$G/pkg/b.go"
 printf '//nolint:errcheck // example\n' > "$G/generated.go"
 cp "$G/generated.go" "$G/examples.md"
@@ -56,6 +56,12 @@ git -C "$G" add pkg/a.go examples.md .gitignore
 out="$(bash "$DIR/count-suppressions.sh" "$G")"
 [ "$out" = '{"oxlint-disable":0,"ts-expect-error":0,"ts-ignore":0,"noqa":0,"type-ignore":0,"nolint":3}' ] \
   && ok "count directives, not linter names" || bad "count directives, not linter names" "$out"
+
+printf '%s\n' '// nolint' '// nolint:gosec' '/*nolint*/' '/*nolint:gosec*/' '/* nolint:errcheck */' '//nolint//reason' '// nolintlint' > "$G/pkg/forms.go"
+printf '//\tnolint:errcheck\n' >> "$G/pkg/forms.go"
+out="$(bash "$DIR/count-suppressions.sh" "$G")"
+[ "$out" = '{"oxlint-disable":0,"ts-expect-error":0,"ts-ignore":0,"noqa":0,"type-ignore":0,"nolint":10}' ] \
+  && ok "count Go directive forms but not prefixes" || bad "count Go directive forms but not prefixes" "$out"
 
 NOT_GIT="$(mktemp -d)"
 if err="$(bash "$DIR/count-suppressions.sh" "$NOT_GIT" 2>&1)"; then

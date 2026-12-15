@@ -120,6 +120,15 @@ rc=0; out="$(run "$R")" || rc=$?
 [[ "$rc" = 1 && "$out" == *"suppression budget exceeded: nolint 2 > baseline 1"* ]] \
   && ok "one additional Go directive is rejected" || bad "one additional Go directive is rejected" "rc=$rc $out"
 
+R="$(fresh_node)"
+python3 -c 'import json, sys; p=sys.argv[1]; d=json.load(open(p)); del d["nolint"]; json.dump(d, open(p,"w"))' "$R/.quality/suppression-baseline.json"
+stamp_quiet "$R" node
+run "$R" >/dev/null && ok "legacy baseline without Go directives stays clean after restamp" || bad "legacy baseline without Go directives stays clean after restamp" "$(run "$R" || true)"
+printf '//nolint:errcheck\n' > "$R/new.go"
+rc=0; out="$(run "$R")" || rc=$?
+[[ "$rc" = 1 && "$out" == *"suppression budget exceeded: nolint 1 > baseline 0"* ]] \
+  && ok "legacy baseline rejects new Go directives" || bad "legacy baseline rejects new Go directives" "rc=$rc $out"
+
 # Worker-bound parsing accepts quoted keys (a commented key is in the #105 loop).
 R="$(fresh_node)"; printf 'export default { test: { "maxWorkers": 2, "fileParallelism": false } };\n' > "$R/vitest.config.ts"
 run "$R" >/dev/null && ok "quoted worker keys are accepted" || bad "quoted worker keys are accepted" "$(run "$R" || true)"

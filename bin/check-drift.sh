@@ -1492,8 +1492,9 @@ def main():
         now = json.loads(subprocess.run(
             ["bash", os.path.join(kit, "bin/count-suppressions.sh"), repo],
             capture_output=True, text=True, check=True).stdout)
-        for k, allowed in base.items():
-            if now.get(k, 0) > allowed:
+        for k, count in now.items():
+            allowed = base.get(k, 0)
+            if count > allowed:
                 err(f"suppression budget exceeded: {k} {now[k]} > baseline {allowed} — remove them or bump .quality/suppression-baseline.json in this PR with justification")
 
 try:
