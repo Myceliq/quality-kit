@@ -1720,4 +1720,54 @@ expect_marker "missing marker caught" "DRIFT: missing .quality-kit.json — run 
 R="$(fresh)"; out="$(run "$R")" && ! echo "$out" | grep -q '^DRIFT:' \
   && ok "fresh marker with all keys is clean" || bad "fresh marker with all keys is clean" "$out"
 
+# --- the go profile: a generated .golangci.yml and the pinned toolchain line ---
+# shellcheck source=go/PINS
+. "$KITROOT/go/PINS"
+fresh_go() { # stamped go-profile fixture: a module on the pinned toolchain, one package, no
+             # test file (`go test` passes on none, so the profile does not require one)
+  local r; r="$(mktemp -d)"; mkdir -p "$r/p"
+  printf 'module example.com/gofix\n\ngo %s\n\ntoolchain go%s\n' "${GO_VERSION%.*}" "$GO_VERSION" > "$r/go.mod"
+  printf '// Package p is a fixture.\npackage p\n' > "$r/p/p.go"
+  (cd "$r" && git init -q && git config core.hooksPath /dev/null && git add -A \
+    && git -c user.name=ci -c user.email=ci@example.com commit -q -m init)
+  stamp_quiet "$r" go
+  echo "$r"
+}
+# go_drift <name> <repo> <needle> — the gate fails with a DRIFT line holding the needle
+go_drift() { gate "$2"; if [ "$rc" != 0 ] && drift_has "$out" "$3"; then ok "$1"; else bad "$1" "rc=$rc $out"; fi; }
+
+R="$(fresh_go)"; gate "$R"
+chk "go: a freshly stamped module is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+rc=0; out="$(KIT_DIR="$KITROOT" bash "$CD" "$R" --ratchet 2>&1)" || rc=$?
+chk "go: --ratchet is clean on a fresh module" eval '[ "$rc" = 0 ]'
+
+R="$(fresh_go)"; echo "# relaxed by hand" >> "$R/.golangci.yml"
+go_drift "go: a comment appended to .golangci.yml is drift" "$R" ".golangci.yml does not match"
+R="$(fresh_go)"; sed -i 's/^    govet:$/    nogovet:/' "$R/.golangci.yml"
+go_drift "go: a hand edit inside .golangci.yml is drift" "$R" ".golangci.yml does not match"
+R="$(fresh_go)"; printf '{"module": "example.com/gofix", "systems": {"p": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
+go_drift "go: a contract edited without a re-stamp is drift" "$R" ".golangci.yml does not match"
+R="$(fresh_go)"; rm "$R/.quality/go-contract.json"
+go_drift "go: a missing contract is drift" "$R" ".quality/go-contract.json"
+
+R="$(fresh_go)"; sed -i "s/^toolchain go$GO_VERSION\$/toolchain go1.23.0/" "$R/go.mod"
+go_drift "go: a wrong toolchain line is drift" "$R" "toolchain go$GO_VERSION"
+R="$(fresh_go)"; sed -i '/^toolchain /d' "$R/go.mod"
+go_drift "go: a dropped toolchain line is drift" "$R" "toolchain go$GO_VERSION"
+R="$(fresh_go)"; sed -i "s/^go .*/go $GO_VERSION/" "$R/go.mod"
+go_drift "go: a go line equal to the toolchain is drift" "$R" "must be below the pinned toolchain"
+R="$(fresh_go)"; rm "$R/go.mod"
+go_drift "go: a missing go.mod is drift" "$R" "go.mod"
+
+R="$(fresh_go)"; printf 'lint: ; true\n' >> "$R/Makefile.quality"
+go_drift "go: an edited Makefile.quality is drift" "$R" "Makefile.quality diverges"
+R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"
+go_drift "go: a dropped Makefile include is drift" "$R" "include"
+R="$(fresh_go)"; mkdir -p "$R/.github/workflows"; cp "$KITROOT/ts/quality.npm.yml" "$R/.github/workflows/quality.yml"
+go_drift "go: a TS workflow beside profile go is drift" "$R" "quality.yml"
+R="$(fresh_go)"; qk_mut "$R" "d['ruleOverrides']['burnDown']['forbidigo'] = 3"
+go_drift "go: a burn-down entry is drift (no ledger on go)" "$R" "go profile"
+R="$(fresh_go)"; qk_mut "$R" "d['profile'] = 'python'"
+gate "$R"; chk "go: relabelled as python is drift" eval '[ "$rc" != 0 ]'
+
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

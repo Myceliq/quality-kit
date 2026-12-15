@@ -76,6 +76,18 @@ jobs:
           echo "$GOLANGCI_SHA256  $d/$f" | sha256sum -c -
           tar -xzf "$d/$f" -C "$d"
           echo "GOLANGCI_BIN=$d/golangci-lint-$GOLANGCI_VERSION-linux-amd64/golangci-lint" >> "$GITHUB_ENV"
+      # The rest of the go profile's pinned tools, so bin/stamp.test.sh runs `make validate` on a
+      # stamped module here instead of skipping it. go install verifies each module download
+      # against the Go checksum database.
+      - name: Install the pinned gofumpt, goimports and govulncheck for the go profile
+        run: |
+          set -euo pipefail
+          . go/PINS
+          export GOBIN="$RUNNER_TEMP/gotools"
+          go install "mvdan.cc/gofumpt@$GOFUMPT_VERSION"
+          go install "golang.org/x/tools/cmd/goimports@$GOIMPORTS_VERSION"
+          go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+          echo "$GOBIN" >> "$GITHUB_PATH"
       - name: Run all kit test suites
         run: |
           set -euo pipefail

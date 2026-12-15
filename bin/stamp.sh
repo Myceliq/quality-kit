@@ -13,8 +13,8 @@ while [ $# -gt 0 ]; do case "$1" in
   -*)        echo "unknown flag $1" >&2; exit 64 ;;
   *)         REPO="$1"; shift ;;
 esac; done
-[ -n "$REPO" ] && [ -d "$REPO" ] || { echo "usage: stamp.sh <repo> --profile <nextjs|vite|node|python> [--force]" >&2; exit 64; }
-case "$PROFILE" in nextjs|vite|node|python) ;; *) echo "unknown profile: $PROFILE" >&2; exit 64 ;; esac
+[ -n "$REPO" ] && [ -d "$REPO" ] || { echo "usage: stamp.sh <repo> --profile <nextjs|vite|node|python|go> [--force]" >&2; exit 64; }
+case "$PROFILE" in nextjs|vite|node|python|go) ;; *) echo "unknown profile: $PROFILE" >&2; exit 64 ;; esac
 REPO="$(cd "$REPO" && pwd)"
 VERSION="$(cat "$KIT/VERSION")"
 
@@ -54,7 +54,7 @@ command -v python3 >/dev/null 2>&1 || {
 }
 
 MANAGER=npm
-if [ "$PROFILE" != python ]; then
+if [ "$PROFILE" != python ] && [ "$PROFILE" != go ]; then
   DETECTED="$(bash "$KIT/bin/detect-manager.sh" "$REPO")"
   case "$DETECTED" in
     ""|"npm") MANAGER=npm ;;
@@ -229,6 +229,37 @@ if major == "9" and declared is not None and declared < 9:
 PY
 fi
 
+# --- a go stamp needs the module on the pinned toolchain ----------------------
+# What:  refuse a go repo whose go.mod does not pin go/PINS' Go (bin/go-toolchain.sh says
+#        why), and render .golangci.yml now, so a contract go-config.py refuses is refused here.
+# Where: before ANY file is written, like the package-manager refusals above.
+# Why:   golangci-lint, gofumpt and govulncheck are pinned against that Go; a module on
+#        another toolchain lints and tests against a Go the profile was never checked with.
+if [ "$PROFILE" = go ]; then
+  bash "$KIT/bin/go-toolchain.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
+  # The contract is repo-owned (which package may import which), and a re-stamp renders from
+  # the repo's own. A first stamp writes the kit's skeleton with go.mod's module path filled in:
+  # with an empty module the generated depguard rules let a package import nothing of its own
+  # module, so even an external test package importing the package under test fails lint.
+  CONTRACT="$REPO/.quality/go-contract.json"
+  GOTMP="$(mktemp -d)"
+  trap 'rm -r "$GOTMP"' EXIT
+  if [ ! -f "$CONTRACT" ]; then
+    CONTRACT="$GOTMP/go-contract.json"
+    python3 -I -c '
+import json, re, sys
+skeleton, gomod, out = sys.argv[1:]
+m = re.search(r"^module[ \t]+\"?([^\"\s]+)\"?[ \t]*(?://.*)?$", open(gomod).read(), re.M)
+c = json.load(open(skeleton))
+c["module"] = m.group(1) if m else ""
+open(out, "w").write(json.dumps(c) + "\n")' "$KIT/go/go-contract.json" "$REPO/go.mod" "$CONTRACT"
+  fi
+  python3 -I "$KIT/bin/go-config.py" "$KIT" "$REPO" "$CONTRACT" > "$GOTMP/golangci.yml" || {
+    echo "go-config.py refused $CONTRACT — fix it, then re-stamp" >&2
+    exit 78
+  }
+fi
+
 # refuse to clobber locally-modified stamped files unless --force
 # Scope: the manifest guards BYTE-OWNED files only. Merged files
 # (package.json, tsconfig.json, AGENTS.md, .claude/settings.json) are
@@ -272,6 +303,15 @@ if [ "$PROFILE" = python ]; then
   put py/Makefile.quality  644 Makefile.quality
   touch "$REPO/Makefile"
   grep -q '^include Makefile.quality$' "$REPO/Makefile" || printf '\ninclude Makefile.quality\n' >> "$REPO/Makefile"
+elif [ "$PROFILE" = go ]; then
+  RUNNER=make
+  put go/Makefile.quality 644 Makefile.quality
+  touch "$REPO/Makefile"
+  grep -q '^include Makefile.quality$' "$REPO/Makefile" || printf '\ninclude Makefile.quality\n' >> "$REPO/Makefile"
+  [ -f "$REPO/.quality/go-contract.json" ] || install -m 644 "$CONTRACT" "$REPO/.quality/go-contract.json"
+  # generated, like ruff.toml, and byte-owned: the drift check diffs it against a fresh render
+  install -m 644 "$GOTMP/golangci.yml" "$REPO/.golangci.yml"
+  STAMPED+=(.golangci.yml)
 else
   put "ts/oxlint.config.$PROFILE.ts" 644 oxlint.config.ts
   # the nextjs config's jsPlugins entry: the kit rules for its custom React rules
@@ -312,7 +352,7 @@ qk.update({
 })
 w(qk_path, qk)
 
-if profile != "python":
+if profile not in ("python", "go"):
     # package.json: canonical scripts win; other scripts and fields preserved
     pkg_path = os.path.join(repo, "package.json")
     pkg = j(pkg_path) or {"name": os.path.basename(repo), "private": True}
@@ -459,7 +499,9 @@ PY
 # re-stamp must not silently absorb violations added since, same contract as
 # the suppression baseline below. stamp.sh stays offline and deterministic:
 # when the toolchain is absent this is a no-op that names the follow-up command.
-FIRST_BURNDOWN="$(python3 -c "
+# The go profile keeps no ledger (check-drift.sh refuses one), so it never seeds.
+FIRST_BURNDOWN=0
+[ "$PROFILE" = go ] || FIRST_BURNDOWN="$(python3 -c "
 import json,sys
 d=json.load(open(sys.argv[1]))
 print('1' if not (d.get('ruleOverrides') or {}).get('burnDown') else '0')" "$REPO/.quality-kit.json")"

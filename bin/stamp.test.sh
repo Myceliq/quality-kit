@@ -720,4 +720,155 @@ else
   bad "a devDependency ahead of the kit pin survives; behind, missing or a range is pinned" "${msg:-stamp failed}"
 fi
 
+# --- the go profile -----------------------------------------------------------
+# shellcheck source=go/PINS
+. "$DIR/../go/PINS"
+# mk_go_repo [<toolchain line>] [<go version>] — a committed module with one package, no Go
+# binary needed. The go line defaults to the pin's language version, below its toolchain.
+mk_go_repo() {
+  local r; r="$(mktemp -d)"
+  mkdir -p "$r/p"
+  printf 'module example.com/gofix\n\ngo %s\n' "${2:-${GO_VERSION%.*}}" > "$r/go.mod"
+  if [ -n "${1:-}" ]; then printf '\n%s\n' "$1" >> "$r/go.mod"; fi
+  printf '// Package p is a fixture.\npackage p\n' > "$r/p/p.go"
+  (cd "$r" && git init -q && git config core.hooksPath /dev/null && git add -A \
+    && git -c user.name=test -c user.email=test@test.local commit -q -m init)
+  echo "$r"
+}
+GOR="$(mk_go_repo "toolchain go$GO_VERSION")"
+rc=0; out="$(bash "$S" "$GOR" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && ok "go: stamp succeeds on a module with the pinned toolchain" || bad "go: stamp succeeds on a module with the pinned toolchain" "rc=$rc $out"
+cmp -s "$DIR/../go/Makefile.quality" "$GOR/Makefile.quality" \
+  && ok "go: Makefile.quality is the kit's" || bad "go: Makefile.quality is the kit's" "missing or different"
+grep -qx 'include Makefile.quality' "$GOR/Makefile" 2>/dev/null \
+  && ok "go: the root Makefile includes Makefile.quality" || bad "go: the root Makefile includes Makefile.quality" "$(cat "$GOR/Makefile" 2>&1)"
+# The skeleton, with go.mod's module path filled in: an empty one lets no package import its own module.
+python3 -c "
+import json, sys
+want = dict(json.load(open(sys.argv[1])), module='example.com/gofix')
+assert json.load(open(sys.argv[2])) == want" "$DIR/../go/go-contract.json" "$GOR/.quality/go-contract.json" 2>/dev/null \
+  && ok "go: the contract skeleton is stamped with the module path" || bad "go: the contract skeleton is stamped with the module path" "$(cat "$GOR/.quality/go-contract.json" 2>&1)"
+python3 -I "$DIR/go-config.py" "$DIR/.." "$GOR" > "$GOR.want" 2>&1 || true
+cmp -s "$GOR.want" "$GOR/.golangci.yml" \
+  && ok "go: .golangci.yml is go-config.py's output" || bad "go: .golangci.yml is go-config.py's output" "missing or different"
+grep -q '  \.golangci\.yml$' "$GOR/.quality/manifest.sha256" && grep -q '  Makefile\.quality$' "$GOR/.quality/manifest.sha256" \
+  && ok "go: .golangci.yml and Makefile.quality are in the manifest" || bad "go: .golangci.yml and Makefile.quality are in the manifest" "$(cat "$GOR/.quality/manifest.sha256" 2>&1)"
+grep -q 'go-contract\.json' "$GOR/.quality/manifest.sha256" 2>/dev/null \
+  && bad "go: the contract is repo-owned, not in the manifest" "$(cat "$GOR/.quality/manifest.sha256")" || ok "go: the contract is repo-owned, not in the manifest"
+python3 -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert (d['profile'], d['runner']) == ('go', 'make'), d" "$GOR/.quality-kit.json" 2>/dev/null \
+  && ok "go: .quality-kit.json says profile go, runner make" || bad "go: .quality-kit.json says profile go, runner make" "$(cat "$GOR/.quality-kit.json" 2>&1)"
+left=""
+for f in package.json tsconfig.json tsconfig.quality.json oxlint.config.ts oxfmt.config.ts ruff.toml pyrightconfig.json .github/workflows/quality.yml; do
+  if [ -e "$GOR/$f" ]; then left="$left $f"; fi
+done
+[ -z "$left" ] && ok "go: no TS or python file is stamped" || bad "go: no TS or python file is stamped" "$left"
+echo "$out" | grep -q 'toolchain not ready\|burn-down' \
+  && bad "go: no burn-down seeding (the go profile keeps no ledger)" "$out" || ok "go: no burn-down seeding (the go profile keeps no ledger)"
+
+# A second stamp leaves an edited contract alone and regenerates .golangci.yml from it.
+printf '{"module": "example.com/gofix", "systems": {"p": {"may_import": []}}, "modules": {}}\n' > "$GOR.contract"
+mkdir -p "$GOR/.quality"; cp "$GOR.contract" "$GOR/.quality/go-contract.json"
+rc=0; out="$(bash "$S" "$GOR" --profile go 2>&1)" || rc=$?
+cmp -s "$GOR.contract" "$GOR/.quality/go-contract.json" \
+  && ok "go: a re-stamp leaves an edited go-contract.json untouched" || bad "go: a re-stamp leaves an edited go-contract.json untouched" "rc=$rc $out"
+python3 -I "$DIR/go-config.py" "$DIR/.." "$GOR" > "$GOR.want" 2>&1 || true
+[ "$rc" = 0 ] && cmp -s "$GOR.want" "$GOR/.golangci.yml" && grep -q 'example.com/gofix/p' "$GOR/.golangci.yml" \
+  && ok "go: a re-stamp regenerates .golangci.yml from the edited contract" || bad "go: a re-stamp regenerates .golangci.yml from the edited contract" "rc=$rc $out"
+
+# Refusals, each before any file is written: the toolchain line is what pins every module to
+# the Go the profile's tools are built for.
+go_refused() { # <name> <repo> <needle>
+  local rc=0 out; out="$(bash "$S" "$2" --profile go 2>&1)" || rc=$?
+  if [ "$rc" != 0 ] && echo "$out" | grep -qF -- "$3" && [ ! -e "$2/.quality-kit.json" ] && [ ! -e "$2/.golangci.yml" ]; then
+    ok "$1"
+  else
+    bad "$1" "rc=$rc $out"
+  fi
+}
+go_refused "go: a wrong toolchain line is refused" "$(mk_go_repo 'toolchain go1.23.0')" "toolchain go$GO_VERSION"
+go_refused "go: a toolchain line with a suffix is refused" "$(mk_go_repo "toolchain go$GO_VERSION.1")" "toolchain go$GO_VERSION"
+go_refused "go: a module with no toolchain line is refused" "$(mk_go_repo)" "toolchain go$GO_VERSION"
+# go drops a toolchain line equal to the go line and refuses to build until it is gone
+go_refused "go: a go line equal to the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" "$GO_VERSION")" "go mod edit -go=${GO_VERSION%.*}"
+go_refused "go: a go line above the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 9.0.0)" "must be below"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; rm "$R/go.mod"
+go_refused "go: a repo with no go.mod is refused" "$R" "go.mod"
+
+# --- go: `make validate` passes on a freshly stamped module, with the pinned tools ---
+# Heavy (compiles, lints, fetches the vulnerability database), so it runs under nice and only
+# with every pinned tool on PATH (golangci-lint may come from GOLANGCI_BIN, as in CI). Without
+# them it SKIPs loudly rather than passing.
+GOT="$(mktemp -d)"; mkdir -p "$GOT/bin"
+if [ -n "${GOLANGCI_BIN:-}" ] && GLB="$(command -v "$GOLANGCI_BIN")"; then
+  case "$GLB" in /*) ;; *) GLB="$PWD/$GLB" ;; esac
+  ln -s "$GLB" "$GOT/bin/golangci-lint"
+fi
+GOPATHS="$GOT/bin:$PATH"
+missing=""
+v="$(PATH="$GOPATHS" GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
+[ "$v" = "go$GO_VERSION" ] || missing="$missing go$GO_VERSION(found:${v:-none})"
+v="$(PATH="$GOPATHS" golangci-lint --version 2>/dev/null || true)"
+case "$v" in "golangci-lint has version $GOLANGCI_VERSION "*) ;; *) missing="$missing golangci-lint-$GOLANGCI_VERSION" ;; esac
+v="$(PATH="$GOPATHS" gofumpt --version 2>/dev/null || true)"
+case "$v" in "$GOFUMPT_VERSION "*) ;; *) missing="$missing gofumpt-$GOFUMPT_VERSION" ;; esac
+PATH="$GOPATHS" command -v goimports >/dev/null 2>&1 || missing="$missing goimports"
+v="$(PATH="$GOPATHS" govulncheck -version 2>/dev/null || true)"
+case "$v" in *"govulncheck@$GOVULNCHECK_VERSION"*) ;; *) missing="$missing govulncheck-$GOVULNCHECK_VERSION" ;; esac
+command -v make >/dev/null 2>&1 || missing="$missing make"
+if [ -n "$missing" ]; then
+  echo "SKIP go: make validate on a stamped module — not on PATH:$missing"
+else
+  V="$GOT/m"; mkdir -p "$V/p"
+  (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local go mod init example.com/gofix 2>/dev/null \
+    && PATH="$GOPATHS" GOTOOLCHAIN=local go mod edit -go="${GO_VERSION%.*}" -toolchain="go$GO_VERSION")
+  cat > "$V/p/p.go" <<'GO'
+// Package p is the stamp fixture's one clean package.
+package p
+
+// Add returns the sum of a and b.
+func Add(a, b int) int { return a + b }
+GO
+  cat > "$V/p/p_test.go" <<'GO'
+package p_test
+
+import (
+	"testing"
+
+	"example.com/gofix/p"
+)
+
+func TestAdd(t *testing.T) {
+	t.Parallel()
+
+	if got := p.Add(1, 2); got != 1+2 {
+		t.Fatalf("Add(1, 2) = %d", got)
+	}
+}
+GO
+  (cd "$V" && git init -q && git config core.hooksPath /dev/null && git add -A \
+    && git -c user.name=test -c user.email=test@test.local commit -q -m init)
+  rc=0; out="$(bash "$S" "$V" --profile go 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || bad "go: stamp the validate fixture" "rc=$rc $out"
+  # -p 4 and a soft memory cap: shared-machine load caps, harmless on a CI runner.
+  mk() { (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 make "$@" 2>&1); }
+  rc=0; out="$(mk validate)" || rc=$?
+  [ "$rc" = 0 ] && ok "go: make validate passes on a freshly stamped module" || bad "go: make validate passes on a freshly stamped module" "rc=$rc $out"
+  rc=0; out="$(mk fuzz FUZZTIME=1s)" || rc=$?
+  [ "$rc" = 0 ] && ok "go: make fuzz passes on a module with no Fuzz targets" || bad "go: make fuzz passes on a module with no Fuzz targets" "rc=$rc $out"
+  # Armed: the same targets fail on a misformatted file and on a forbidden call.
+  printf 'package p\n\nfunc   Sub(a, b int) int { return a - b }\n' > "$V/p/sub.go"
+  rc=0; out="$(mk format-check)" || rc=$?
+  [ "$rc" != 0 ] && echo "$out" | grep -q 'p/sub.go' \
+    && ok "go: armed — make format-check fails on a misformatted file" || bad "go: armed — make format-check fails on a misformatted file" "rc=$rc $out"
+  rm "$V/p/sub.go"
+  printf '%s\n' 'package p' '' 'import "fmt"' '' '// Hello prints.' 'func Hello() { fmt.Println("hi") }' > "$V/p/hello.go"
+  rc=0; out="$(mk validate)" || rc=$?
+  [ "$rc" != 0 ] && echo "$out" | grep -q 'forbidigo' \
+    && ok "go: armed — make validate fails on a forbidden fmt.Println" || bad "go: armed — make validate fails on a forbidden fmt.Println" "rc=$rc $out"
+fi
+rm -rf "$GOT"
+
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

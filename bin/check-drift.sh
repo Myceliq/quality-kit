@@ -45,7 +45,7 @@ KITV="$(cat "$KIT/VERSION")"
 # into `fail`: every remaining manager-dependent check would be reading the wrong
 # file, and a pile of consequential DRIFT lines buries the one real remedy.
 MANAGER=npm
-if [ "$PROFILE" != python ]; then
+if [ "$PROFILE" != python ] && [ "$PROFILE" != go ]; then
   DETECTED="$(bash "$KIT/bin/detect-manager.sh" "$REPO")"
   case "$DETECTED" in
     ""|"npm") MANAGER=npm ;;
@@ -83,6 +83,27 @@ if [ "$PROFILE" = python ]; then
   rm -f "$RENDERED"
   same py/pyrightconfig.json pyrightconfig.json
   same py/Makefile.quality Makefile.quality
+  grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
+    || err "root Makefile no longer includes Makefile.quality — restore the include line"
+elif [ "$PROFILE" = go ]; then
+  [ -f "$REPO/.github/workflows/quality.yml" ] && err "profile=go but .github/workflows/quality.yml (ts-profile artifact) is present — profile field does not match the repo's actual stamped file set"
+  # the same check stamp.sh refuses on, so the writer and the gate agree on a pinned module
+  GOMOD_WHY="$(bash "$KIT/bin/go-toolchain.sh" "$REPO" 2>&1)" || err "$GOMOD_WHY"
+  # .golangci.yml is generated, not copied — compare against a fresh render of this repo's own
+  # contract, so a hand-edited linter list or setting is still caught.
+  if [ ! -f "$REPO/.quality/go-contract.json" ]; then
+    err "profile=go but .quality/go-contract.json is missing — restore it (re-stamping writes the kit's skeleton), then re-stamp"
+  else
+    RENDERED="$(mktemp)"
+    if python3 -I "$KIT/bin/go-config.py" "$KIT" "$REPO" > "$RENDERED"; then
+      cmp -s "$RENDERED" "$REPO/.golangci.yml" \
+        || err ".golangci.yml does not match a fresh render of .quality/go-contract.json — re-stamp, or revert the hand edit; import rules belong in .quality/go-contract.json and an exception in //nolint:<linter> // <reason>"
+    else
+      err ".quality/go-contract.json is refused by go-config.py (its reason is above) — fix it, then re-stamp"
+    fi
+    rm -f "$RENDERED"
+  fi
+  same go/Makefile.quality Makefile.quality
   grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"
 else
@@ -186,6 +207,13 @@ def check_overrides():
             err(f"ruleOverrides.permanent[{rule}] needs a non-empty why — a permanent divergence is a judgment call and must state its reason")
     for rule in set(burn) & set(perm):
         err(f"rule {rule} is in both burnDown and permanent — pick one: burn it down, or justify it permanently")
+    # Nothing on the go profile reads these: .golangci.yml is rendered from the kit's base and
+    # .quality/go-contract.json alone, so an entry would look like an exception and change nothing.
+    if profile == "go":
+        for key, val in (("ruleOverrides.burnDown", burn), ("ruleOverrides.permanent", perm),
+                         ("ignoreOverrides", qk.get("ignoreOverrides", []))):
+            if val:
+                err(f"{key} is not empty, but the go profile reads no rule overrides — golangci-lint's config is generated from the kit and .quality/go-contract.json only; remove the entries and put each exception on its line as //nolint:<linter> // <reason>")
     ign = qk.get("ignoreOverrides", [])
     if not isinstance(ign, list) or any(not isinstance(g, str) for g in ign):
         err("ignoreOverrides must be a list of glob strings — fix .quality-kit.json")
@@ -1400,9 +1428,12 @@ def check_secret_argv(levels, scripts):
 def main():
     check_overrides()
     levels = check_drift_overrides()
-    check_test_files()
+    # `go test ./...` passes on a module with no test file, so a fresh go stamp is not red on
+    # day one and the go profile needs no test-file check.
+    if profile != "go":
+        check_test_files()
     scripts = {}
-    if profile != "python":
+    if profile not in ("python", "go"):
         pkg = json.load(open(os.path.join(repo, "package.json")))
         check_engines_node(pkg)
         canon = json.load(open(os.path.join(kit, f"ts/package-scripts.{profile}.json")))
@@ -1440,7 +1471,7 @@ def main():
                 err(f"tsconfig relaxes protected flag {flag} — revert, or stage it via .quality-kit.json pendingFlags")
         check_vitest_workers(levels)
         check_script_workers(levels, scripts)
-    else:
+    elif profile == "python":
         check_xdist_workers(levels)
     check_secret_argv(levels, scripts)
 
