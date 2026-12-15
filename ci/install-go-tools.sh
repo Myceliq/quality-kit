@@ -40,7 +40,7 @@ root="$cache/quality-kit-go-tools"
 # private_dir <dir> — create it 0700 if missing; refuse it unless it is a real directory of this user's
 # that no group or other account can write.
 private_dir() {
-  [ -e "$1" ] || [ -L "$1" ] || mkdir -m 700 "$1"
+  [ -e "$1" ] || [ -L "$1" ] || mkdir -p -m 700 "$1" # parents too, 0700 under the umask above
   local why=""
   if [ -L "$1" ] || [ ! -d "$1" ]; then why="is a symlink or not a directory"
   elif [ "$(stat -c %u "$1")" != "$(id -u)" ]; then why="is not owned by $(id -un)"
