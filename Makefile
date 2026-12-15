@@ -37,8 +37,8 @@
 # whose node_modules predates #69 (oxlint/oxfmt present, vitest absent)
 # reinstalls instead of exporting VITEST_BIN at a bin that does not exist.
 # The go profile's pinned tools (go, golangci-lint, gofumpt, goimports, govulncheck) come from
-# ci/install-go-tools.sh the same way, checked against go/PINS' hashes and cached outside the tree
-# after the first run, and go first on PATH: the go suites FAIL on a missing or different tool
+# ci/install-go-tools.sh the same way, checked against go/PINS' hashes, into a single-user cache it
+# verifies on every use, and go first on PATH: the go suites FAIL on a missing or different tool
 # (go/toolchain-test.sh), as tests.yml's run does. A failed install is terminal, like npm ci's.
 # One rule for both targets: two copies of this recipe had to be edited in
 # lockstep, and a drift between them is a gate that differs by entry point.

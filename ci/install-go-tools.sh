@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# What: install go/PINS' Go, golangci-lint, gofumpt, goimports and govulncheck into one directory,
-#       each download checked against its pinned hash, and print that directory's bin/ for PATH.
+# What: install go/PINS' Go, golangci-lint, gofumpt, goimports and govulncheck into the user's cache,
+#       each download checked against its pinned hash, and print the install's bin/ for PATH.
 # Where: quality-kit/ci; run by the kit's root Makefile (`make validate`) and by tests.yml, so the
 #        kit's own gate and its CI run the go suites on the same pinned tools.
 # Why:  the go suites need the real tools, and a missing one must fail the kit's gate, not skip it
-#       (go/toolchain-test.sh). As with the oxlint toolchain, the gate installs what it needs
-#       instead of trusting whatever is on PATH. The Go and golangci-lint tarballs are checked by
-#       sha256; each go-installed tool's module by its go.sum hash, before it is built.
-# Usage: ci/install-go-tools.sh   — installs into, and prints, a dir of its own under
-#        ${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit/go-tools/, named by GO_VERSION and the hash of
-#        go/PINS. It takes no dir argument: everything it creates, locks or replaces is under that root,
-#        so it never touches a caller's files. A complete install for these exact pins is reused
-#        without a download. Installs are serialized (flock) and built in a staging dir, renamed into
-#        place only when complete.
+#       (go/toolchain-test.sh). As with the oxlint toolchain, the gate installs what it needs instead
+#       of trusting whatever is on PATH. The Go and golangci-lint tarballs are checked by sha256; each
+#       go-installed tool's module by its go.sum hash, before it is built.
+# How:  the cache is SINGLE-USER BY DESIGN, and checked, not assumed: its root,
+#       ${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit-go-tools (its own top-level dir: other tooling
+#       creates a quality-kit cache dir with modes of its own), and the cache home above it are
+#       created 0700 and refused unless owned by the current user and writable by no group or other
+#       account (and not a symlink). That check is what keeps another account out of every path below.
+#       An entry is named by the sha256 of go/PINS plus this script, so other pins or another version
+#       of the installer get another entry. It is filled once: installed into a mktemp dir under the
+#       root, every checksum verified, the marker (.complete, the sha256 of each tool binary) written
+#       last, then renamed into place only if no entry is there yet. A published entry is never
+#       written into, replaced or deleted; one without its marker is never used. On use, the marker
+#       must be there and each tool binary must still match its recorded sha256, else a hard error
+#       naming the entry, never a silent reinstall.
+# Usage: ci/install-go-tools.sh   (no arguments)
 # Exit:  0 and the bin dir on stdout; 1 with the reason on stderr.
 # ponytail: linux-amd64 only, the one platform the pins carry hashes for; add per-platform hashes when
-#           another one runs the kit's gate.
+#           another one runs the kit's gate. Old entries are never pruned; delete the cache dir by hand.
 set -euo pipefail
 [ $# = 0 ] || { echo "usage: ci/install-go-tools.sh (no arguments)" >&2; exit 1; }
 KIT="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,30 +32,47 @@ case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) ;;
   *) echo "install-go-tools: go/PINS carries hashes for linux-amd64 only, not $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
-pins="$(sha256sum "$KIT/go/PINS" | cut -c1-12)"
-root="${XDG_CACHE_HOME:-$HOME/.cache}/quality-kit/go-tools"
-mkdir -p "$root"
-root="$(CDPATH= cd "$root" && pwd)" # absolute: go wants an absolute GOBIN
-dir="$root/$GO_VERSION-$pins"
-# .complete holds the pins file's hash, written only after every tool is in place
-done_already() { [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$pins" ]; }
-if done_already; then
-  echo "$dir/bin"
+umask 077
+TOOLS=(bin/go bin/gofmt bin/gofumpt bin/goimports bin/govulncheck bin/golangci-lint)
+key="$(cat "$KIT/go/PINS" "$KIT/ci/install-go-tools.sh" | sha256sum | cut -c1-16)"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+root="$cache/quality-kit-go-tools"
+# private_dir <dir> — create it 0700 if missing; refuse it unless it is a real directory of this user's
+# that no group or other account can write.
+private_dir() {
+  [ -e "$1" ] || [ -L "$1" ] || mkdir -m 700 "$1"
+  local why=""
+  if [ -L "$1" ] || [ ! -d "$1" ]; then why="is a symlink or not a directory"
+  elif [ "$(stat -c %u "$1")" != "$(id -u)" ]; then why="is not owned by $(id -un)"
+  elif (( 8#$(stat -c %a "$1") & 8#022 )); then why="is writable by its group or by others (mode $(stat -c %a "$1"))"
+  fi
+  [ -z "$why" ] || {
+    echo "install-go-tools: $1 $why — the Go tools cache is single-user by design; fix or remove it" >&2
+    exit 1
+  }
+}
+for d in "$cache" "$root"; do private_dir "$d"; done
+entry="$root/$key"
+# use_entry — print the entry's bin dir if it is complete and intact; a hard error otherwise
+use_entry() {
+  private_dir "$entry"
+  [ -f "$entry/.complete" ] || {
+    echo "install-go-tools: $entry has no .complete marker, so it is not a finished install — remove it" >&2
+    exit 1
+  }
+  (cd "$entry" && sha256sum --check --quiet --strict .complete >/dev/null 2>&1) || {
+    echo "install-go-tools: a tool in $entry no longer matches the sha256 recorded when it was installed — remove the entry" >&2
+    exit 1
+  }
+  echo "$entry/bin"
   exit 0
-fi
-# One install at a time (parallel worktrees and hooks share the cache), and the dir is only ever
-# swapped in whole: the tools go into a staging dir, renamed into place once complete. The lock is
-# taken on the root dir itself, opened read-only: no lock file to create, truncate or share.
-exec 9<"$root"
-flock 9
-if done_already; then # another run finished it while this one waited
-  echo "$dir/bin"
-  exit 0
-fi
-echo "install-go-tools: installing go/PINS' Go tools into $dir" >&2
-stage="$(mktemp -d "$root/.staging.XXXXXX")"
-trap 'rm -r "$stage"' EXIT
-mkdir "$stage/bin" # the stage stays mktemp's 0700 until every download is checked and built
+}
+if [ -e "$entry" ] || [ -L "$entry" ]; then use_entry; fi
+
+echo "install-go-tools: installing go/PINS' Go tools into $entry" >&2
+stage="$(mktemp -d "$root/.stage.XXXXXX")"
+trap 'rm -r "$stage"' EXIT # every exit path; cleared once the stage is published
+mkdir "$stage/bin"
 dl() { # <url> <sha256> <file>
   curl -sSfL -o "$3" "$1" || { echo "install-go-tools: cannot download $1" >&2; exit 1; }
   echo "$2  $3" | sha256sum -c --quiet - >&2 || { echo "install-go-tools: $1 does not match its pinned sha256" >&2; exit 1; }
@@ -77,15 +101,14 @@ dl "https://github.com/golangci/golangci-lint/releases/download/v$GOLANGCI_VERSI
 tar -xzf "$stage/$f" -C "$stage" && rm "$stage/$f"
 mv "$stage/golangci-lint-$GOLANGCI_VERSION-linux-amd64/golangci-lint" "$stage/bin/golangci-lint"
 rm -r "$stage/golangci-lint-$GOLANGCI_VERSION-linux-amd64"
-echo "$pins" >"$stage/.complete"
+# the marker last: the sha256 of each tool binary, checked on every later use
+(cd "$stage" && sha256sum "${TOOLS[@]}" >.complete.part && mv .complete.part .complete)
 cd /
-# Only now does the dir get the mode the caller's umask gives any new dir. The rename never replaces
-# or deletes anything: the dir name carries the pins hash and a finished install returned above, so a
-# dir already there is not this script's, and the rename fails on it instead of touching it.
-chmod "$(printf '%o' $((0777 & ~0$(umask))))" "$stage"
-mv -T "$stage" "$dir" 2>/dev/null || {
-  echo "install-go-tools: $dir exists but is not a complete install of these pins; it was not made by this script, so remove it yourself" >&2
-  exit 1
-}
+# Publish without replacing: rename(2) would replace an existing EMPTY directory, so an entry that
+# appeared meanwhile (another run of this script, the only other writer in a private root) is used
+# instead, and mv -T fails rather than replace a non-empty one.
+if [ -e "$entry" ] || [ -L "$entry" ] || ! mv -T "$stage" "$entry" 2>/dev/null; then
+  use_entry # theirs; the trap discards ours
+fi
 trap - EXIT
-echo "$dir/bin"
+echo "$entry/bin"

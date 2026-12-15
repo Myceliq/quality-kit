@@ -903,10 +903,21 @@ steps in a script or a second makefile run with `make -f <file>`.
 The pinned tools (Go, golangci-lint, gofumpt, goimports, govulncheck) are in
 `go/PINS`, each with its checksum: the Go and golangci-lint tarballs by sha256,
 the go-installed tools' modules by their go.sum hash. `ci/install-go-tools.sh`
-checks each download against it (installing into its own cache dir, under
-`quality-kit/go-tools` in the user cache); the kit's `make validate` and its CI both
+checks each download against it. The kit's `make validate` and its CI both
 install through it, and the kit's go suites FAIL on a missing or different tool
-unless `KIT_SELFTEST_NO_TOOLCHAIN=1` (a stamped repo's Kit self-test) opts out. The PostToolUse hook formats changed `.go` files with gofumpt and
+unless `KIT_SELFTEST_NO_TOOLCHAIN=1` (a stamped repo's Kit self-test) opts out.
+
+The installer's cache, `quality-kit-go-tools` under `$XDG_CACHE_HOME` (default
+`$HOME/.cache`), is **single-user by design**, and the installer checks that
+instead of assuming it: it creates each directory on the way with mode 0700 and
+refuses any that is a symlink, is not the current user's, or is writable by its
+group or others. Each entry is keyed by the sha256 of `go/PINS` and the
+installer, filled once in a staging directory, and published by a rename that
+never replaces an entry. On every use each tool binary is checked against the
+sha256 recorded when it was installed; a mismatch is an error naming the entry,
+never a silent reinstall.
+
+The PostToolUse hook formats changed `.go` files with gofumpt and
 goimports when both are on PATH, and skips quietly when they are not.
 
 **Known limit.** golangci-lint prefers a `.golangci.json`, `.toml` or `.yaml` over

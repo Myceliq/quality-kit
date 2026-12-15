@@ -59,7 +59,7 @@ jobs:
       # go/PINS's Go and tools, installed by the script `make validate` uses, so the go suites run here
       # on the pins (a missing one FAILS them). Every download is checked against its pinned hash.
       - name: Install the go profile's pinned tools
-        run: bash ci/install-go-tools.sh >> "$GITHUB_PATH"
+        run: XDG_CACHE_HOME="$(mktemp -d)" bash ci/install-go-tools.sh >> "$GITHUB_PATH"
       - name: Run all kit test suites
         run: |
           set -euo pipefail

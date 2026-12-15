@@ -43,10 +43,10 @@ printf '#!/usr/bin/env bash\nexit 0\n' > node_modules/.bin/vitest
 chmod +x node_modules/.bin/oxlint node_modules/.bin/oxfmt node_modules/.bin/vitest
 EOF
   chmod +x "$root/stubbin/npm"
-  # Stub Go-tools installer: no download; prints the bin dir the recipe must put first on PATH.
-  # GO_INSTALL_FAIL makes it fail, as a failed download or hash check does.
+  # Stub Go-tools installer: no download; makes a bin dir and prints it, as the real one does, for the
+  # recipe to put first on PATH. GO_INSTALL_FAIL makes it fail, as a failed download or hash check does.
   printf '%s\n' '[ -z "${GO_INSTALL_FAIL:-}" ] || { echo "stub install-go-tools failed" >&2; exit 1; }' \
-    'echo "$PWD/gobin"' > "$root/ci/install-go-tools.sh"
+    'mkdir -p "$PWD/gotools/bin" && echo "$PWD/gotools/bin"' > "$root/ci/install-go-tools.sh"
   printf '%s\n' 'echo fixture-ok' > "$root/fixture.test.sh"
   chmod +x "$root/fixture.test.sh"
 }
@@ -201,7 +201,7 @@ mkfixture "$root"
 printf '%s\n' 'echo "PATH=$PATH"' > "$root/fixture.test.sh"
 export STUB_LOG="$root/stub.log" PATH="$root/stubbin:$PATH"
 rc=0; out="$(cd "$root" && env -u OXLINT_BIN -u OXFMT_BIN -u VITEST_BIN -u KIT_SELFTEST_NO_TOOLCHAIN make validate 2>&1)" || rc=$?
-if [ "$rc" -eq 0 ] && grep -q "^PATH=$root/gobin:" <<<"$out" && grep -q '1 suite(s) ran, 0 failed' <<<"$out"; then
+if [ "$rc" -eq 0 ] && grep -q "^PATH=$root/gotools/bin:" <<<"$out" && grep -q '1 suite(s) ran, 0 failed' <<<"$out"; then
   ok "the go tools' bin dir is first on PATH for the suites"
 else
   bad "the go tools' bin dir is first on PATH for the suites" "rc=$rc out=$out"

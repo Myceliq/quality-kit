@@ -80,9 +80,35 @@ if ! git -C "$REPO" ls-files -z -- "${PATH_ARR[@]}" >"$list"; then
 fi
 mapfile -d '' FILES <"$list"
 
-report=$(cd "$REPO" && python3 - "${FILES[@]}" <<'PY'
+# The go profile's cgo files, named by go itself (its build rules decide what a cgo file is; a line
+# scanner looking for `import "C"` kept missing a spelling). A comment in one holds the preamble, C
+# source cgo compiles, so the counter charges all its comment lines. go list runs as the kit runs go
+# everywhere: the pinned toolchain only, no GOFLAGS or workspace from the caller; -e so an import
+# that cannot resolve offline still lists the files. No go, or go list failing, fails closed: the
+# files would otherwise all count as pure Go and a preamble would go free.
+# ponytail: go list sees this platform's build constraints only, so a cgo file built only for
+# another GOOS counts as pure Go; list per GOOS if one ever matters.
+PROFILE=""
+[ ! -f "$QK" ] || PROFILE="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('profile',''))" "$QK")"
+CGO_LIST=""
+if [ "$PROFILE" = go ] && printf '%s\0' "${FILES[@]}" | grep -qz '\.go$'; then
+  CGO_LIST="$(mktemp)"
+  trap 'rm -f "$list" "$CGO_LIST" "$CGO_LIST.err"' EXIT
+  command -v go >/dev/null 2>&1 || {
+    echo "loc-budget.sh: cannot tell cgo files from pure Go — the go profile asks go list which files use cgo, and go is not on PATH; install the Go in the kit's go/PINS" >&2
+    exit 1
+  }
+  if ! (cd "$REPO" && GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=1 go list -e -json=Dir,CgoFiles ./... >"$CGO_LIST" 2>"$CGO_LIST.err"); then
+    echo "loc-budget.sh: cannot tell cgo files from pure Go — go list -e -json=Dir,CgoFiles ./... failed in $REPO: $(cat "$CGO_LIST.err")" >&2
+    exit 1
+  fi
+fi
+
+report=$(cd "$REPO" && CGO_LIST="$CGO_LIST" python3 - "${FILES[@]}" <<'PY'
 import ast
 import io
+import json
+import os
 import re
 import sys
 import token
@@ -595,33 +621,24 @@ def js_lines(lines, is_jsx=False):
     return counted
 
 
-# A cgo file imports "C": a string literal "C" or `C` on an import line's code (comments blanked), a
-# line starting with `import` or inside an `import (` group, whatever else shares the line. Only these
-# literal spellings: cgo itself matches the path as written.
-GO_STRING = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`')
-GO_IMPORT_GROUP = re.compile(r'import\s*\(')
-
-
-def go_lines(lines):
+def go_lines(lines, cgo=False):
     """What: counted lines of Go. Where: the .go branch of count().
     Why: a raw string (backticks) spans lines and its body is payload, so '//'
     or '/*' in it is code; '"' and "'" literals end at the line's end (Go has no
     multi-line ones) and honour a backslash. Block-comment and raw-string state
     carry across lines; a line is counted when any code char is seen on it.
-    A file that imports "C" (its path spelled "C" or `C` on an import line)
-    carries a cgo preamble, C source that cgo compiles, in a comment; there
-    every non-blank comment line counts too.
+    cgo: go list named this file a cgo file (CGO_LIST, set by the shell above),
+    so a comment of it holds the preamble, C source cgo compiles; every
+    non-blank comment line counts too.
     ponytail: a cgo file's comments all count, its documentation included: the
-    ceiling is that over-count, in the conservative direction. Telling the preamble apart
-    takes Go's parser, which beats chasing its forms one by one (#184). Also no
+    ceiling is that over-count, in the conservative direction. Also no
     tokenizer, so a literal cut off by malformed source is closed at EOL;
     ambiguity counts, same as every other language here — a block comment left
     open at EOF gives its swallowed lines back, as js_lines does."""
-    counted = swallowed = swallowed_blank = comment_lines = 0
-    in_comment = in_raw = in_group = cgo = False
+    counted = swallowed = comment_lines = 0
+    in_comment = in_raw = False
     for line in lines:
         has_code = in_raw
-        code = []
         quote = None
         i = 0
         while i < len(line):
@@ -634,22 +651,18 @@ def go_lines(lines):
                     i += 1
             elif in_raw:
                 in_raw = line[i] != "`"
-                code.append(line[i])
                 i += 1
             elif quote:
                 if line[i] == "\\":
-                    code.append(line[i:i + 2])
                     i += 2
                     continue
                 if line[i] == quote:
                     quote = None
-                code.append(line[i])
                 i += 1
             elif line.startswith("//", i):
                 break
             elif line.startswith("/*", i):
                 in_comment = True
-                code.append(" ")
                 i += 2
             else:
                 c = line[i]
@@ -659,28 +672,17 @@ def go_lines(lines):
                         in_raw = True
                     elif c in "\"'":
                         quote = c
-                code.append(c)
                 i += 1
         if has_code:
             counted += 1
-            text = "".join(code).strip()
-            if in_group or text.startswith("import"):
-                cgo = cgo or any(lit in ('"C"', "`C`") for lit in GO_STRING.findall(text))
-                if GO_IMPORT_GROUP.match(text) and ")" not in text:  # import paths hold no ")"
-                    in_group = True
-                elif in_group and ")" in text:
-                    in_group = False
         else:
             if line.strip():
                 comment_lines += 1
             if in_comment:
                 swallowed += 1
-                swallowed_blank += not line.strip()
-        if not in_comment:
-            swallowed_blank = 0
     if cgo:
-        # its comment lines already count; a block comment left open at EOF also gives back its blanks
-        return counted + comment_lines + (swallowed_blank if in_comment else 0)
+        # go list names only a file it can parse, so a cgo file has no block comment open at EOF
+        return counted + comment_lines
     return counted + (swallowed if in_comment else 0)
 
 
@@ -704,7 +706,7 @@ def count(path, src):
     if ext == "py":
         return py_lines(src)
     if ext == "go":
-        return go_lines(go_split(src))
+        return go_lines(go_split(src), os.path.realpath(path) in CGO)
     return {"sh": sh_lines, "js": js_lines, "ts": js_lines,
             "tsx": lambda lines: js_lines(lines, is_jsx=True),
             "jsx": lambda lines: js_lines(lines, is_jsx=True)}[ext](src.splitlines())
@@ -716,6 +718,19 @@ def printable(path):
     return "".join(c if c.isprintable() else f"%{ord(c):02X}" for c in path)
 
 
+def cgo_files(listing):
+    """What: the real paths of the files go list named as cgo files. Where: read once, below.
+    Why: go list -json prints one JSON object per package, back to back, not one array."""
+    files, text, i, dec = set(), open(listing).read(), 0, json.JSONDecoder()
+    while text[i:].strip():
+        while text[i].isspace():
+            i += 1
+        pkg, i = dec.raw_decode(text, i)
+        files |= {os.path.realpath(os.path.join(pkg["Dir"], f)) for f in pkg.get("CgoFiles") or []}
+    return files
+
+
+CGO = cgo_files(os.environ["CGO_LIST"]) if os.environ.get("CGO_LIST") else set()
 rows = []
 for path in sys.argv[1:]:
     data = open(path, "rb").read()

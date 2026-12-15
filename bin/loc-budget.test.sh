@@ -795,8 +795,38 @@ gocase "raw string then comment on its closing line counts" 2 <<'EOF'
 s := `a
 b` // trailing
 EOF
-# cgo compiles the comment right before import "C" as C: its non-blank lines count
-gocase "a cgo preamble block comment counts" 6 <<'EOF'
+gocase "a doc comment before an ordinary import is free" 2 <<'EOF'
+package p
+// fmt formats
+import "fmt"
+EOF
+
+# --- go profile: go list names the cgo files, whose comments all count (a preamble is C source) ---
+# cgorepo: a stamped-looking go-profile module, its one file a.go from stdin
+cgorepo() {
+  local r; r="$(mkrepo)"
+  printf '{"profile": "go"}\n' > "$r/.quality-kit.json"
+  printf 'module example.com/cg\n\ngo %s\n' "${GO_VERSION%.*}" > "$r/go.mod"
+  cat > "$r/a.go"
+  git -C "$r" add -A
+  echo "$r"
+}
+# cgocase NAME EXPECTED — a.go from stdin, counted in a go-profile module
+cgocase() {
+  local r out; r="$(cgorepo)"
+  out="$(LOC_PATHS='*.go' bash "$LB" "$r" 2>&1)" || true
+  echo "$out" | grep -q "^$2 tracked source lines" && ok "go cgo: $1" || bad "go cgo: $1" "want $2, got: $out"
+}
+# shellcheck source=go/PINS
+. "$DIR/../go/PINS"
+# shellcheck source=go/toolchain-test.sh
+. "$DIR/../go/toolchain-test.sh"
+GOMISS="$(go_missing go)"
+if [ -n "$GOMISS" ]; then
+  go_unavailable "go cgo cases (go list names the cgo files)" "$GOMISS"
+else
+# package, import and func lines, plus every comment line of the file: the preamble and the doc comment
+cgocase "a cgo file's preamble and documentation both count" 8 <<'EOF'
 package p
 
 /*
@@ -805,111 +835,52 @@ package p
 int two(void) { return 2; }
 */
 import "C"
-EOF
-gocase "a cgo preamble of // lines counts" 4 <<'EOF'
-package p
-// #include <stdlib.h>
-// int two(void) { return 2; }
-import "C"
-EOF
-# in a cgo file every comment line counts, documentation included: the over-count is the ceiling
-gocase "in a file that imports \"C\", a comment away from the import counts too" 5 <<'EOF'
-package p
-// ordinary documentation
-
-import "C"
 
 // Two returns two.
 func Two() int { return int(C.two()) }
 EOF
-gocase "a doc comment before an ordinary import is free" 2 <<'EOF'
+# `import` and "C" on lines of their own: a line scanner looking for `import "C"` misses it, go does not
+cgocase "import and \"C\" on split lines is a cgo file" 4 <<'EOF'
 package p
-// fmt formats
-import "fmt"
-EOF
-# the other forms of the import, each with a 2-line preamble the line before it
-gocase "a cgo preamble before a grouped \"C\" spec counts" 6 <<'EOF'
-package p
-import (
-// #include <stdlib.h>
-// int two(void) { return 2; }
-"C"
-)
-EOF
-gocase "a cgo preamble before import /* c */ \"C\" counts" 4 <<'EOF'
-package p
-// #include <stdlib.h>
-// int two(void) { return 2; }
-import /* c */ "C"
-EOF
-gocase "a cgo preamble before a raw-string import of C counts" 4 <<'EOF'
-package p
-// #include <stdlib.h>
-// int two(void) { return 2; }
-import `C`
-EOF
-gocase "a cgo preamble closed on the import line counts" 4 <<'EOF'
-package p
-/* #include <stdlib.h>
-int two(void) { return 2; }
-*/ import "C"
-EOF
-gocase "a cgo preamble before import \"C\"; counts" 4 <<'EOF'
-package p
-// #include <stdlib.h>
-// int two(void) { return 2; }
-import "C";
-EOF
-gocase "a cgo preamble before a single-spec import ( \"C\" ) counts" 6 <<'EOF'
-package p
-// #include <stdlib.h>
-// int two(void) { return 2; }
-import (
-"C"
-)
-EOF
-gocase "a cgo preamble before a one-line import (\"C\") counts" 4 <<'EOF'
-package p
-// #include <stdlib.h>
-// int two(void) { return 2; }
-import ("C")
-EOF
-gocase "a cgo preamble before import (\"C\"; \"fmt\") counts" 4 <<'EOF'
-package p
-// #include <stdlib.h>
-// int two(void) { return 2; }
-import ("C"; "fmt")
-EOF
-gocase "a cgo preamble before \"C\" beside another spec on a group line counts" 6 <<'EOF'
-package p
-// #include <stdlib.h>
-// int two(void) { return 2; }
-import (
-"fmt"; "C"
-)
-EOF
-# a "C" that is not an import is an ordinary string: that file's comments stay free
-gocase "a \"C\" string outside an import is not cgo" 2 <<'EOF'
-package p
-// Grade is the pass mark.
-const grade = "C"
-EOF
-# a cgo file whose block comment is left open at EOF gives back its blank lines too, as any file does
-gocase "an unterminated /* in a cgo file returns its swallowed blank lines" 5 <<'EOF'
-package p
-import "C"
-/* unterminated
-x
 
+// #include <stdlib.h>
+import
+"C"
 EOF
-# a comment before another spec in the same group is documentation
-gocase "a comment before a grouped \"fmt\" spec is free" 4 <<'EOF'
+# a "C" argument in a pure-Go file is just a string: its comments stay free
+cgocase "an importGrade(\"C\") call in a pure-Go file does not charge its comments" 3 <<'EOF'
 package p
-import (
-// fmt formats
-"fmt"
-)
+
+// Grade returns the pass mark.
+func Grade() string { return importGrade("C") }
+
+func importGrade(s string) string { return s }
 EOF
+# go list failing (here on a go.mod it cannot parse) fails the budget closed, naming the step
+R="$(cgorepo <<'EOF'
+package p
+EOF
+)"
+printf 'module example.com/cg\n\ngo 1.27\n\nrequire (\n' > "$R/go.mod"
+rc=0; out="$(LOC_PATHS='*.go' bash "$LB" "$R" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && echo "$out" | grep -q "cannot tell cgo files from pure Go — go list" && ! echo "$out" | grep -q "tracked source lines" \
+  && ok "go cgo: go list failing fails the budget closed" || bad "go cgo: go list failing fails the budget closed" "rc=$rc out=$out"
+fi
+# no go on PATH in the go profile: fails closed too, never counting every file as pure Go (needs no go)
+NG="$(mktemp -d)"
+for t in bash python3 git mktemp rm cat grep; do ln -s "$(command -v "$t")" "$NG/$t"; done
+R="$(cgorepo <<'EOF'
+package p
+EOF
+)"
+rc=0; out="$(PATH="$NG" LOC_PATHS='*.go' "$NG/bash" "$LB" "$R" 2>&1)" || rc=$?
+[ "$rc" = 1 ] && echo "$out" | grep -q "go is not on PATH" && ! echo "$out" | grep -q "tracked source lines" \
+  && ok "go cgo: no go on PATH fails the budget closed" || bad "go cgo: no go on PATH fails the budget closed" "rc=$rc out=$out"
+# outside the go profile a .go file is counted as pure Go, with no go needed
+R="$(mkrepo)"; printf 'package p\n// a comment\n' > "$R/a.go"; git -C "$R" add -A
+rc=0; out="$(PATH="$NG" LOC_PATHS='*.go' "$NG/bash" "$LB" "$R" 2>&1)" || rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q "^1 tracked source lines" \
+  && ok "go: outside the go profile .go files count as pure Go without go" || bad "go: outside the go profile .go files count as pure Go without go" "rc=$rc out=$out"
 
 # --- FACTORY_GATE short-circuits before any measurement (#15) ---
 # The factory's gate mounts a content snapshot with no .git, so `git ls-files` fails
