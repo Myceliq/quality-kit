@@ -36,8 +36,8 @@ Rules (the drift check enforces these in any repo that wires it into its CI):
   or `ignoreOverrides` entries on this profile, and the drift check refuses them.
 - Import boundaries live in `.quality/go-contract.json` (`module`, `systems` with
   `may_import`, `modules` with a reason each). An allowed module does not cover a
-  separate module under its path (`.../service/s3` beside `.../aws-sdk-go-v2`), nor
-  one under this module's own path: list that one too. `.golangci.yml` is generated from the contract, the kit and
+  separate module under its path (`.../service/s3` beside `.../aws-sdk-go-v2`): list
+  that one too. A module required under this module's own path is refused. `.golangci.yml` is generated from the contract, the kit and
   `go.mod`'s requirements: change the contract or `go.mod`, then re-stamp, never
   the YAML.
 - Bound every read: `io.ReadAll(io.LimitReader(r, n))` on one line, or `io.CopyN`;

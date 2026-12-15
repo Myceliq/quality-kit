@@ -857,6 +857,14 @@ package p
 // int two(void) { return 2; }
 import "C";
 EOF
+gocase "a cgo preamble before a single-spec import ( \"C\" ) counts" 6 <<'EOF'
+package p
+// #include <stdlib.h>
+// int two(void) { return 2; }
+import (
+"C"
+)
+EOF
 # a comment before another spec in the same group is documentation
 gocase "a comment before a grouped \"fmt\" spec is free" 4 <<'EOF'
 package p

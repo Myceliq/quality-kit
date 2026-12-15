@@ -205,24 +205,19 @@ if [ -z "$GOMISS" ]; then
   python3 -I "$GEN" "$KIT" "$T/split" "$T/split2.json" >"$T/split2.yml"
   ! grep -q '    deny:' "$T/split2.yml" && grep -q '"example.org/big/sub\$"' "$T/split2.yml" \
     && ok "listing the nested module in modules allows it" || bad "listing the nested module in modules allows it" "$(sed -n '/depguard/,/govet/p' "$T/split2.yml" | tr '\n' ' ')"
-  # the same for a module of its own under this module's path: <main> allows the whole module path
+  # a module of its own under this module's path: <main> allows the whole module path and a may_import
+  # entry could name its packages, so the rules cannot govern it; refused, whatever the contract lists
   mkdir -p "$T/ownsplit"
   printf 'module example.com/m\n\ngo 1.27\n\nrequire example.com/m/sdk v1.0.0\n' >"$T/ownsplit/go.mod"
-  printf '{"module": "example.com/m", "systems": {"a": {}}, "modules": {}}\n' >"$T/ownsplit.json"
-  python3 -I "$GEN" "$KIT" "$T/ownsplit" "$T/ownsplit.json" >"$T/ownsplit.yml"
-  [ "$(grep -c '^            - pkg: "example.com/m/sdk[$/]"$' "$T/ownsplit.yml")" = 4 ] \
-    && ok "a required module under the contract's own module path is denied in every rule" \
-    || bad "a required module under the contract's own module path is denied in every rule" "$(sed -n '/depguard/,/govet/p' "$T/ownsplit.yml" | tr '\n' ' ')"
-  printf '{"module": "example.com/m", "systems": {"a": {}}, "modules": {"example.com/m/sdk": "versioned on its own"}}\n' >"$T/ownsplit2.json"
-  rc=0; python3 -I "$GEN" "$KIT" "$T/ownsplit" "$T/ownsplit2.json" >"$T/ownsplit2.yml" 2>&1 || rc=$?
-  [ "$rc" = 0 ] && ! grep -q '    deny:' "$T/ownsplit2.yml" && grep -q '"example.com/m/sdk\$"' "$T/ownsplit2.yml" \
-    && ok "a required module under the own module path may be listed in modules" \
-    || bad "a required module under the own module path may be listed in modules" "rc=$rc $(tr '\n' ' ' <"$T/ownsplit2.yml")"
-  printf '{"module": "example.com/m", "systems": {"a": {}}, "modules": {"example.com/m/other": "not required"}}\n' >"$T/ownsplit3.json"
-  rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/ownsplit" "$T/ownsplit3.json" 2>&1 >/dev/null)" || rc=$?
-  [ "$rc" = 2 ] && [[ "$out" == *"sits inside the contract's own module"* ]] \
-    && ok "a modules entry under the own module path that go.mod does not require is refused" \
-    || bad "a modules entry under the own module path that go.mod does not require is refused" "exit $rc: $out"
+  for c in '{"module": "example.com/m", "systems": {"a": {}}, "modules": {}}' \
+           '{"module": "example.com/m", "systems": {"a": {"may_import": ["sdk/client"]}}, "modules": {}}' \
+           '{"module": "example.com/m", "systems": {"a": {}}, "modules": {"example.com/m/sdk": "versioned on its own"}}'; do
+    printf '%s\n' "$c" >"$T/ownsplit.json"
+    rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/ownsplit" "$T/ownsplit.json" 2>&1 >/dev/null)" || rc=$?
+    [ "$rc" = 2 ] && [[ "$out" == *"requires example.com/m/sdk, a module inside this module's own path"* || "$out" == *"sits inside the contract's own module"* ]] \
+      && ok "a required module under the own module path is refused (${c:46:40})" \
+      || bad "a required module under the own module path is refused (${c:46:40})" "exit $rc: $out"
+  done
 else
   go_unavailable "go.mod parsing cases" "$GOMISS"
 fi
@@ -241,7 +236,21 @@ PY
 rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/big.json" 2>&1 >/dev/null)" || rc=$?
 [ "$rc" = 2 ] && [[ "$out" == *"257 modules"*"limit is 256"* ]] \
   && ok "a contract over the module limit is refused" || bad "a contract over the module limit is refused" "exit $rc: $out"
-# within both counts, long paths still multiply: the generated rules are bounded in bytes too
+python3 - "$T/big.json" <<'PY'
+import json, sys
+json.dump({"module": "example.com/x", "systems": {"a": {"may_import": [f"p{i}" for i in range(257)]}}}, open(sys.argv[1], "w"))
+PY
+rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/big.json" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"lists 257 entries; the limit is 256"* ]] \
+  && ok "a may_import over the entry limit is refused" || bad "a may_import over the entry limit is refused" "exit $rc: $out"
+python3 - "$T/big.json" <<'PY'
+import json, sys
+json.dump({"module": "example.com/" + "x" * 600}, open(sys.argv[1], "w"))
+PY
+rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/big.json" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"longer than 512 bytes"* ]] \
+  && ok "a contract path over the length limit is refused" || bad "a contract path over the length limit is refused" "exit $rc: $out"
+# within every count and length, the product still multiplies: the generated rules are bounded in bytes too
 python3 - "$T/big.json" <<'PY'
 import json, sys
 json.dump({"module": "example.com/x", "systems": {f"s{i}": {} for i in range(256)},

@@ -616,7 +616,7 @@ def go_lines(lines):
     ponytail: no tokenizer, so a literal cut off by malformed source is closed
     at EOL; ambiguity counts, same as every other language here — a block
     comment left open at EOF gives its swallowed lines back, as js_lines does."""
-    counted = swallowed = pending = 0
+    counted = swallowed = pending = group_pending = 0
     in_comment = in_raw = in_group = False
     for line in lines:
         starts_in_comment = in_comment
@@ -664,12 +664,20 @@ def go_lines(lines):
         if has_code:
             counted += 1
             text = "".join(code).strip()
-            if GO_CGO_DECL.fullmatch(text) or (in_group and GO_CGO_SPEC.fullmatch(text)):
+            if GO_CGO_DECL.fullmatch(text):
                 counted += pending
+            elif in_group and GO_CGO_SPEC.fullmatch(text):
+                # the spec's own comment, else the group's: cgo reads the declaration's comment when
+                # "C" is its one spec. ponytail: a group holding other specs too also credits it;
+                # ambiguity counts.
+                counted += pending or group_pending
+                group_pending = 0
             if GO_IMPORT_GROUP.fullmatch(text):
                 in_group = True
+                group_pending = pending
             elif in_group and text.startswith(")"):
                 in_group = False
+                group_pending = 0
             pending = 0
         else:
             if line.strip():

@@ -832,13 +832,14 @@ kit's skeleton (with `module` taken from `go.mod`) and never overwritten.
   `modules`. Every rule is a depguard rule.
 - An allowed module covers its packages, not a separate module under its path:
   a module `go.mod` requires inside a listed one's path (`.../service/s3` beside
-  `github.com/aws/aws-sdk-go-v2`), or inside this module's own path
-  (`example.com/app/sdk`), is denied in every rule until it has its own `modules`
-  entry. A `modules` entry under the own module's path is refused unless `go.mod`
-  requires it, which is what makes it a module of its own. So the generated file depends on `go.mod` too: re-stamp after
+  `github.com/aws/aws-sdk-go-v2`) is denied in every rule until it has its own
+  `modules` entry. A `go.mod` that requires a module inside this module's own path
+  (`example.com/app/sdk`) is refused: the rules cannot tell its packages from the
+  module's own. So the generated file depends on `go.mod` too: re-stamp after
   `go get`.
-- At most 256 systems and 256 modules, and at most 16 MiB of generated rules: the
-  rules repeat the module list and the denied modules for every system.
+- At most 256 systems, 256 modules and 256 `may_import` entries per system, paths
+  of at most 512 bytes, and at most 16 MiB of generated rules: the rules repeat the
+  module list and the denied modules for every system.
 - golangci-lint v2 has no config includes, so `.golangci.yml` is **generated**
   from the kit's base plus the contract (`bin/go-config.py`). Never edit it. The
   drift check regenerates it and compares byte for byte; a hand edit, or a

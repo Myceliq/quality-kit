@@ -18,13 +18,13 @@ One depguard rule per system (its directory under the go.mod directory, recursiv
 nested in it) allows $gostd, its own packages, its may_import and the modules; a system nested under
 the system itself or under a may_import entry is denied unless listed in may_import. "<main>" covers
 every other file and allows $gostd, the whole module and the modules. Every rule denies a module that
-go.mod requires inside an allowed module's path, or inside the contract's own module, but that the
-contract does not list: it is a module of its own (github.com/aws/aws-sdk-go-v2/service/s3 beside
-github.com/aws/aws-sdk-go-v2), which the path prefix would otherwise let in without its own entry and
-reason. A modules entry inside the contract's own module is allowed only when go.mod requires it, so it
-is such a module of its own, never one of this module's packages.
-At most MAX_ENTRIES systems and MAX_ENTRIES modules, and at most MAX_BYTES of generated rules (the
-rules repeat the module list and the denied modules per system): over either, exit 2.
+go.mod requires inside an allowed module's path but that the contract does not list: it is a module of
+its own (github.com/aws/aws-sdk-go-v2/service/s3 beside github.com/aws/aws-sdk-go-v2), which the path
+prefix would otherwise let in without its own entry and reason. A go.mod that requires a module inside
+the contract's own module path is refused: depguard cannot tell its packages from this module's.
+At most MAX_ENTRIES systems, modules and may_import entries per system, paths of at most MAX_PATH
+bytes, and at most MAX_BYTES of generated rules (the rules repeat the module list and the denied
+modules per system): over any, exit 2.
 """
 import json
 import os
@@ -39,6 +39,7 @@ MARKER = "# @depguard@"  # a line in the base config, alone, indented like the s
 TOP = {"module", "systems", "modules"}
 SYSTEM = {"may_import"}
 MAX_ENTRIES = 256  # ponytail: a fixed bound on systems and on modules, raise it when a real repo needs more
+MAX_PATH = 512  # bytes in one contract path
 MAX_BYTES = 16 << 20  # the generated depguard block; 256 systems x 256 modules is about 7 MiB
 CATCH_ALL = "<main>"  # the depguard rule for every file outside a system; not a valid PATH
 PATH = re.compile(r"^[A-Za-z0-9_.~-]+(/[A-Za-z0-9_.~-]+)*$")  # no glob, `$` or YAML-significant byte
@@ -52,10 +53,12 @@ def die(msg) -> NoReturn:
 def check_path(what, p):
     if not isinstance(p, str) or not PATH.fullmatch(p) or {".", ".."} & set(p.split("/")):
         die(f"{what} {p!r} is not a plain relative path")
+    if len(p) > MAX_PATH:
+        die(f"{what} {p[:40]!r}... is longer than {MAX_PATH} bytes")
     return p
 
 
-def load(path, requires=frozenset()):
+def load(path):
     try:
         with open(path, encoding="utf-8") as f:
             c = json.load(f)
@@ -89,20 +92,19 @@ def load(path, requires=frozenset()):
         mi = s.get("may_import", [])
         if not isinstance(mi, list):
             die(f"may_import of {name!r} is not a list")
+        if len(mi) > MAX_ENTRIES:
+            die(f"may_import of {name!r} lists {len(mi)} entries; the limit is {MAX_ENTRIES}")
         for p in mi:
             check_path(f"may_import of {name!r}:", p)
     for name, reason in modules.items():
         check_path("external module", name)
         # An allowed module covers its whole subtree, and the main rule allows the whole module:
         # a modules entry that is, contains or sits inside the module would let every system
-        # import every other and switch the system boundaries off. One inside it that go.mod
-        # requires is a separately versioned module, not a package of this one, so it may be listed.
-        inside = module and name.startswith(module + "/") and name not in requires
-        if module and (name == module or module.startswith(name + "/") or inside):
+        # import every other and switch the system boundaries off.
+        if module and (name == module or module.startswith(name + "/") or name.startswith(module + "/")):
             die(f"external module {name!r} is, contains or sits inside the contract's own module {module!r}: "
                 "an allowed module is a dependency outside this module, and allowing one of these would switch "
-                "off every system boundary — list the packages a system may import in its may_import instead "
-                "(a module of its own under this path is allowed once go.mod requires it)")
+                "off every system boundary — list the packages a system may import in its may_import instead")
         if not isinstance(reason, str) or not reason.strip():
             die(f"external module {name!r} needs a reason")
     return module, systems, modules
@@ -165,10 +167,8 @@ def pkgs(prefix):
 def render(module, systems, modules, requires=()):
     """The depguard block, one line at a time (main() bounds the total)."""
     q = json.dumps
-    # required modules inside an allowed module's path, or inside this module's own, that the contract
-    # does not list: denied everywhere
-    prefixes = [*modules, *([module] if module else [])]
-    split = sorted(r for r in set(requires) - set(modules) if any(r.startswith(m + "/") for m in prefixes))
+    # required modules inside an allowed module's path that the contract does not list: denied everywhere
+    split = sorted(r for r in set(requires) - set(modules) if any(r.startswith(m + "/") for m in modules))
     split_deny = [(pk, f"module {r} is not in the contract's modules: it is a module of its own, "
                    "not a package of the module whose path it extends") for r in split for pk in pkgs(r)]
     ext = [m for name in sorted(modules) for m in pkgs(name)]
@@ -235,7 +235,7 @@ def main(argv):
         d = gomod(mod_path)
     # every module go.mod requires, direct or indirect: render() denies the unlisted ones nested in a listed one
     requires = frozenset(r.get("Path", "") for r in (d or {}).get("Require") or [])
-    loaded = load(contract, requires)
+    loaded = load(contract)
     if d is not None:
         declared = (d.get("Module") or {}).get("Path", "")
         if not declared:
@@ -243,6 +243,12 @@ def main(argv):
         if declared != loaded[0]:
             die(f"the contract's module {loaded[0]!r} is not the go.mod's module {declared!r} — set \"module\" in {contract} "
                 "to the go.mod's path, then re-stamp")
+        # Such a module shares this module's import path prefix, so neither <main>'s allow of the whole
+        # module nor a system's may_import can be told apart from it: refused rather than half-governed.
+        for r in sorted(requires):
+            if r.startswith(declared + "/"):
+                die(f"{mod_path} requires {r}, a module inside this module's own path: the contract's rules "
+                    "cannot tell its packages from this module's — move it to a path outside this module")
     block, size = [], 0
     for line in render(*loaded, requires):
         size += len(line) + 1
