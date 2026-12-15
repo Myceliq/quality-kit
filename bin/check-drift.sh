@@ -130,13 +130,17 @@ elif [ "$PROFILE" = go ]; then
 for s in json.load(open(sys.argv[1])).get("systems", {}): print(s)' "$REPO/.quality/go-contract.json" 2>/dev/null || true)
   fi
   # make runs GNUmakefile, else makefile, else Makefile
+  # Only the first that exists runs; the same file under another spelling (a case-insensitive
+  # filesystem) is the Makefile itself, checked below.
   for mf in GNUmakefile makefile; do
-    if [ -e "$REPO/$mf" ] && ! grep -q '^include Makefile.quality$' "$REPO/$mf"; then
+    [ -e "$REPO/$mf" ] || continue
+    if [ ! "$REPO/$mf" -ef "$REPO/Makefile" ] && ! grep -Fqx 'include Makefile.quality' "$REPO/$mf"; then
       err "$mf takes precedence over Makefile and does not include Makefile.quality — make validate would run it instead of the kit's targets; add the include line to it, or rename it"
     fi
+    break
   done
   same go/Makefile.quality Makefile.quality
-  grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
+  grep -Fqx 'include Makefile.quality' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"
 else
   [ -f "$REPO/Makefile.quality" ] && err "profile=$PROFILE but Makefile.quality (python-profile artifact) is present — profile field does not match the repo's actual stamped file set"

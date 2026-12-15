@@ -1781,7 +1781,16 @@ for mf in GNUmakefile makefile; do
   go_drift "go: a $mf without the include is drift" "$R" "$mf takes precedence"
   R="$(fresh_go)"; printf 'include Makefile.quality\n' > "$R/$mf"
   gate "$R"; chk "go: a $mf that includes Makefile.quality is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+  R="$(fresh_go)"; printf 'include Makefile-quality\n' > "$R/$mf"
+  go_drift "go: a $mf with a near-miss include (Makefile-quality) is drift" "$R" "$mf takes precedence"
 done
+# make runs only the first that exists: an unused lowercase makefile beside a good GNUmakefile is clean
+R="$(fresh_go)"; printf 'include Makefile.quality\n' > "$R/GNUmakefile"; printf 'validate: ; true\n' > "$R/makefile"
+gate "$R"; chk "go: an unused makefile beside a GNUmakefile that includes the kit is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+# a case-insensitive filesystem shows the Makefile as makefile too (a hard link is the same file): it is
+# the Makefile, never a higher-precedence file, so only the Makefile's own include is reported
+R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"; ln "$R/Makefile" "$R/makefile"
+gate "$R"; chk "go: the Makefile under another spelling is not reported as taking precedence" eval '[ "$rc" != 0 ] && drift_has "$out" "root Makefile no longer includes" && ! echo "$out" | grep -q "takes precedence"'
 R="$(fresh_go)"; printf 'go 1.27\n\nuse .\n' > "$R/go.work"
 go_drift "go: a go.work is drift" "$R" "go.work is a second Go module root"
 R="$(fresh_go)"; printf '{"module": "example.com/gofix", "systems": {"internl/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"

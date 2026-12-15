@@ -800,7 +800,6 @@ go_refused "go: a go line above the toolchain is refused" "$(mk_go_repo "toolcha
 go_refused "go: a go line of the pin's major.minor above the pin is refused" "$(mk_go_repo "toolchain go$GO_VERSION" "${GO_VERSION%.*}.$((${GO_VERSION##*.} + 1))")" "must be go ${GO_VERSION%.*}"
 # go.mod whitespace is insignificant: an indented directive and CRLF line endings are still a module
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; sed -i 's/^module /  module\t/' "$R/go.mod"
-(cd "$R" && git commit -qam indent)
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && grep -q '"module": "example.com/gofix"' "$R/.quality/go-contract.json" \
   && ok "go: an indented module line is read into the contract" || bad "go: an indented module line is read into the contract" "rc=$rc $out"
@@ -815,14 +814,29 @@ go_refused "go: a go.mod with no module line is refused" "$R" "module"
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; mkdir "$R/.quality"
 printf '{"module": "example.com/other", "systems": {}, "modules": {}}\n' > "$R/.quality/go-contract.json"
 go_refused "go: a contract module that is not go.mod's is refused" "$R" "is not the go.mod's module"
+# a module-looking line inside a block is not the module directive
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'exclude (\n\tmodule v1.0.0\n)\n' >> "$R/go.mod"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && grep -q '"module": "example.com/gofix"' "$R/.quality/go-contract.json" \
+  && ok "go: a module-looking line in an exclude block is not read as the module" || bad "go: a module-looking line in an exclude block is not read as the module" "rc=$rc $out"
 # make runs GNUmakefile, then makefile, before Makefile
 for mf in GNUmakefile makefile; do
   R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'validate: ; true\n' > "$R/$mf"
   go_refused "go: a $mf without the include is refused" "$R" "$mf takes precedence"
+  R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile-quality\n' > "$R/$mf"
+  go_refused "go: a $mf with a near-miss include (Makefile-quality) is refused" "$R" "$mf takes precedence"
   R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile.quality\n' > "$R/$mf"
   rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
   [ "$rc" = 0 ] && ok "go: a $mf that includes Makefile.quality is accepted" || bad "go: a $mf that includes Makefile.quality is accepted" "rc=$rc $out"
 done
+# make runs only the first that exists: an unused lowercase makefile beside a good GNUmakefile is fine
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'include Makefile.quality\n' > "$R/GNUmakefile"; printf 'validate: ; true\n' > "$R/makefile"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && ok "go: an unused makefile beside a GNUmakefile that includes the kit is accepted" || bad "go: an unused makefile beside a GNUmakefile that includes the kit is accepted" "rc=$rc $out"
+# a case-insensitive filesystem shows the Makefile as makefile too; a hard link is the same file here
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/Makefile"; ln "$R/Makefile" "$R/makefile"
+rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
+[ "$rc" = 0 ] && ok "go: the Makefile under another spelling is not a higher-precedence file" || bad "go: the Makefile under another spelling is not a higher-precedence file" "rc=$rc $out"
 # an older language version brings back per-loop variables and pre-1.23 timers
 go_refused "go: a go line of an older major.minor (go 1.22) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.22)" "must be go ${GO_VERSION%.*}"
 # a godebug directive can bring back old runtime behaviour, in either syntax

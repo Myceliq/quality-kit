@@ -23,7 +23,7 @@ gen() { python3 -I "$GEN" "$KIT" "$T" "$@"; } # gen <contract>
 # --- the skeleton: one main rule, standard library only ---
 gen "$KIT/go/go-contract.json" >"$T/skel.yml"
 rules="$(grep -c '^          list-mode: strict$' "$T/skel.yml" || true)"
-[ "$rules" = 1 ] && grep -qx '        "<main>":' "$T/skel.yml" \
+[ "$rules" = 1 ] && grep -qxF '          files: ["$all"]' "$T/skel.yml" \
   && grep -qx '          allow: \["\$gostd"\]' "$T/skel.yml" \
   && [ "$(grep -c '^          allow:' "$T/skel.yml")" = 1 ] \
   && ok "the skeleton contract yields one main rule allowing only \$gostd" \
@@ -104,9 +104,35 @@ done
 # a system named main gets its own rule beside the catch-all, not a duplicate key
 printf '{"module": "example.com/x", "systems": {"main": {}}}\n' >"$T/main.json"
 gen "$T/main.json" >"$T/main.yml"
-[ "$(grep -c '^        "main":$' "$T/main.yml")" = 1 ] && [ "$(grep -c '^        "<main>":$' "$T/main.yml")" = 1 ] \
-  && ok "a system named main does not collide with the catch-all rule" \
-  || bad "a system named main does not collide with the catch-all rule" "$(grep '^        "' "$T/main.yml" | tr '\n' ' ')"
+# outcome, not key names: two rules, the system's selecting its directory under the restricted allow
+# list, the catch-all selecting everything else (and excluding that directory)
+mainrule="$(grep -A3 '^        "main":$' "$T/main.yml")"
+[ "$(grep -c '^          list-mode: strict$' "$T/main.yml")" = 2 ] \
+  && [ "$(grep -c '^        "' "$T/main.yml")" = 2 ] \
+  && grep -qxF '          files: ["${base-path}/main/**"]' <<<"$mainrule" \
+  && grep -qxF '          allow: ["$gostd", "example.com/x/main$", "example.com/x/main/"]' <<<"$mainrule" \
+  && grep -qxF '          files: ["$all", "!${base-path}/main/**"]' "$T/main.yml" \
+  && ok "a system named main is one rule, and the catch-all excludes its directory" \
+  || bad "a system named main is one rule, and the catch-all excludes its directory" "$(grep -A3 '^        "' "$T/main.yml" | tr '\n' ' ')"
+# only a top-level module directive names the module: a look-alike line in a block does not
+gm() { printf '%b' "$1" >"$T/gm/go.mod"; python3 -I "$GEN" --module "$T/gm/go.mod" 2>&1 || true; }
+mkdir -p "$T/gm"
+[ "$(gm 'exclude (\n\tmodule v1.0.0\n)\nmodule example.com/real\n')" = example.com/real ] \
+  && [ "$(gm 'require (\n  module v1.2.3\n)\n\n  module\texample.com/real // c\r\n')" = example.com/real ] \
+  && [ "$(gm 'module (\n\texample.com/real\n)\n')" = example.com/real ] \
+  && [ "$(gm 'module "example.com/real"\n')" = example.com/real ] \
+  && ok "go.mod: only the top-level module directive names the module" \
+  || bad "go.mod: only the top-level module directive names the module" "$(gm 'exclude (\n\tmodule v1.0.0\n)\nmodule example.com/real\n')"
+out="$(gm 'module a.io/x\nmodule a.io/y\n')"; [[ "$out" == *"no single top-level"* ]] \
+  && out="$(gm 'exclude (\n\tmodule v1.0.0\n)\n')" && [[ "$out" == *"no single top-level"* ]] \
+  && ok "go.mod: two module directives, or only a look-alike in a block, are refused" \
+  || bad "go.mod: two module directives, or only a look-alike in a block, are refused" "$out"
+# the look-alike cannot stand in for the contract's module either
+mkdir -p "$T/gm2"; printf 'exclude (\n\tmodule v1.0.0\n)\nmodule example.com/real\n' >"$T/gm2/go.mod"
+printf '{"module": "v1.0.0", "modules": {"example.com/real": "why"}}\n' >"$T/gm2.json"
+rc=0; out="$(python3 -I "$GEN" "$KIT" "$T/gm2" "$T/gm2.json" 2>&1 >/dev/null)" || rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"is not the go.mod's module"* ]] \
+  && ok "a contract module taken from a block's look-alike line is refused" || bad "a contract module taken from a block's look-alike line is refused" "exit $rc: $out"
 # the contract's module is the go.mod's
 mkdir -p "$T/mm"; printf 'module example.com/real\n\ngo 1.27\n' >"$T/mm/go.mod"
 printf '{"module": "example.com/other"}\n' >"$T/mm.json"
@@ -201,6 +227,17 @@ json.dump(c, open(sys.argv[2], "w"))
 PY
 got="$(reported "$M" "$T/allowed.json")" || got="error: $got"
 armed "listing the sibling in may_import silences it" "$got" ""
+
+# A system named main is its own rule, not shadowed by the catch-all: its sibling import is reported,
+# while the same import from a file under no system is allowed.
+MS="$T/mainsys"
+mkdir -p "$MS"; printf 'module example.com/m\n\ngo %s\n' "$GO_VERSION" >"$MS/go.mod"
+gofile "$MS/other" other o.go
+gofile "$MS/main" mainsys f.go example.com/m/other
+gofile "$MS/app" app a.go example.com/m/other
+printf '{"module": "example.com/m", "systems": {"main": {}, "other": {}}}\n' >"$T/mainsys.json"
+got="$(reported "$MS" "$T/mainsys.json")" || got="error: $got"
+armed "a system named main is enforced, and files under no system are not" "$got" "main/f.go"
 
 # Nested systems: p, p/q (may import c) and c. p/z/p/q is NOT the system p/q: it is part of p.
 N="$T/nest"

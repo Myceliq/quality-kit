@@ -87,17 +87,36 @@ def load(path):
     return module, systems, modules
 
 
-GOMOD_MODULE = re.compile(r'^[ \t]*module[ \t]+"?([^"\s]+)"?[ \t]*(?://.*)?\r?$', re.M)
+TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`|//.*|\S+')
 
 
 def gomod_module(gomod):
-    """The module path a go.mod declares (leading blanks and CRLF allowed), or None."""
+    """The module path a go.mod declares, or None when it declares none or more than one.
+    Only a top-level `module <path>` (or `module ( <path> )`) counts: a line that merely looks like
+    one inside a `require (...)`, `exclude (...)` or other block is a different directive's entry.
+    Comments and CRLF are ignored; blank space around a directive is insignificant."""
     try:
         with open(gomod, encoding="utf-8") as f:
-            m = GOMOD_MODULE.search(f.read())
+            text = f.read()
     except OSError:
         return None
-    return m.group(1) if m else None
+    found, block = [], None
+    for line in text.splitlines():
+        toks = [t for t in TOKEN.findall(line) if not t.startswith("//")]
+        if not toks:
+            continue
+        if block is None:
+            if toks[-1] == "(" and len(toks) == 2:
+                block = toks[0]
+            elif toks[0] == "module" and len(toks) == 2:
+                found.append(toks[1])
+        elif toks == [")"]:
+            block = None
+        elif block == "module" and len(toks) == 1:
+            found.append(toks[0])
+    if len(found) != 1:
+        return None
+    return found[0][1:-1] if found[0][:1] in ('"', "`") and found[0][-1:] == found[0][:1] else found[0]
 
 
 def pkgs(prefix):
@@ -147,7 +166,7 @@ def main(argv):
     if len(argv) == 3 and argv[1] == "--module":
         m = gomod_module(argv[2])
         if m is None:
-            die(f"no `module <path>` line in {argv[2]}")
+            die(f"no single top-level `module <path>` directive in {argv[2]}")
         print(m)
         return
     if len(argv) not in (3, 4):
@@ -168,7 +187,7 @@ def main(argv):
     if os.path.exists(gomod):
         declared = gomod_module(gomod)
         if declared is None:
-            die(f"no `module <path>` line in {gomod} — a go.mod declares its module as `module <path>`")
+            die(f"no single top-level `module <path>` directive in {gomod} — a go.mod declares its module once, as `module <path>`")
         if declared != loaded[0]:
             die(f"the contract's module {loaded[0]!r} is not the go.mod's module {declared!r} — set \"module\" in {contract} "
                 "to the go.mod's path, then re-stamp")

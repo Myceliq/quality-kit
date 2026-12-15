@@ -239,11 +239,15 @@ if [ "$PROFILE" = go ]; then
   bash "$KIT/bin/go-toolchain.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
   # make runs GNUmakefile, else makefile, else Makefile: a higher-precedence one that does not include
   # Makefile.quality leaves `make validate` running something else.
+  # Only the first that exists runs; the same file under another spelling (a case-insensitive
+  # filesystem) is the Makefile itself, which the stamp writes.
   for mf in GNUmakefile makefile; do
-    if [ -e "$REPO/$mf" ] && ! grep -q '^include Makefile.quality$' "$REPO/$mf"; then
+    [ -e "$REPO/$mf" ] || continue
+    if [ ! "$REPO/$mf" -ef "$REPO/Makefile" ] && ! grep -Fqx 'include Makefile.quality' "$REPO/$mf"; then
       echo "$mf takes precedence over Makefile and does not include Makefile.quality — add the line \`include Makefile.quality\` to it (or rename it to Makefile), then re-stamp." >&2
       exit 78
     fi
+    break
   done
   # The contract is repo-owned (which package may import which), and a re-stamp renders from
   # the repo's own. A first stamp writes the kit's skeleton with go.mod's module path filled in:
@@ -316,7 +320,7 @@ elif [ "$PROFILE" = go ]; then
   RUNNER=make
   put go/Makefile.quality 644 Makefile.quality
   touch "$REPO/Makefile"
-  grep -q '^include Makefile.quality$' "$REPO/Makefile" || printf '\ninclude Makefile.quality\n' >> "$REPO/Makefile"
+  grep -Fqx 'include Makefile.quality' "$REPO/Makefile" || printf '\ninclude Makefile.quality\n' >> "$REPO/Makefile"
   [ -f "$REPO/.quality/go-contract.json" ] || install -m 644 "$CONTRACT" "$REPO/.quality/go-contract.json"
   # generated, like ruff.toml, and byte-owned: the drift check diffs it against a fresh render
   install -m 644 "$GOTMP/golangci.yml" "$REPO/.golangci.yml"
