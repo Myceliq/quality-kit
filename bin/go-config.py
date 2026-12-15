@@ -73,6 +73,13 @@ def load(path):
             check_path(f"may_import of {name!r}:", p)
     for name, reason in modules.items():
         check_path("external module", name)
+        # An allowed module covers its whole subtree, and the main rule allows the whole module:
+        # a modules entry that is, contains or sits inside the module would let every system
+        # import every other and switch the system boundaries off.
+        if module and (name == module or module.startswith(name + "/") or name.startswith(module + "/")):
+            die(f"external module {name!r} is, contains or sits inside the contract's own module {module!r}: "
+                "an allowed module is a dependency outside this module, and allowing one of these would switch "
+                "off every system boundary — list the packages a system may import in its may_import instead")
         if not isinstance(reason, str) or not reason.strip():
             die(f"external module {name!r} needs a reason")
     return module, systems, modules

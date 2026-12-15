@@ -798,6 +798,13 @@ go_refused "go: a go line equal to the toolchain is refused" "$(mk_go_repo "tool
 go_refused "go: a go line above the toolchain is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 9.0.0)" "must be go ${GO_VERSION%.*}"
 # an older language version brings back per-loop variables and pre-1.23 timers
 go_refused "go: a go line of an older major.minor (go 1.22) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.22)" "must be go ${GO_VERSION%.*}"
+# a godebug directive can bring back old runtime behaviour, in either syntax
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '\ngodebug asynctimerchan=1\n' >> "$R/go.mod"
+go_refused "go: a godebug line in go.mod is refused" "$R" "godebug"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '\ngodebug (\n\tasynctimerchan=1\n)\n' >> "$R/go.mod"
+go_refused "go: a godebug block in go.mod is refused" "$R" "godebug"
+R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf '\n  godebug asynctimerchan=1\n' >> "$R/go.mod"
+go_refused "go: an indented godebug line in go.mod is refused" "$R" "godebug"
 go_refused "go: a go line of an older major.minor with a patch (go 1.26.9) is refused" "$(mk_go_repo "toolchain go$GO_VERSION" 1.26.9)" "must be go ${GO_VERSION%.*}"
 # the accepted forms: the bare major.minor and a patch below the pin's
 for gl in "${GO_VERSION%.*}" "${GO_VERSION%.*}.0"; do

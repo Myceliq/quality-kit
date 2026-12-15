@@ -33,3 +33,9 @@ if [ "$same" = 0 ] || [ "$GOLINE" = "$GO_VERSION" ] \
   echo "go.mod's go line (found: ${GOLINE:-none}) must be go $MM, or $MM.<patch> below the pinned toolchain go$GO_VERSION: an older language version brings back the loop-variable and timer behaviour the profile relies on, and a go line equal to the toolchain makes the go command drop \`toolchain go$GO_VERSION\` as redundant — run \`go mod edit -go=$MM\`" >&2
   exit 1
 fi
+# A godebug directive (single line or block) sets the runtime's compatibility behaviour per
+# module, which can bring back the very semantics the go line above rules out.
+if grep -qE '^[[:space:]]*godebug([[:space:]]|\()' "$MOD"; then
+  echo "go.mod has a godebug directive, which can bring back old runtime behaviour the pinned Go removed — delete it (\`go mod edit -json\` lists it), and fix the code that needs it" >&2
+  exit 1
+fi

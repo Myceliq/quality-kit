@@ -782,8 +782,10 @@ stamp PR — most of them BLOCK a green stamp.
 `bin/stamp.sh <repo> --profile go` stamps a Go module. The runner is `make`: the
 kit's `Makefile.quality` (included from the repo's `Makefile`), a generated
 `.golangci.yml`, and a repo-owned `.quality/go-contract.json`. Like the python
-profile it stamps no CI workflow (see *python-profile CI gap*), so enforcement is
-the pre-commit `validate-fast` plus `bin/check-drift.sh`.
+profile it stamps no CI workflow (see *python-profile CI gap*). The drift check
+(`bin/check-drift.sh`) runs only where the repo wires it into its own CI, the same
+as the python profile; nothing runs it for you. Of the protections below, only
+`make lint`'s `--config .golangci.yml` holds without that wiring.
 
 **Every linter is on.** `.golangci.yml` is golangci-lint v2 with `default: all`
 and govet `enable-all` (fieldalignment included; reorder structs by hand, its
@@ -814,7 +816,10 @@ kit's skeleton (with `module` taken from `go.mod`) and never overwritten.
 - `module` is the module path. `systems` maps a directory under the `go.mod`
   directory to the packages it may import, beyond the standard library, its own
   packages and `modules`. `modules` lists each allowed external module with the
-  reason.
+  reason. A `modules` key that is the module, contains it or sits inside it is
+  refused (it would switch every system boundary off).
+- Every system must name a directory that exists; the drift check reports a
+  misspelled one, which would otherwise guard nothing.
 - Code under no system may import the whole module, the standard library and
   `modules`. Every rule is a depguard rule.
 - golangci-lint v2 has no config includes, so `.golangci.yml` is **generated**
@@ -829,11 +834,18 @@ kit's skeleton (with `module` taken from `go.mod`) and never overwritten.
     go 1.27
     toolchain go1.27.5
 
-The `toolchain` line is the kit's pinned Go (`go/PINS`). The `go` line is the
+The `toolchain` line is the **minimum** Go, not an exact pin: with
+`GOTOOLCHAIN=auto` (the default) the go command may use a newer one. The kit's
+tools are pinned in `go/PINS`; the line records the version they were built for.
+A `godebug` directive in `go.mod` is refused, since it can bring back old runtime
+behaviour. The `go` line is the
 pin's major.minor (or `<major.minor>.<patch>`) and must be below the pin. The
 two cannot be equal: Go drops a `toolchain` line equal to the `go` line, so
 `go mod tidy` removes it and every go command then fails with "updates to go.mod
-needed". Fix a module with `go mod edit -go=1.27 -toolchain=go1.27.5`.
+needed". Fix a module with `go mod edit -go=1.27 -toolchain=go1.27.5`. The
+repo must have exactly one `go.mod`, at the root, and no `go.work`: a nested
+module takes its tree outside `make lint`, `test-unit` and `vuln`, and the drift
+check reports one.
 
 **Targets** (`Makefile.quality`):
 
@@ -854,6 +866,15 @@ goimports when both are on PATH, and skips quietly when they are not.
 immune (`--config .golangci.yml`). A `.golangci.*` in a **subdirectory** is not
 reported: it affects a bare `golangci-lint run` started in that directory, but
 not `make lint` and not a run from the root.
+
+Other limits the kit does not close:
+
+- A `//go:debug` line, or a `//go:build goX.Y` constraint on a file, can bring
+  back an older Go's semantics for that file.
+- golangci-lint skips a file with a `// Code generated ... DO NOT EDIT.` header
+  (tracked in #187), so generated code is not linted.
+- A file behind a custom `//go:build` tag is not compiled, so it is not linted
+  or tested by `make lint` and `make test-unit`.
 
 ## Releasing
 

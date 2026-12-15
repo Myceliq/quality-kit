@@ -1762,6 +1762,25 @@ R="$(fresh_go)"; rm "$R/go.mod"
 go_drift "go: a missing go.mod is drift" "$R" "go.mod"
 R="$(fresh_go)"; printf '{"module": "example.com/gofix", "bogus": 1}\n' > "$R/.quality/go-contract.json"
 go_drift "go: a contract go-config.py refuses is drift" "$R" "refused by go-config.py"
+R="$(fresh_go)"; printf '\ngodebug asynctimerchan=1\n' >> "$R/go.mod"
+go_drift "go: a godebug line in go.mod is drift" "$R" "godebug"
+
+# a second module root takes its tree outside make lint, test and vuln
+R="$(fresh_go)"; mkdir -p "$R/sub"; printf 'module example.com/sub\n\ngo 1.27\n' > "$R/sub/go.mod"
+go_drift "go: an untracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
+(cd "$R" && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m nested)
+go_drift "go: a tracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
+rc=0; out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && drift_has "$out" "sub/go.mod is a second Go module root"; then ok "go: a nested go.mod is drift in the gate's snapshot too"; else bad "go: a nested go.mod is drift in the gate's snapshot too" "rc=$rc $out"; fi
+R="$(fresh_go)"; printf 'go 1.27\n\nuse .\n' > "$R/go.work"
+go_drift "go: a go.work is drift" "$R" "go.work is a second Go module root"
+R="$(fresh_go)"; printf '{"module": "example.com/gofix", "systems": {"internl/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
+(cd "$R" && python3 -I "$KITROOT/bin/go-config.py" "$KITROOT" "$R" > .golangci.yml)
+go_drift "go: a contract system with no directory is drift" "$R" "system internl/store has no directory"
+R="$(fresh_go)"; mkdir -p "$R/internal/store"; printf '// Package store is a fixture.\npackage store\n' > "$R/internal/store/s.go"
+printf '{"module": "example.com/gofix", "systems": {"internal/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
+(cd "$R" && python3 -I "$KITROOT/bin/go-config.py" "$KITROOT" "$R" > .golangci.yml)
+gate "$R"; chk "go: a contract system whose directory exists is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
 
 # golangci-lint reads .golangci.json, .toml and .yaml before .golangci.yml: any one of them
 # replaces the generated config for a bare run.

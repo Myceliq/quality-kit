@@ -92,6 +92,16 @@ gen "$T/partial.json" | cmp -s - "$T/skel.yml" \
 rc=0; out="$(python3 -I "$GEN" "$T/no-such-kit" "$T" "$T/two.json" 2>&1 >/dev/null)" || rc=$?
 [ "$rc" = 2 ] && [[ "$out" == *"cannot read the base config"* && "$out" != *Traceback* ]] \
   && ok "a wrong kit dir exits 2 with a message, not a traceback" || bad "a wrong kit dir exits 2 with a message, not a traceback" "exit $rc: $out"
+# a modules entry that is, contains or sits inside the module switches every system boundary off
+for k in example.com/x example.com example.com/x/internal/a; do
+  printf '{"module": "example.com/x", "systems": {"internal/a": {}}, "modules": {"%s": "shared helpers"}}\n' "$k" >"$T/selfmod.json"
+  rc=0; out="$(python3 -I "$GEN" "$KIT" "$T" "$T/selfmod.json" 2>&1 >/dev/null)" || rc=$?
+  [ "$rc" = 2 ] && [[ "$out" == *"external module '$k'"*"own module"* && "$out" != *Traceback* ]] \
+    && ok "a modules entry $k is refused" || bad "a modules entry $k is refused" "exit $rc: $out"
+done
+printf '{"module": "example.com/x", "modules": {"example.com/xy": "a sibling module"}}\n' >"$T/sibling.json"
+python3 -I "$GEN" "$KIT" "$T" "$T/sibling.json" >/dev/null 2>&1 \
+  && ok "a lookalike module (example.com/xy) is accepted" || bad "a lookalike module (example.com/xy) is accepted" "refused"
 rc=0; python3 -I "$GEN" "$KIT" "$T/none" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && ok "a repo without .quality/go-contract.json exits 2" || bad "a repo without .quality/go-contract.json exits 2" "exit $rc"
 mkdir -p "$T/repo/.quality"

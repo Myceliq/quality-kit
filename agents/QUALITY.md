@@ -32,7 +32,8 @@ runner; CI differs only as noted under `validate`):
 Rules (CI drift gate enforces these — a PR that violates them cannot merge — except
 the burn-down no-raise rule below, which the local pre-commit hook enforces):
 
-- Never edit stamped files (`.quality/`, `oxlint.config.ts`, `oxfmt.config.ts`,
+- Never edit stamped files (`.quality/`, with one exception: the go profile's
+  repo-owned `.quality/go-contract.json`; `oxlint.config.ts`, `oxfmt.config.ts`,
   `tsconfig.quality.json`, `.github/workflows/quality.yml`;
   python profile: `ruff.toml`, `pyrightconfig.json`, `Makefile.quality`;
   nextjs profile: `oxlint-react-rules.mjs`;
@@ -68,7 +69,8 @@ the burn-down no-raise rule below, which the local pre-commit hook enforces):
   with a reason each): change the contract and re-stamp, never the YAML. Read
   with `io.CopyN`, not `io.ReadAll`; use `exec.CommandContext`, not
   `exec.Command`; no `fmt.Print*`, `print` or `println`. `go.mod` carries
-  `go <major.minor>` below the pin plus `toolchain go<pin>`.
+  `go <major.minor>` (or `<major.minor>.<patch>`) below the pin plus
+  `toolchain go<pin>`, and is the only `go.mod`.
 - Never delete or skip tests to get green.
 - CHORE markers record out-of-footprint cleanup instead of doing it:
   `CHORE(<what is wrong>): <the cheaper shape>`, in that file's own comment syntax. Only in

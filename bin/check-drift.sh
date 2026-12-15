@@ -110,6 +110,25 @@ elif [ "$PROFILE" = go ]; then
       err "$f is present beside the generated .golangci.yml — golangci-lint reads it first, so it replaces the kit's config; delete it (import rules belong in .quality/go-contract.json, exceptions in //nolint:<linter> // <reason>)"
     fi
   done
+  # A nested go.mod makes its subtree a different module, which `./...` from the root, golangci-lint
+  # and govulncheck all skip; a go.work does the same across modules. Only the root go.mod may exist.
+  # The gate's snapshot has no .git (FACTORY_GATE=1, read as count-suppressions' budget reads it, never
+  # inferred from git failing), so there the files come from the tree, minus .git and node_modules.
+  if [ "${FACTORY_GATE:-}" = 1 ]; then
+    GOMODS="$(cd "$REPO" && find . \( -name .git -o -name node_modules \) -prune -o \( -name go.mod -o -name go.work \) -type f -print | sed 's|^\./||' | sort)" || err "cannot list go.mod files in $REPO"
+  else
+    GOMODS="$(git -C "$REPO" ls-files --cached --others --exclude-standard -- go.mod go.work ':(glob)**/go.mod' ':(glob)**/go.work' | sort -u)" || err "cannot list go.mod files: git ls-files failed in $REPO"
+  fi
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ "$f" != go.mod ] && err "$f is a second Go module root — a nested go.mod or a go.work takes its tree outside make lint, test and vuln; delete it and keep one go.mod at the repo root"
+  done <<<"$GOMODS"
+  # A system that names no directory guards nothing: a misspelled one leaves the real directory under main.
+  if [ -f "$REPO/.quality/go-contract.json" ]; then
+    while IFS= read -r sys; do
+      [ -n "$sys" ] && [ ! -d "$REPO/$sys" ] && err "go-contract.json system $sys has no directory $sys — a misspelt system guards nothing; fix the name or remove the entry"
+    done < <(python3 -I -c 'import json,sys
+for s in json.load(open(sys.argv[1])).get("systems", {}): print(s)' "$REPO/.quality/go-contract.json" 2>/dev/null || true)
+  fi
   same go/Makefile.quality Makefile.quality
   grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"
