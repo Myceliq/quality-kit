@@ -2,6 +2,7 @@
 # Tools: Go and golangci-lint, gofumpt, goimports and govulncheck at the versions in the kit's go/PINS.
 .PHONY: validate validate-fast format format-check lint vuln ratchet test-unit fuzz
 FUZZTIME ?= 30s
+GO_TEST_P ?= 4
 
 format: ; gofumpt -w . && goimports -w .
 format-check:
@@ -15,7 +16,7 @@ vuln: ; govulncheck ./...
 # .golangci.yml is generated from the kit and .quality/go-contract.json only, and an exception
 # is a //nolint:<linter> // <reason> on its line, which nolintlint holds to that shape.
 ratchet: ; @echo "ratchet: the go profile keeps no burn-down ledger"
-test-unit: ; go test -race -shuffle=on ./...
+test-unit: ; go test -race -shuffle=on -p $(GO_TEST_P) ./...
 # Each Fuzz target, one at a time in its own package, for FUZZTIME. `go test -list` prints a
 # package's names before its "ok <package>" line. -json=false because GOFLAGS=-json would turn the
 # listing into events that match nothing. A module with no Fuzz target passes; output that holds no
