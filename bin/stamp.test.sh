@@ -827,6 +827,9 @@ else
 GOR="$(mk_go_repo "toolchain go$GO_VERSION")"
 rc=0; out="$(bash "$S" "$GOR" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && ok "go: stamp succeeds on a module with the pinned toolchain" || bad "go: stamp succeeds on a module with the pinned toolchain" "rc=$rc $out"
+rc=0; out="$(bash "$DIR/baseline-rules.sh" "$GOR" 2>"$GOR.baseline-err")" || rc=$?
+[ "$rc" = 0 ] && [ "$out" = '{}' ] && ! grep -q 'oxlint' "$GOR.baseline-err" \
+  && ok "go: baseline is empty and succeeds" || bad "go: baseline is empty and succeeds" "rc=$rc out=$out stderr=$(cat "$GOR.baseline-err")"
 cmp -s "$DIR/../go/Makefile.quality" "$GOR/Makefile.quality" \
   && ok "go: Makefile.quality is the kit's" || bad "go: Makefile.quality is the kit's" "missing or different"
 cmp -s "$DIR/../go/Makefile.root" "$GOR/Makefile" && grep -qx 'include Makefile.quality' "$GOR/Makefile" \

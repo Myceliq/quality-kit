@@ -129,6 +129,12 @@ print(json.dumps(dict(sorted(c.items()))))" "$RUFF_RC" "$ERRF" "$REPO" "$LOCATIO
   exit 0
 fi
 
+# Go has no burn-down rules to baseline.
+if [ "$PROFILE" = go ]; then
+  echo '{}'
+  exit 0
+fi
+
 # TS profiles ignore --select by design: the stamped config applies burn-down
 # rules at `warn`, so they are already present in a normal lint run.
 
