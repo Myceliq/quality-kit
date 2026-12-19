@@ -7,7 +7,7 @@ where the repo wires them — pre-commit, and `bin/check-drift.sh` in its own CI
 
 - `make validate` — full gate: `format-check` (gofumpt and goimports list nothing)
   → `lint` (golangci-lint with every linter on, `--config .golangci.yml`) → `vuln`
-  (govulncheck) → `test-unit` (`go test -race -shuffle=on ./...`).
+  (govulncheck) → `test-unit` (`go test -race -shuffle=on -p $(GO_TEST_P) ./...`, default `GO_TEST_P=4`).
 - `make validate-fast` (repair loop) — `format-check` → `lint` → `ratchet` →
   `test-unit`. `ratchet` is a no-op: the go profile keeps no burn-down ledger. Full
   `validate` stays the gate of record (it adds `vuln`). Run after EVERY
