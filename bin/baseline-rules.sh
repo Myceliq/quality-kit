@@ -129,6 +129,17 @@ print(json.dumps(dict(sorted(c.items()))))" "$RUFF_RC" "$ERRF" "$REPO" "$LOCATIO
   exit 0
 fi
 
+# Go has no burn-down rules to baseline.
+if [ "$PROFILE" = go ]; then
+  if [ -n "$SELECT" ]; then
+    echo "baseline-rules.sh: go profile cannot count --select rules; refusing to report zero." >&2
+    exit 3
+  fi
+  [ -n "$LOCATIONS" ] && echo '[]' >"$LOCATIONS"
+  echo '{}'
+  exit 0
+fi
+
 # TS profiles ignore --select by design: the stamped config applies burn-down
 # rules at `warn`, so they are already present in a normal lint run.
 
