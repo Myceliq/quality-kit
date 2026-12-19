@@ -131,6 +131,11 @@ fi
 
 # Go has no burn-down rules to baseline.
 if [ "$PROFILE" = go ]; then
+  if [ -n "$SELECT" ]; then
+    echo "baseline-rules.sh: go profile cannot count --select rules; refusing to report zero." >&2
+    exit 3
+  fi
+  [ -n "$LOCATIONS" ] && echo '[]' >"$LOCATIONS"
   echo '{}'
   exit 0
 fi
