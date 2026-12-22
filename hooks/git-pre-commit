@@ -74,7 +74,7 @@ codex_verdict() {
     { buf = buf $0 "\n" }
     END {
       rest = buf; inside = 0; openlen = 0
-      while (match(rest, /```+/)) {         # three or more; mawk 1.3.4 reads {3,} literally
+      while (match(rest, /```+/)) {         # not {3,}: mawk 1.3.4 matches only 3 of a longer run
         pre  = substr(rest, 1, RSTART - 1)
         run  = substr(rest, RSTART, RLENGTH)
         rest = substr(rest, RSTART + RLENGTH)
