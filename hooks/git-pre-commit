@@ -350,7 +350,8 @@ REVIEW_HOOK_MAX_DIFF_BYTES=$(review_hook_int_knob MAX_DIFF_BYTES 200000)
 REVIEW_HOOK_MODEL=$(review_hook_knob MODEL gpt-5.4-mini)
 REVIEW_HOOK_REASONING_EFFORT=$(review_hook_knob REASONING_EFFORT low)
 
-STAGED_FILES=$(git diff --cached --name-only)
+# --no-renames lists a move's old path too: moving code into docs/plans/ must not read as plan-only.
+STAGED_FILES=$(git diff --cached --name-only --no-renames)
 DIFF_FILE=$(mktemp /tmp/codex-hook-diff.XXXXXX)
 PROMPT_FILE=$(mktemp /tmp/codex-hook-prompt.XXXXXX)
 OUTPUT_FILE=$(mktemp /tmp/codex-hook-output.XXXXXX)

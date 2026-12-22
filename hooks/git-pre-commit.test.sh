@@ -410,6 +410,17 @@ run_gate "$R" "$T/g13" FAKE_CODEX_EXIT=0 \
   && ok "a plan-doc advisory commit is recorded, not just announced" \
   || bad "a plan-doc advisory commit is recorded, not just announced" "$(tail -3 "$T/g13")"
 
+# Moving a file into docs/plans/ also deletes it where it was, and that half is not a plan (#202).
+# The first condition proves the fixture is one git reports as a rename.
+R="$(gate_repo)"
+(cd "$R" && seq 40 > code.sh && git add code.sh && git commit -q -m base \
+   && mkdir -p docs/plans && git mv code.sh docs/plans/code.sh)
+[ "$(cd "$R" && git diff --cached --name-only)" = docs/plans/code.sh ] \
+  && run_gate "$R" "$T/g15" FAKE_CODEX_EXIT=0 \
+  && ! grep -q "plan_doc_advisory" "$T/g15" && grep -q "Codex Pre-Commit Review" "$T/g15" \
+  && ok "a file renamed into docs/plans/ gets the code review, not the plan advisory" \
+  || bad "a file renamed into docs/plans/ gets the code review, not the plan advisory" "$(tail -3 "$T/g15")"
+
 # With neither XDG_STATE_HOME nor HOME set — a minimal CI image, or a sanitized git environment —
 # `set -u` turns a bare $HOME fallback into an abort, and every skipped review would block the
 # commit in the documented fail-open default.
