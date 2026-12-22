@@ -102,7 +102,8 @@ hosted pool pull_request {"repository":{"private":true},"pull_request":{"head":{
 hosted pool pull_request {"repository":{"private":true},"pull_request":{"head":{"repo":null}}}
 CASES
   # A trigger with no case above is one whose payload nobody checked (a schedule's has no repository).
-  triggers="$(sed -n '/^on:$/,/^[a-z]*:$/p' "$ROOT/$t" | sed -nE 's/^  ([a-z_]+):.*/\1/p')"
+  triggers="$(sed -n '/^on:$/,/^[a-z]*:$/p' "$ROOT/$t" \
+    | sed -nE "/^ {0,2}[^ #]/{/^on:\$/d; /^[a-z]*:\$/d; s/^ *//; s/:.*//; s/[\"']//g; p}")"
   unchecked=""
   for e in $triggers; do [[ "$events" == *" $e "* ]] || unchecked="$unchecked $e"; done
   [ -n "$triggers" ] && [ -z "$unchecked" ] && ok "$t: every trigger has a payload case" \
