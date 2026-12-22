@@ -566,7 +566,12 @@ never edited here.
 - The plugin also carries **`quality-kit/no-use-effect`**, which backs no row:
   the `nextjs` profile runs it at error on every `useEffect` or
   `useLayoutEffect` call outside a directory named `effects/`, aliased imports
-  and `import * as` namespaces included, and its message names the
+  and `import * as` namespaces included, and so is any name that some binding or
+  assignment in the file may make one of them (`const R = React`,
+  `const e = isBrowser ? useLayoutEffect : useEffect`), except where the value
+  passes through a call, an object or an array. A file outside
+  `effects/` that exports one of the two, or the whole of `react`, is reported
+  too, since the files importing it cannot be. Its message names the
   alternatives (compute during render, move the code to the event handler,
   fetch in a server component or route). A real subscription to an external
   system goes in `effects/` as a named hook. The exemption is anchored at the
@@ -584,6 +589,9 @@ never edited here.
   `ts/oxlint.config.nextjs.ts` (oxlint's own `--print-config`, and for the
   plugin rules, which `--print-config` omits, the severity oxlint reports for
   them).
+- **`ts/react-rules-fuzz.py`** lints random programs with a released plugin and with this
+  checkout's, and fails when a report is lost. Run it by hand after changing how the plugin
+  resolves names; CI has no tags to read the released plugin from.
 - **`ts/react-rules.test.sh`** also lints each custom rule's vendored incorrect and correct examples:
   every incorrect example must fail with that rule and every correct one pass.
 

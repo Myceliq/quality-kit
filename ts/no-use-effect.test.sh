@@ -89,6 +89,116 @@ else
   bad "$L" "rc=$rc ${out//$'\n'/ }"
 fi
 
+# An alias of the imported React is React, however the file spells it (#120 exempted every local
+# binding called `React`, so `const React = R` hid the call), and a file that exports a banned hook
+# hides it from every file importing it. One file per case, linted with only its rule on.
+# want|rule|code, \n for a line break. `flags 2` wants two reports: a burn-down counts them.
+N=0
+while IFS='|' read -r want rule code; do
+  [ -n "$want" ] || continue
+  N=$((N + 1))
+  printf '%b\n' "$code" >"$W/alias-$N.tsx"
+  printf '{"jsPlugins":["./oxlint-react-rules.mjs"],"plugins":[],"categories":{"correctness":"off"},"rules":{"quality-kit/%s":"error"}}\n' "$rule" >"$W/alias.json"
+  rc=0; out="$(cd "$W" && "$OXLINT" --format default -c alias.json "alias-$N.tsx" 2>&1)" || rc=$?
+  n="$(grep -cF "quality-kit/$rule" <<<"$out" || true)"
+  L="$rule $want: $code"
+  if ! grep -qF "on 1 file with 1 rules" <<<"$out"; then
+    bad "$L" "oxlint did not lint the file with the rule alone (rc=$rc): ${out//$'\n'/ }"
+  elif [ "$want:$n:$rc" = flags:1:1 ] || [ "$want:$n:$rc" = "flags 2:2:1" ] || [ "$want:$n:$rc" = allows:0:0 ]; then
+    ok "$L"
+  else
+    bad "$L" "rc=$rc, $n report(s): ${out//$'\n'/ }"
+  fi
+done <<'CASES'
+flags|no-use-effect|import * as R from "react";\nconst React = R;\nReact.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nconst R = React;\nR.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nconst A = React;\nconst B = A;\nB.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nconst R = React as any;\nR.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nconst { useEffect: e } = React;\ne(f);
+flags|no-use-effect|import * as React from "react";\nconst { ...R } = React;\nR.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nfunction C() { const { useEffect: e } = React; e(f); }
+flags|no-use-effect|import * as React from "react";\nconst e = React.useEffect;\ne(f);
+flags|no-use-effect|import { useEffect } from "react";\nconst e = useEffect;\ne(f);
+flags|no-use-effect|import * as R from "react";\nR.default.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nR["useEffect"](f);
+flags|no-use-effect|const R = require("react");\nR.useEffect(f);
+flags|no-use-effect|const R = await import("react");\nR.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nconst React = R.useEffect;\nReact(f);
+flags|no-use-effect|import * as R from "react";\nfunction C() { var useEffect = client ? R.useEffect : R.useMemo; useEffect(f); var useEffect = R.useMemo; }
+flags|no-use-effect|import * as R from "react";\nconst { [key]: useEffect } = R;\nuseEffect(f);
+flags|no-use-effect|import * as R from "react";\nfunction C() { const useEffect = R[key]; useEffect(f); }
+flags|no-use-effect|import * as R from "react";\n{ var useEffect = client ? R.useLayoutEffect : R.useEffect; }\nfunction C() { useEffect(f); }
+flags|no-use-effect|function C({ useEffect }) { useEffect(f); }
+flags|no-use-effect|const e = useEffect;\ne(f);
+flags|no-use-effect|export default useEffect;
+flags|no-use-effect|export const e = useEffect;
+flags|no-use-effect|const React = window.React;\nReact.useEffect(f);
+flags|no-use-effect|const React = make();\nReact.useEffect(f);
+flags|no-use-effect|const React = make().React;\nReact.useEffect(f);
+flags|no-use-effect|const React = window.React;\nconst { useEffect: e } = React;\ne(f);
+flags|no-use-effect|import * as R from "react";\nconst Hooks = R;\nfunction C(Hooks = R) { Hooks.useEffect(f); }
+flags|no-use-effect|import * as R from "react";\nconst Hooks = R;\nfunction C(Hooks) { Hooks.useEffect(f); }
+flags|no-use-effect|import * as R from "react";\nfunction C(H = R) { H.useEffect(f); }
+flags|no-use-effect|import * as R from "react";\nfunction C() { var e = () => {}; var e = R.useEffect; e(f); }
+flags|no-use-effect|import * as R from "react";\nfunction C() { var e = R.useEffect; e(f); var e = R.useMemo; }
+flags|no-use-effect|import * as R from "react";\nlet e;\ne = R.useEffect;\ne(f);
+flags|no-use-effect|import * as R from "react";\nlet e = null;\n({ useEffect: e } = R);\ne(f);
+flags|no-use-effect|import * as R from "react";\nlet H = {};\nH ??= R;\nH.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nconst e = client ? R.useMemo : R.useEffect;\ne(f);
+flags|no-use-effect|import * as R from "react";\nconst H = other ?? R;\nH.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nfunction C({ H = R }) { H.useEffect(f); }
+flags|no-use-effect|import * as R from "react";\n(client ? R.useEffect : R.useMemo)(f);
+flags|no-use-effect|const b = a;\nconst a = useEffect;\nb(f);
+flags|no-use-effect|window.React.useEffect(f);
+flags|no-use-effect|import R = require("react");\nR.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nconst Hooks = R;\nfunction C() { const Hooks = { useEffect }; Hooks.useEffect(f); }
+flags|no-use-effect|const useEffect = wrap();\nuseEffect(f);
+flags|no-use-effect|const e = useEffect;\nfunction g() { const useEffect = () => {}; }\ne(f);
+flags|no-use-effect|export default useEffect;\nfunction g() { const useEffect = () => {}; }
+flags|no-use-effect|function A() { const React = {}; }\nfunction B() { const { useEffect: e } = React; e(f); }
+flags|no-use-effect|function A() { const React = {}; }\nfunction B() { const R = React; R.useEffect(f); }
+flags|no-use-effect|function A() { const React = {}; }\nfunction B() { React["useEffect"](f); }
+flags|no-use-effect|function A() { function React() {} }\nfunction B() { const R = React; R.useEffect(f); }
+flags|no-use-effect|var React = React ?? {};\nReact.useEffect(f);
+flags|no-use-effect|const React = other;\nReact.useEffect(f);
+flags|no-use-effect|function C(props) { const p = props; const React = p; React["useEffect"](f); }
+flags|no-use-effect|import R from "react";\nfunction C() { const { useEffect: R } = R; R(f); }
+flags|no-use-effect|export { useEffect as e } from "react";
+flags|no-use-effect|export { default } from "react";
+flags|no-use-effect|export * from "react";
+flags|no-use-effect|import { useEffect } from "react";\nexport { useEffect as e };
+flags|no-use-effect|import * as React from "react";\nexport const e = React.useEffect;
+flags|no-use-effect|import * as React from "react";\nexport const { useEffect: e } = React;
+flags|no-use-effect|import { useEffect } from "react";\nexport default useEffect;
+flags|react19-no-forwardref|import * as R from "react";\nconst React = R;\nReact.useContext(X);
+flags|react19-no-forwardref|import * as React from "react";\nconst { forwardRef: fr } = React;\nfr(C);
+flags|react19-no-forwardref|export { forwardRef } from "react";
+flags|rerender-lazy-state-init|import * as R from "react";\nconst React = R;\nReact.useState(make());
+flags|rerender-lazy-state-init|import * as React from "react";\nconst { useState: s } = React;\ns(make());
+flags 2|no-use-effect|export { useEffect, useLayoutEffect } from "react";
+flags 2|no-use-effect|export { useEffect, default } from "react";
+flags 2|no-use-effect|import { useEffect, useLayoutEffect } from "react";\nexport { useEffect, useLayoutEffect };
+flags 2|react19-no-forwardref|export { forwardRef, useContext } from "react";
+flags|no-use-effect|export const useIso = c ? useLayoutEffect : useEffect;
+allows|no-use-effect|const React = { useEffect };\nReact.useEffect(f);
+allows|no-use-effect|import P from "preact/compat";\nconst React = P;\nReact.useEffect(f);
+allows|no-use-effect|const React = require("preact/compat");\nReact.useEffect(f);
+allows|no-use-effect|function useEffect() {}\nuseEffect(f);
+allows|no-use-effect|export default function useEffect() {}\nuseEffect(f);
+allows|no-use-effect|let e = null;\ne = () => {};\ne(f);
+allows|no-use-effect|const a = a;\na(f);
+allows|no-use-effect|import React from "preact/compat";\nfunction C() { React.useEffect(f); }
+allows|no-use-effect|const store = make();\nconst { get: g = store.read } = store;\ng(f);
+allows|no-use-effect|function C(api) { api.useEffect(f); }
+allows|no-use-effect|function A() { const React = { useEffect() {} }; const R = React; R.useEffect(f); }
+allows|no-use-effect|function A() { const React = { useEffect() {} }; const { useEffect: e } = React; e(f); }
+allows|no-use-effect|function A() { const React = { useEffect() {} }; React["useEffect"](f); }
+allows|no-use-effect|function A() { const useEffect = () => {}; const e = useEffect; e(f); }
+allows|no-use-effect|export { useMemo } from "react";\nexport { useEffect } from "./effects/x";
+allows|no-use-effect|import { Children } from "react";\nexport const all = Children;\nexport default <div />;
+CASES
+[ "$N" = 86 ] && ok "every alias case ran" || bad "every alias case ran" "ran $N, want 86"
+
 only off
 L="armed control: with no-use-effect off the same run exits 0"
 if [ "$rc" = 0 ] && grep -qF "on 4 files" <<<"$out"; then ok "$L"; else bad "$L" "rc=$rc ${out//$'\n'/ }"; fi
