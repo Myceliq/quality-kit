@@ -192,8 +192,8 @@ check "a shorter run inside a longer fence does not end it" block \
 see `[P1]` here
 ````
 LGTM'
-# mawk (Ubuntu's own awk) reads an interval such as {3,} literally: the fence went unseen and the
-# finding was approved. The case above runs on this machine's awk, so name mawk where it exists.
+# For {3,}, mawk 1.3.4 (Ubuntu's own awk) matches three backticks of a longer run: this fence was
+# taken for a three-backtick one, the inner run closed it, and the finding was approved. The case above runs on this machine's awk, so name mawk where it exists.
 if command -v mawk >/dev/null 2>&1; then
   awk() { mawk "$@"; }
   check "a shorter run inside a longer fence does not end it (mawk)" block \
