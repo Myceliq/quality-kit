@@ -101,7 +101,7 @@ hosted pool pull_request {"repository":{"private":false},"pull_request":{"head":
 hosted pool pull_request {"repository":{"private":true},"pull_request":{"head":{"repo":{"full_name":"fork/r"}}}}
 hosted pool pull_request {"repository":{"private":true},"pull_request":{"head":{"repo":null}}}
 CASES
-  # A trigger with no case above is one whose payload nobody checked (a schedule's has no repository).
+  # A trigger with no case above is one whose payload nobody checked.
   triggers="$(sed -n '/^on:$/,/^[a-z]*:$/p' "$ROOT/$t" \
     | sed -nE "/^ {0,2}[^ #]/{/^on:\$/d; /^[a-z]*:\$/d; s/^ *//; s/:.*//; s/[\"']//g; p}")"
   unchecked=""

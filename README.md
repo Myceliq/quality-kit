@@ -408,6 +408,11 @@ unset or any other value means `ubuntu-latest`. A public repository and a pull
 request from a fork always run on `ubuntu-latest`, whatever the variable says: the
 job runs the change's own code, which must not reach your own machine.
 
+The expression reads `github.event.repository.private`. Real payloads of all three
+triggers (`pull_request`, `push`, `merge_group`) carry it, and so do those of
+`schedule`, which the workflow does not use; the ones read were public repositories'
+(2026-12). An event without the field runs on `ubuntu-latest`.
+
 Before it installs anything, the job needs these on the runner: `bash`, `git`,
 `python3` (standard library only), `gh` (read only when `deferValidate` lists the
 event), the usual coreutils, `grep`, `sed` and `awk` (mawk is enough), and for the pnpm
