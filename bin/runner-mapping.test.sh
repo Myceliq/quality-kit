@@ -10,7 +10,7 @@ ok()  { echo "PASS $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }
 TMP="$(mktemp -d)"
 trap 'rm -r "$TMP"' EXIT
-MAPPING="\${{ vars.HEAVY_RUNNER == 'pool' && fromJSON('[\"self-hosted\",\"sf-heavy\"]') || 'ubuntu-latest' }}"
+MAPPING="\${{ vars.HEAVY_RUNNER == 'pool' && github.event.repository.private == true && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('[\"self-hosted\",\"sf-heavy\"]') || 'ubuntu-latest' }}"
 
 violations() { # violations <workflow>: one line per job whose runner is not exactly the mapping
   python3 - "$1" "$MAPPING" <<'PY'
@@ -37,6 +37,27 @@ for name, keys in jobs.items():
 PY
 }
 
+# What: where <workflow>'s first job runs. <context>: HEAVY_RUNNER's value, private (true|false), event,
+#       and the pull request's head repository (`-`: no such field).
+# Why:  the expression is what keeps a fork's code off a self-hosted machine, so the shipped text is
+#       evaluated: `&&` and `||` return their operands in GitHub and in Python alike.
+runs_where() { # runs_where <workflow> <variable> <private> <event> <head repo>
+  python3 - "$@" <<'PY'
+import json, re, sys
+path, variable, private, event, head = sys.argv[1:]
+e = re.search(r"^    runs-on: \$\{\{ (.+) \}\}$", open(path).read(), re.M)[1]
+for name, value in {
+    "vars.HEAVY_RUNNER": variable, "github.event.repository.private": private == "true",
+    "!github.event.pull_request ": not event.startswith("pull_request"), "github.event.pull_request.head.repo.full_name": None if head == "-" else head,
+    "github.repository": "o/r", "== true": None,
+}.items():
+    e = e.replace(name, "is True" if name == "== true" else repr(value))
+e = e.replace("&&", " and ").replace("||", " or ").replace("fromJSON", "loads")
+# eval input: this checkout's own template and the literals below, never outside data.
+print(json.dumps(eval(e, {"__builtins__": {}, "loads": json.loads})))
+PY
+}
+
 # Every workflow file outside the kit's own .github is one a repository is stamped with.
 templates=()
 while IFS= read -r f; do templates+=("$f"); done < <(cd "$ROOT" && grep -rlE '^jobs:' \
@@ -51,6 +72,29 @@ for t in "${templates[@]}"; do
   [ -z "$out" ] && ok "$t: every job runs where the mapping puts it" \
     || bad "$t: every job runs where the mapping puts it" "$out"
 
+  while read -r want variable private event head; do
+    [ "$variable" != unset ] || variable=""
+    got="$(runs_where "$ROOT/$t" "$variable" "$private" "$event" "$head" 2>&1)" || got="unreadable: $got"
+    case "$got" in
+      '["self-hosted", "sf-heavy"]') got=pool ;;
+      '"ubuntu-latest"') got=hosted ;;
+    esac
+    what="$t: HEAVY_RUNNER=[$variable] private=$private $event from $head runs on $want"
+    [ "$got" = "$want" ] && ok "$what" || bad "$what" "$got"
+  done <<'CASES'
+pool pool true pull_request o/r
+pool pool true push -
+pool pool true merge_group -
+hosted unset true pull_request o/r
+hosted hosted true push -
+hosted self-hosted true merge_group -
+hosted pool false pull_request o/r
+hosted pool false push -
+hosted pool true pull_request fork/r
+hosted pool true pull_request -
+hosted pool true pull_request_target fork/r
+CASES
+
   # Armed: the same check refuses each other way of naming a runner.
   while IFS='|' read -r what runner; do
     R="$runner" awk '/^    runs-on: / { print "    runs-on: " ENVIRON["R"]; next } { print }' "$ROOT/$t" > "$TMP/m.yml"
@@ -60,6 +104,7 @@ for t in "${templates[@]}"; do
 a bare hosted runner|ubuntu-latest
 a bare self-hosted runner|[self-hosted, sf-heavy]
 the variable passed through as the runner|${{ vars.HEAVY_RUNNER }}
+the mapping without its public and fork guards|${{ vars.HEAVY_RUNNER == 'pool' && fromJSON('["self-hosted","sf-heavy"]') || 'ubuntu-latest' }}
 CASES
   { cat "$ROOT/$t"; printf '\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n'; } > "$TMP/m.yml"
   [[ "$(violations "$TMP/m.yml" 2>&1)" == "second: "* ]] && ok "$t: a second job on a bare runner is refused" \

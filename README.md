@@ -400,11 +400,13 @@ re-stamp byte-exact.
 
 ## Where the stamped job runs
 
-The stamped `quality.yml` runs on `ubuntu-latest` unless the repository variable
-`HEAVY_RUNNER` is `pool`; then it runs on self-hosted runners labelled `self-hosted`
-and `sf-heavy`. The workflow compares the variable and never uses its value as a
-runner name, so unset or any other value means `ubuntu-latest`. Set it only in a
-private repository: a public one would run fork pull requests on your own machine.
+The stamped `quality.yml` runs on `ubuntu-latest` unless the Actions variable
+`HEAVY_RUNNER` (the repository's own, or one inherited from the organisation) is
+`pool`; then it runs on self-hosted runners labelled `self-hosted` and `sf-heavy`.
+The workflow compares the variable and never uses its value as a runner name, so
+unset or any other value means `ubuntu-latest`. A public repository and a pull
+request from a fork always run on `ubuntu-latest`, whatever the variable says: the
+job runs the change's own code, which must not reach your own machine.
 
 Before it installs anything, the job needs these on the runner: `bash`, `git`,
 `python3` (standard library only), `gh` (read only when `deferValidate` lists the
