@@ -221,6 +221,70 @@ took=$(( $(date +%s) - t0 ))
   && ok "a leaked child holding the output pipe is an overrun" \
   || bad "a leaked child holding the output pipe is an overrun" "rc=$rc took=${took}s err=$err"
 
+# --- A signal that ends the hook ends the run too (#208) ---
+# The run has its own session, so a signal to the hook's process group does not reach it. The
+# preload writes down the group the wrapper gives the run; with SIGNAL_AT_START it also sends the
+# signal the moment that group exists, before Popen has returned: the wrapper cannot name the run yet.
+mkdir -p "$T/preload"
+cat > "$T/preload/sitecustomize.py" <<'EOF'
+import os, signal, subprocess
+real = subprocess.Popen.__init__
+def init(self, *a, **kw):
+    real(self, *a, **kw)
+    if kw.get("start_new_session"):
+        with open(os.environ["RUN_GROUP"], "w") as f:
+            f.write(str(self.pid))
+        if os.environ.get("SIGNAL_AT_START"):
+            os.killpg(0, signal.Signals["SIG" + os.environ["SIGNAL_AT_START"]])
+subprocess.Popen.__init__ = init
+if os.environ.get("SIGNAL_AT_KILL"):
+    killpg = os.killpg
+    def killpg_then_signal(*a):
+        killpg(*a)
+        os.kill(os.getpid(), signal.SIGTERM)
+    os.killpg = killpg_then_signal
+EOF
+mk "$T/r15" 'trap "" TERM INT HUP; echo up >> "$$WITNESS"; sleep 30'
+printf 'x' > "$T/r15/code.ts"
+export RUN_GROUP="$T/group"
+until_true() { local i; for i in $(seq 50); do "$@" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+run_gone() { ! kill -0 -- "-$(cat "$RUN_GROUP")" 2>/dev/null; }
+signalled() { # $1=signal $2=1 to send it at the run's start → sets started, gone
+  export WITNESS="$T/w15.$1.$2"; rm -f "$RUN_GROUP"
+  set -m  # the hook gets a process group of its own, as under the runtime
+  (cd "$T/r15" && export PYTHONPATH="$T/preload" && { [ "$2" = 0 ] || export SIGNAL_AT_START="$1"; } \
+    && printf '{}' | bash .quality/stop-validate.sh) >/dev/null 2>&1 &
+  local hook=$!
+  set +m
+  started=no; gone=no
+  if [ "$2" = 0 ]; then
+    until_true test -s "$WITNESS" && ! run_gone && started=yes
+    kill -s "$1" -- "-$hook"
+    sleep 0.3; kill -s "$1" -- "-$hook" 2>/dev/null || true  # a second one must not save the run
+  else
+    until_true test -s "$RUN_GROUP" && started=yes
+  fi
+  if [ "$started" = yes ] && until_true run_gone; then gone=yes; fi
+  wait "$hook" 2>/dev/null || true
+  # Leave nothing behind when the case is red.
+  [ "$gone" = yes ] || kill -s KILL -- "-$(cat "$RUN_GROUP")" 2>/dev/null || true
+}
+for sig in TERM INT HUP; do
+  signalled "$sig" 0
+  [ "$started$gone" = yesyes ] && ok "SIG$sig to the hook ends a run that ignores it" \
+    || bad "SIG$sig to the hook ends a run that ignores it" "started=$started gone=$gone"
+  signalled "$sig" 1
+  [ "$started$gone" = yesyes ] && ok "SIG$sig while the run is being started ends the run" \
+    || bad "SIG$sig while the run is being started ends the run" "started=$started gone=$gone"
+done
+# A signal while the deadline is ending the run: it still gets its KILL.
+rm -f "$RUN_GROUP"
+PYTHONPATH="$T/preload" SIGNAL_AT_KILL=1 QK_STOP_BUDGET=3 WITNESS="$T/w17" hook "$T/r15" '{}'
+[ "$rc" = 2 ] && grep -q 'did not finish within the turn-end budget' <<<"$err" && test -s "$T/w17" && until_true run_gone \
+  && ok "a signal during the deadline's kill changes nothing: the run is killed and reported as an overrun" \
+  || { bad "a signal during the deadline's kill changes nothing: the run is killed and reported as an overrun" "rc=$rc err=$err"
+       kill -s KILL -- "-$(cat "$RUN_GROUP")" 2>/dev/null || true; }
+
 # --- The run's own exit 124 is a red run with its output, not an overrun ---
 # make turns a recipe's 124 into its own 2, so this runner is a stub npm that exits 124 itself.
 mk "$T/r13" "$GREEN"

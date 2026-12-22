@@ -182,7 +182,9 @@ hook's 120 s timeout). A run still going at the deadline gets TERM, then KILL fo
 its whole process group after at most 2 s, and the hook **blocks the turn**
 (exit 2), saying the tree went unvalidated. A Stop hook the runtime kills at its
 timeout would end the turn unvalidated instead (kit#174). Like a red run, an
-overrun is released after one blocked round.
+overrun is released after one blocked round. TERM, INT or HUP to the hook's
+process group ends the run the same way (#208). Sent to the hook's shell alone, it does not
+reach the run, which then keeps the project lock and ends at the deadline.
 
 ## The Codex turn-end gate (`hooks/codex-stop.sh`)
 
@@ -398,6 +400,28 @@ Rule ids use **config form**, not diagnostic form: core eslint rules are bare
 Everything except `version` / `profile` / `runner` is repo-owned and survives a
 re-stamp byte-exact.
 
+## Where the stamped job runs
+
+The stamped `quality.yml` runs on `ubuntu-latest` unless the Actions variable
+`HEAVY_RUNNER` (the repository's own, or one inherited from the organisation) is
+`pool`; then it runs on self-hosted runners labelled `self-hosted` and `sf-heavy`.
+The workflow compares the variable and never uses its value as a runner name, so
+unset or any other value means `ubuntu-latest`. A public repository and a pull
+request from a fork always run on `ubuntu-latest`, whatever the variable says: the
+job runs the change's own code, which must not reach your own machine.
+
+The expression reads `github.event.repository.private`. Real payloads of all three
+triggers (`pull_request`, `push`, `merge_group`) carry it, and so do those of
+`schedule`, which the workflow does not use; the ones read were public repositories'
+(2026-12). An event without the field runs on `ubuntu-latest`.
+
+Before it installs anything, the job needs these on the runner: `bash`, `git`,
+`python3` (standard library only), `gh` (read only when `deferValidate` lists the
+event), the usual coreutils, `grep`, `sed` and `awk` (mawk is enough), and for the pnpm
+variant a `node` with `corepack`. `setup-node` brings the Node the repo's own steps
+run on. Nothing uses `sudo`, `apt` or Docker; what the repo's own `validate` needs is
+the repo's to check.
+
 ## Rule overrides — how they are enforced
 
 - **Static** (`check-drift.sh <repo>`, toolchain-free, runs before install):
@@ -544,7 +568,12 @@ never edited here.
 - The plugin also carries **`quality-kit/no-use-effect`**, which backs no row:
   the `nextjs` profile runs it at error on every `useEffect` or
   `useLayoutEffect` call outside a directory named `effects/`, aliased imports
-  and `import * as` namespaces included, and its message names the
+  and `import * as` namespaces included, and so is any name that some binding or
+  assignment in the file may make one of them (`const R = React`,
+  `const e = isBrowser ? useLayoutEffect : useEffect`), except where the value
+  passes through a call, an object or an array. A file outside
+  `effects/` that exports one of the two, or the whole of `react`, is reported
+  too, since the files importing it cannot be. Its message names the
   alternatives (compute during render, move the code to the event handler,
   fetch in a server component or route). A real subscription to an external
   system goes in `effects/` as a named hook. The exemption is anchored at the
@@ -562,6 +591,9 @@ never edited here.
   `ts/oxlint.config.nextjs.ts` (oxlint's own `--print-config`, and for the
   plugin rules, which `--print-config` omits, the severity oxlint reports for
   them).
+- **`ts/react-rules-fuzz.py`** lints random programs with a released plugin and with this
+  checkout's, and fails when a report is lost. Run it by hand after changing how the plugin
+  resolves names; CI has no tags to read the released plugin from.
 - **`ts/react-rules.test.sh`** also lints each custom rule's vendored incorrect and correct examples:
   every incorrect example must fail with that rule and every correct one pass.
 
@@ -701,10 +733,10 @@ stamp PR — most of them BLOCK a green stamp.
 - **The ts `validate:fast` format-checks and lints only the changed TS/JS files.**
   It runs `format:check` and `lint --quiet` through `.quality/run-changed.sh`
   (stamped from `bin/run-changed.sh`), which passes the changed TS/JS files to one
-  `npm run <script> -- … <file…>` call and skips it when there are none. The lint
-  call also passes `--no-error-on-unmatched-pattern`, so a change whose changed TS/JS
-  files are all lint-ignored (oxlint's own config, say) is not refused with oxlint's
-  "No files found to lint" (#164); `format:check` does not take it. Changed
+  `npm run <script> -- … <file…>` call and skips it when there are none. Both
+  calls also pass `--no-error-on-unmatched-pattern`, so a change whose changed TS/JS
+  files are all ignored by the tool (oxlint's own config, or a generated `*.gen.ts`
+  for oxfmt) is not refused because no file is left to check (#164, #167). Changed
   means the pre-commit hook's staged list when it hands one over (`QK_STAGED_FILES`),
   otherwise staged, unstaged and untracked files against `HEAD`; a list that cannot
   be computed falls back to the whole repo, never to "nothing changed". It no longer
@@ -720,6 +752,10 @@ stamp PR — most of them BLOCK a green stamp.
   whose vitest config resolves changed files against a base ref
   (`experimental.vcsProvider`) has tests to run after a commit, and they run.
   With uncommitted changes, zero collected tests still passes (a docs-only edit).
+- **Nothing may be committed under `.quality-kit-src/`, in any profile.** In the
+  TypeScript profiles the stamped `quality.yml` checks the kit out there and the
+  stamped lint and format configs ignore it, so a committed file would be checked
+  by neither. The drift gate refuses it; the untracked CI checkout is fine.
 - **A stamped ts or python repo must have at least one test file, and the drift
   gate enforces it.** (The go profile is exempt: `go test ./...` passes on a
   module with no test file.) `test:unit` is in the canonical `validate` chain,

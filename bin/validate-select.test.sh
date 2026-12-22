@@ -43,6 +43,7 @@ template() { # template <dir> <npm|pnpm> <profile>
     && printf '{}' > tsconfig.json \
     && if [ "$2" = pnpm ]; then printf "lockfileVersion: '9.0'\n" > pnpm-lock.yaml; else printf '{"lockfileVersion":3}\n' > package-lock.json; fi \
     && printf 'export const a = 1;\n' > src/a.ts \
+    && mkdir -p test/fixtures && printf 'export const rows = [1, 2, 3];\n' > test/fixtures/rows.ts \
     && bash "$S" "$1" --profile "$3" && git add -A && gitc commit -q -m B) >"$TMP/stamp.log" 2>&1
 }
 for t in npm:nextjs pnpm:nextjs npm:node; do
@@ -51,6 +52,8 @@ for t in npm:nextjs pnpm:nextjs npm:node; do
 done
 
 change() { # change <path>: a JSON file gains a harmless key, anything else a line; created if missing
+  # change <from:to>: a pure rename
+  case "$1" in *:*) mkdir -p "$(dirname "${1#*:}")"; git mv "${1%%:*}" "${1#*:}"; return ;; esac
   mkdir -p "$(dirname "$1")"
   case "$1" in
     *.json) if [ -f "$1" ]; then
@@ -246,6 +249,22 @@ for variant in npm pnpm; do
     step merge_group "$B"
     check "$variant: test input $P with source selects the full suite" zero "vitest run"
   done
+done
+
+# a rename counts as both its paths: git's rename detection would list only the new one (#202)
+for variant in npm pnpm; do
+  fixture "$variant" nextjs ok - test/fixtures/rows.ts:src/rows.ts
+  step pull_request "$B"
+  check "$variant: a file renamed out of fixtures/ selects the full suite" zero "vitest run"
+  # negative control: without the flag the same commit selects
+  sed 's/ --no-renames//' "$TMP/step.sh" > "$TMP/control.sh"
+  : > "$LOG"
+  run_step "$TMP/control.sh" pull_request "$B"
+  check "$variant: negative control: with rename detection the same commit selects" zero "vitest run --changed $B"
+
+  fixture "$variant" nextjs ok - src/a.ts:src/b.ts
+  step pull_request "$B"
+  check "$variant: a rename between source paths still selects" zero "vitest run --changed $B"
 done
 
 # a file read at runtime (no import edge for --changed to follow) selects the full suite,
@@ -555,9 +574,9 @@ PY
   # the job token can read the runs endpoint and gains nothing writable: the workflow keeps
   # contents: read alone, and the quality job's own block (which replaces it) adds actions: read
   perms="$(sed -n '/^permissions:/,/^$/p' "$wf" | grep -vE '^\s*(#|$)')"
-  job_perms="$(sed -n '/^  quality:$/,/^    steps:$/p' "$wf" | grep -vE '^\s*(#|$)')"
+  job_perms="$(sed -n '/^  quality:$/,/^    steps:$/p' "$wf" | grep -vE '^\s*(#|$|runs-on:)')"
   if [ "$perms" = "$(printf '%s\n' 'permissions:' '  contents: read')" ] \
-    && [ "$job_perms" = "$(printf '%s\n' '  quality:' '    runs-on: ubuntu-latest' '    permissions:' '      contents: read' '      actions: read' '    steps:')" ]; then
+    && [ "$job_perms" = "$(printf '%s\n' '  quality:' '    permissions:' '      contents: read' '      actions: read' '    steps:')" ]; then
     ok "$v: workflow grants contents: read; the quality job adds actions: read, nothing else"
   else
     bad "$v: workflow grants contents: read; the quality job adds actions: read, nothing else" \

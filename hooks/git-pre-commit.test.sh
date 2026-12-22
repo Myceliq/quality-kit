@@ -192,6 +192,20 @@ check "a shorter run inside a longer fence does not end it" block \
 see `[P1]` here
 ````
 LGTM'
+# For {3,}, mawk 1.3.4 (Ubuntu's own awk) matches three backticks of a longer run: this fence was
+# taken for a three-backtick one, the inner run closed it, and the finding was approved. The case above runs on this machine's awk, so name mawk where it exists.
+if command -v mawk >/dev/null 2>&1; then
+  awk() { mawk "$@"; }
+  check "a shorter run inside a longer fence does not end it (mawk)" block \
+    '````
+```
+see `[P1]` here
+````
+LGTM'
+  unset -f awk
+else
+  echo "SKIP the fence case under mawk (no mawk on PATH)"
+fi
 
 check "real finding outside a fenced block still blocks" block \
 '```
@@ -395,6 +409,17 @@ run_gate "$R" "$T/g13" FAKE_CODEX_EXIT=0 \
   && tail -n 1 "$GLOG" | grep -qE 'plan_doc_advisory.*structural' \
   && ok "a plan-doc advisory commit is recorded, not just announced" \
   || bad "a plan-doc advisory commit is recorded, not just announced" "$(tail -3 "$T/g13")"
+
+# Moving a file into docs/plans/ also deletes it where it was, and that half is not a plan (#202).
+# The first condition proves the fixture is one git reports as a rename.
+R="$(gate_repo)"
+(cd "$R" && seq 40 > code.sh && git add code.sh && git commit -q -m base \
+   && mkdir -p docs/plans && git mv code.sh docs/plans/code.sh)
+[ "$(cd "$R" && git diff --cached --name-only)" = docs/plans/code.sh ] \
+  && run_gate "$R" "$T/g15" FAKE_CODEX_EXIT=0 \
+  && ! grep -q "plan_doc_advisory" "$T/g15" && grep -q "Codex Pre-Commit Review" "$T/g15" \
+  && ok "a file renamed into docs/plans/ gets the code review, not the plan advisory" \
+  || bad "a file renamed into docs/plans/ gets the code review, not the plan advisory" "$(tail -3 "$T/g15")"
 
 # With neither XDG_STATE_HOME nor HOME set — a minimal CI image, or a sanitized git environment —
 # `set -u` turns a bare $HOME fallback into an abort, and every skipped review would block the
