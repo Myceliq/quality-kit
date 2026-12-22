@@ -182,7 +182,8 @@ hook's 120 s timeout). A run still going at the deadline gets TERM, then KILL fo
 its whole process group after at most 2 s, and the hook **blocks the turn**
 (exit 2), saying the tree went unvalidated. A Stop hook the runtime kills at its
 timeout would end the turn unvalidated instead (kit#174). Like a red run, an
-overrun is released after one blocked round.
+overrun is released after one blocked round. A signal that ends the hook (TERM, INT or
+HUP) ends the run the same way, instead of leaving it to go on in its own session (#208).
 
 ## The Codex turn-end gate (`hooks/codex-stop.sh`)
 
