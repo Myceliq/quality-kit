@@ -742,10 +742,10 @@ stamp PR — most of them BLOCK a green stamp.
   whose vitest config resolves changed files against a base ref
   (`experimental.vcsProvider`) has tests to run after a commit, and they run.
   With uncommitted changes, zero collected tests still passes (a docs-only edit).
-- **Nothing may be committed under `.quality-kit-src/`.** The stamped
-  `quality.yml` checks the kit out there and the stamped lint and format configs
-  ignore it, so a committed file would be checked by neither. The drift gate
-  refuses it; the untracked CI checkout is fine.
+- **Nothing may be committed under `.quality-kit-src/`, in any profile.** In the
+  TypeScript profiles the stamped `quality.yml` checks the kit out there and the
+  stamped lint and format configs ignore it, so a committed file would be checked
+  by neither. The drift gate refuses it; the untracked CI checkout is fine.
 - **A stamped ts or python repo must have at least one test file, and the drift
   gate enforces it.** (The go profile is exempt: `go test ./...` passes on a
   module with no test file.) `test:unit` is in the canonical `validate` chain,
