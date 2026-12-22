@@ -19,6 +19,9 @@ if [ -z "$OXFMT" ] || [ -z "$OXLINT" ] || ! command -v npm >/dev/null 2>&1; then
   exit 0
 fi
 
+# Absolute before the cd below: both are documented as a relative node_modules/.bin/<tool>.
+OXFMT="$(cd "$(dirname "$OXFMT")" && pwd)/$(basename "$OXFMT")"
+OXLINT="$(cd "$(dirname "$OXLINT")" && pwd)/$(basename "$OXLINT")"
 W="$(mktemp -d)"; trap 'rm -r "$W"' EXIT
 cd "$W"
 ln -s "$(cd "$(dirname "$OXFMT")/.." && pwd)" node_modules
@@ -41,7 +44,9 @@ expect "pinned oxlint refuses an all-ignored list without the flag" refuse "No f
 expect "pinned oxlint accepts an all-ignored list with the flag" pass "" "$OXLINT" --quiet $F help.gen.ts
 
 # #167 as it happened (Myceliq/agents): a page is edited and its generated corpus is the only
-# changed TS file. The call is the script's own, up to its first `&&`.
+# changed TS file. The call is the script's own, up to its first `&&`. npm is silent, so that only
+# oxfmt can name a file: npm's banner repeats the whole command line.
+export npm_config_loglevel=silent
 mkdir .quality
 cp "$KITROOT/bin/run-changed.sh" .quality/
 for p in node nextjs vite; do
