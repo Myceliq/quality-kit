@@ -129,12 +129,8 @@ print(json.dumps(dict(sorted(c.items()))))" "$RUFF_RC" "$ERRF" "$REPO" "$LOCATIO
   exit 0
 fi
 
-# Go has no burn-down rules to baseline.
+# The go profile has no burn-down rules, so its baseline is empty whatever is selected.
 if [ "$PROFILE" = go ]; then
-  if [ -n "$SELECT" ]; then
-    echo "baseline-rules.sh: go profile cannot count --select rules; refusing to report zero." >&2
-    exit 3
-  fi
   [ -n "$LOCATIONS" ] && echo '[]' >"$LOCATIONS"
   echo '{}'
   exit 0

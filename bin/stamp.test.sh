@@ -827,9 +827,15 @@ else
 GOR="$(mk_go_repo "toolchain go$GO_VERSION")"
 rc=0; out="$(bash "$S" "$GOR" --profile go 2>&1)" || rc=$?
 [ "$rc" = 0 ] && ok "go: stamp succeeds on a module with the pinned toolchain" || bad "go: stamp succeeds on a module with the pinned toolchain" "rc=$rc $out"
-rc=0; baseline_out="$(bash "$DIR/baseline-rules.sh" "$GOR" 2>"$GOR.baseline-err")" || rc=$?
-[ "$rc" = 0 ] && [ "$baseline_out" = '{}' ] && ! grep -q 'oxlint' "$GOR.baseline-err" \
-  && ok "go: baseline is empty and succeeds" || bad "go: baseline is empty and succeeds" "rc=$rc out=$baseline_out stderr=$(cat "$GOR.baseline-err")"
+for flags in "" "--select errcheck --locations $GOR.locations"; do
+  # shellcheck disable=SC2086 # flags is a word list
+  rc=0; baseline_out="$(bash "$DIR/baseline-rules.sh" "$GOR" $flags 2>"$GOR.baseline-err")" || rc=$?
+  L="go: baseline is empty and succeeds${flags:+ with --select and --locations}"
+  [ "$rc" = 0 ] && [ "$baseline_out" = '{}' ] && ! grep -q 'oxlint' "$GOR.baseline-err" \
+    && ok "$L" || bad "$L" "rc=$rc out=$baseline_out stderr=$(cat "$GOR.baseline-err")"
+done
+[ "$(cat "$GOR.locations")" = '[]' ] && ok "go: baseline writes an empty locations file" \
+  || bad "go: baseline writes an empty locations file" "$(cat "$GOR.locations" 2>&1)"
 cmp -s "$DIR/../go/Makefile.quality" "$GOR/Makefile.quality" \
   && ok "go: Makefile.quality is the kit's" || bad "go: Makefile.quality is the kit's" "missing or different"
 cmp -s "$DIR/../go/Makefile.root" "$GOR/Makefile" && grep -qx 'include Makefile.quality' "$GOR/Makefile" \
