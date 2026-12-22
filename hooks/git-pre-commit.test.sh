@@ -192,6 +192,20 @@ check "a shorter run inside a longer fence does not end it" block \
 see `[P1]` here
 ````
 LGTM'
+# mawk (Ubuntu's own awk) reads an interval such as {3,} literally: the fence went unseen and the
+# finding was approved. The case above runs on this machine's awk, so name mawk where it exists.
+if command -v mawk >/dev/null 2>&1; then
+  awk() { mawk "$@"; }
+  check "a shorter run inside a longer fence does not end it (mawk)" block \
+    '````
+```
+see `[P1]` here
+````
+LGTM'
+  unset -f awk
+else
+  echo "SKIP the fence case under mawk (no mawk on PATH)"
+fi
 
 check "real finding outside a fenced block still blocks" block \
 '```
