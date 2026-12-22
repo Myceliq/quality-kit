@@ -69,15 +69,18 @@ same bin/baseline-rules.sh          .quality/baseline-rules.sh
 if [ -f "$REPO/.codex/hooks.json" ] && grep -qE '\.quality/(stop-validate|format-changed-adapter)\.sh' "$REPO/.codex/hooks.json"; then
   err ".codex/hooks.json runs a stamped .quality/ hook script — the kit no longer stamps Codex project hooks (the Codex turn-end gate is the user-level hook hooks/codex-stop.sh); re-stamp to remove it, or delete those entries"
 fi
-# quality.yml checks the kit out at .quality-kit-src/ inside the repo, so the stamped formatter and
-# linter ignore that directory. A file committed there would be checked by neither: only the CI
-# checkout, which is untracked, belongs in it. Matched on what git tracks, never on the directory
-# existing. Outside a git repository nothing is committed.
-if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+# The stamped quality.yml checks the kit out at .quality-kit-src/ inside the repo, so the stamped
+# formatter and linter ignore that directory. A file committed there would be checked by neither:
+# only the CI checkout, which is untracked, belongs in it. Matched on what git tracks, never on the
+# directory existing. Skipped only on the flag the factory gate injects, whose tree has no .git
+# (#35, as for the suppression budget below): any other git failure is a finding.
+if [ "${FACTORY_GATE:-}" = 1 ]; then
+  echo "committed files under .quality-kit-src/ unmeasurable in gate — enforced in CI" >&2
+else
   if ! KIT_SRC="$(git -C "$REPO" ls-files -- .quality-kit-src)"; then
     err "git ls-files failed, so committed files under .quality-kit-src/ could not be ruled out"
   elif [ -n "$KIT_SRC" ]; then
-    err ".quality-kit-src/ has committed files ($(head -n 3 <<<"$KIT_SRC" | paste -sd ' ')) — that directory is for CI's own kit checkout and the stamped lint and format configs ignore it; move them, or git rm --cached them"
+    err ".quality-kit-src/ has committed files ($(head -n 3 <<<"$KIT_SRC" | paste -sd ' ' -)) — that directory is for CI's own kit checkout and the stamped lint and format configs ignore it; move them, or git rm --cached them"
   fi
 fi
 # profile is repo-controlled (.quality-kit.json) — flipping it would let the

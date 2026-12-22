@@ -162,6 +162,8 @@ R="$(fresh)"; rm -r "$R/.git"
 out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1 || true)"
 echo "$out" | grep -q "suppression budget unmeasurable in gate" \
   && ok "#35 gate skip is named" || bad "#35 gate skip is named" "$out"
+echo "$out" | grep -q "committed files under .quality-kit-src/ unmeasurable in gate" \
+  && ok "#35 the .quality-kit-src skip is named" || bad "#35 the .quality-kit-src skip is named" "$out"
 echo "$out" | grep -q "internal gate error" \
   && bad "#35 gate skip must clear the CalledProcessError" "$out" \
   || ok "#35 gate skip clears the CalledProcessError"
@@ -171,6 +173,8 @@ echo "$out" | grep -q "internal gate error" \
 out="$(FACTORY_GATE= KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1 || true)"
 echo "$out" | grep -q "internal gate error" \
   && ok "#35 no-flag: a git-less tree still reds" || bad "#35 no-flag: a git-less tree still reds" "$out"
+echo "$out" | grep -q "DRIFT: git ls-files failed" \
+  && ok "#35 no-flag: .quality-kit-src that git cannot list is drift" || bad "#35 no-flag: .quality-kit-src that git cannot list is drift" "$out"
 echo "$out" | grep -q "suppression budget unmeasurable in gate" \
   && bad "#35 skip must not fire without the flag" "$out" \
   || ok "#35 skip does not fire without the flag"
