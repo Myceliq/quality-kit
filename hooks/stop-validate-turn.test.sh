@@ -240,7 +240,6 @@ subprocess.Popen.__init__ = init
 if os.environ.get("SIGNAL_AT_KILL"):
     killpg = os.killpg
     def killpg_then_signal(*a):
-        os.killpg = killpg  # once
         killpg(*a)
         os.kill(os.getpid(), signal.SIGTERM)
     os.killpg = killpg_then_signal
@@ -281,9 +280,9 @@ done
 # A signal while the deadline is ending the run: it still gets its KILL.
 rm -f "$RUN_GROUP"
 PYTHONPATH="$T/preload" SIGNAL_AT_KILL=1 QK_STOP_BUDGET=3 WITNESS="$T/w17" hook "$T/r15" '{}'
-[ "$rc" = 2 ] && test -s "$T/w17" && until_true run_gone \
-  && ok "a signal during the deadline's kill does not save the run" \
-  || { bad "a signal during the deadline's kill does not save the run" "rc=$rc err=$err"
+[ "$rc" = 2 ] && grep -q 'did not finish within the turn-end budget' <<<"$err" && test -s "$T/w17" && until_true run_gone \
+  && ok "a signal during the deadline's kill changes nothing: the run is killed and reported as an overrun" \
+  || { bad "a signal during the deadline's kill changes nothing: the run is killed and reported as an overrun" "rc=$rc err=$err"
        kill -s KILL -- "-$(cat "$RUN_GROUP")" 2>/dev/null || true; }
 
 # --- The run's own exit 124 is a red run with its output, not an overrun ---

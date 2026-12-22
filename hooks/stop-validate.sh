@@ -208,8 +208,10 @@ except BlockingIOError:
     # neither: the run then keeps its deadline, and the project lock through the `$(...)` subshell.
     out="$(python3 -c '
 import os, signal, subprocess, sys
-p, got = None, []
+p, got, signals = None, [], (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 def end(status):
+    # Further signals are ignored from here: each would start the 2s of grace again.
+    for s in signals: signal.signal(s, signal.SIG_IGN)
     # TERM, at most 2s of grace, then KILL the whole group whether or not the leader has gone:
     # a descendant that ignores TERM must not outlive the hook. The pipe is not drained again.
     try:
@@ -224,7 +226,7 @@ def on_signal(num, _):
     # the run is being started there is no group to end yet; the check after the start does it.
     got.append(num)
     if p: end(128 + num)
-for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+for s in signals:
     if signal.getsignal(s) != signal.SIG_IGN: signal.signal(s, on_signal)
 p = subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                      start_new_session=True)
