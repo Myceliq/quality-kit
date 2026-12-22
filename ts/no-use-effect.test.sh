@@ -124,6 +124,12 @@ flags|no-use-effect|import * as R from "react";\nR["useEffect"](f);
 flags|no-use-effect|const R = require("react");\nR.useEffect(f);
 flags|no-use-effect|const R = await import("react");\nR.useEffect(f);
 flags|no-use-effect|const React = make();\nReact.useEffect(f);
+flags|no-use-effect|const React = window.React;\nReact.useEffect(f);
+flags|no-use-effect|const React = make().React;\nReact.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nconst { [key]: useEffect } = R;\nuseEffect(f);
+flags|no-use-effect|import * as R from "react";\nfunction C() { const useEffect = R[key]; useEffect(f); }
+flags|no-use-effect|import * as R from "react";\n{ var useEffect = client ? R.useLayoutEffect : R.useEffect; }\nfunction C() { useEffect(f); }
+flags|no-use-effect|function C({ useEffect }) { useEffect(f); }
 flags|no-use-effect|export { useEffect as e } from "react";
 flags|no-use-effect|export { default } from "react";
 flags|no-use-effect|export * from "react";
@@ -145,7 +151,7 @@ allows|no-use-effect|const a = a;\na(f);
 allows|no-use-effect|export { useMemo } from "react";\nexport { useEffect } from "./effects/x";
 allows|no-use-effect|import { Children } from "react";\nexport const all = Children;\nexport default <div />;
 CASES
-[ "$N" = 34 ] && ok "every alias case ran" || bad "every alias case ran" "ran $N, want 34"
+[ "$N" = 40 ] && ok "every alias case ran" || bad "every alias case ran" "ran $N, want 40"
 
 only off
 L="armed control: with no-use-effect off the same run exits 0"

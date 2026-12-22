@@ -63,10 +63,14 @@ const keyName = (key, computed) => {
   return computed || key.type !== "Identifier" ? "" : key.name;
 };
 
-// What reading `key` off `b` gives: an export of react, or react again for `default`.
+// What reading `key` off `b` gives: an export of react, or react again for `default`. undefined
+// when the key or what it is read from cannot be traced (`R[key]`, `window.React`).
 const member = (b, key) => {
-  if (!isNamespace(b)) {
+  if (b === FOREIGN || (b && b.from !== "react")) {
     return FOREIGN;
+  }
+  if (!(key && isNamespace(b))) {
+    return;
   }
   return key === "default" ? REACT : { from: "react", imported: key };
 };
@@ -96,23 +100,25 @@ const fromPattern = (pattern, value, name) => {
 const isReactModule = (source) =>
   source?.type === "Literal" && source.value === "react";
 
-// The variables called `name` that `node` sees, innermost scope first.
-const variables = (context, node, name) => {
+// The declarations of `name` that `node` sees: one list per scope, innermost first.
+const declarations = (context, node, name) => {
   const found = [];
   for (
     let scope = context.sourceCode.getScope(node);
     scope;
     scope = scope.upper
   ) {
-    const variable = scope.set.get(name);
-    if (variable?.defs.length > 0) {
-      found.push({
-        def: variable.defs[0],
-        top: !scope.upper || scope.type === "module",
-      });
-    }
+    found.push(scope.set.get(name)?.defs ?? []);
   }
   return found;
+};
+
+// Whether a declaration is a statement of the file itself. Read from the tree, not the scope:
+// a `var` in a block is hoisted to the file's scope and is not one.
+const isFileStatement = (def) => {
+  const statement = def.type === "Variable" ? def.node.parent : def.node;
+  const { parent } = statement;
+  return parent.type === "Program" || parent.type === "ExportNamedDeclaration";
 };
 
 const importBinding = ({ node, parent }) => {
@@ -130,32 +136,37 @@ const importBinding = ({ node, parent }) => {
   };
 };
 
-// What one declaration of `name` makes it (`b`), and whether it stops the lookup when that is not
-// React (`exempts`). `valueOf` resolves an initializer.
-const declaration = ({ def, top }, name, valueOf) => {
+// What one declaration of `name` makes it. FOREIGN stops the lookup; undefined does not, and the
+// name then counts as React's own. So only what 0.8.2 exempted is FOREIGN: an import from another
+// module, or a function or plain variable declared by a statement of the file.
+const declaration = (def, name, valueOf) => {
   if (def.type === "ImportBinding") {
-    return { b: importBinding(def), exempts: top };
+    const b = importBinding(def);
+    return b.from === "react" ? b : FOREIGN;
   }
   if (def.type !== "Variable") {
-    return { b: FOREIGN, exempts: top && def.type === "FunctionName" };
+    return def.type === "FunctionName" && isFileStatement(def)
+      ? FOREIGN
+      : undefined;
   }
   const { id, init } = def.node;
   const b = fromPattern(id, valueOf(init), name);
-  // An untraceable `React` is still taken for React (#120 exempts a foreign one); any
-  // other name the file declares at its top level is the file's own.
-  const known = b !== undefined || name !== "React";
-  return { b, exempts: top && id.type === "Identifier" && known };
+  // `React` is React unless its value is certainly something else (#120).
+  if (name === "React" ? isNamespace(b) : b?.from === "react") {
+    return b;
+  }
+  const traced = name !== "React" || b === FOREIGN;
+  return traced && id.type === "Identifier" && isFileStatement(def)
+    ? FOREIGN
+    : undefined;
 };
 
 const resolveName = (context, node, valueOf) => {
   const { name } = node;
-  for (const variable of variables(context, node, name)) {
-    const { b, exempts } = declaration(variable, name, valueOf);
-    if (b?.from === "react") {
-      return b;
-    }
-    if (exempts) {
-      return FOREIGN;
+  for (const defs of declarations(context, node, name)) {
+    const known = defs.flatMap((def) => declaration(def, name, valueOf) ?? []);
+    if (known.length > 0) {
+      return known.find((b) => b !== FOREIGN) ?? FOREIGN;
     }
   }
   return name === "React" ? REACT : { from: "react", imported: name };
