@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Lints random programs with a released React plugin and with the one in this checkout.
 
-The invariant: nothing the released plugin reports is lost. Run it after changing how
-oxlint-react-rules.mjs resolves names; exit 1 prints the shortest programs that lose a report.
+The invariant: nothing the released plugin reports is lost, and no program fails to lint that did
+not before. Run it after changing how oxlint-react-rules.mjs resolves names; exit 1 prints the
+shortest programs that break it.
 
     OXLINT_BIN=... python3 ts/react-rules-fuzz.py [seed] [programs] [release tag]
 
@@ -79,7 +80,8 @@ def program():
 
 
 def lint(root, plugin):
-    """The (file, offset, rule) of each report, and the files that did not parse."""
+    """The (file, offset, rule) of each report, and the files with any other error: they do
+    not parse, or the plugin threw."""
     (root / "plugin.mjs").write_text(plugin)
     run = subprocess.run(
         [os.environ["OXLINT_BIN"], "-c", "c.json", "--disable-nested-config", "-f", "json", "."],
@@ -88,13 +90,13 @@ def lint(root, plugin):
         text=True,
         check=False,
     )
-    reports, unparsed = set(), set()
+    reports, failed = set(), set()
     for d in json.loads(run.stdout)["diagnostics"]:
         if (d.get("code") or "").startswith("quality-kit("):
             reports.add((d["filename"], d["labels"][0]["span"]["offset"], d["code"]))
         else:
-            unparsed.add(d["filename"])
-    return reports, unparsed
+            failed.add(d["filename"])
+    return reports, failed
 
 
 def main():
@@ -120,16 +122,20 @@ def main():
         }
         (root / "c.json").write_text(json.dumps(config))
         old, unparsed = lint(root, released)
-        new, _ = lint(root, (HERE / PLUGIN).read_text())
+        new, failed = lint(root, (HERE / PLUGIN).read_text())
+    crashed = sorted(failed - unparsed, key=lambda f: len(programs[f]))
     lost = sorted(old - new, key=lambda r: len(programs[r[0]]))
     print(
         f"seed {seed}: {count} programs, {len(unparsed)} do not parse; "
-        f"{tag} reports {len(old)}, this checkout {len(new)}, lost {len(lost)}"
+        f"{tag} reports {len(old)}, this checkout {len(new)}, lost {len(lost)}, "
+        f"newly failing {len(crashed)}"
     )
     for name, offset, rule in lost[:5]:
         print(f"  {rule} at byte {offset} of {programs[name]!r}")
+    for name in crashed[:5]:
+        print(f"  no longer lints: {programs[name]!r}")
     # No reports at all means nothing was compared.
-    return 1 if lost or not old else 0
+    return 1 if lost or crashed or not old else 0
 
 
 if __name__ == "__main__":
