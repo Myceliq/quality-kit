@@ -35,43 +35,55 @@ const report = (context, node, id, text) => {
   context.report({ message: `${text} (${PLUGIN}/${id})`, node });
 };
 
+// What one top-level statement binds: `[name, binding]` pairs.
+const statementBindings = (statement) => {
+  const node =
+    ((statement.type === "ExportNamedDeclaration" ||
+      statement.type === "ExportDefaultDeclaration") &&
+      statement.declaration) ||
+    statement;
+  if (node.type === "ImportDeclaration") {
+    return node.specifiers.map((s) => {
+      const imported =
+        s.type === "ImportSpecifier"
+          ? (s.imported.name ?? s.imported.value)
+          : "*";
+      // `{ default as R }` is the default import spelled out.
+      return [
+        s.local.name,
+        {
+          from: node.source.value,
+          imported: imported === "default" ? "*" : imported,
+        },
+      ];
+    });
+  }
+  if (node.type === "FunctionDeclaration" && node.id) {
+    return [[node.id.name, { from: "" }]];
+  }
+  return node.type === "VariableDeclaration"
+    ? node.declarations
+        .filter((d) => d.id.type === "Identifier")
+        .map((d) => [d.id.name, { from: "" }])
+    : [];
+};
+
+// One index per file, keyed by its syntax tree: every call looks its name up.
+const indexes = new WeakMap();
+
 // How the top level of this file binds `name`: `{ from, imported }` for an import
 // (`imported` is "*" for a namespace or default import), `{ from: "" }` for a local
 // function or variable declaration, undefined when nothing binds it.
-// ponytail: top-level bindings only; use context.sourceCode.getScope for shadowing.
+// ponytail: top-level bindings only; trace() below reads scopes.
 const binding = (context, name) => {
-  for (const statement of context.sourceCode.ast.body) {
-    let node = statement;
-    if (
-      (node.type === "ExportNamedDeclaration" ||
-        node.type === "ExportDefaultDeclaration") &&
-      node.declaration
-    ) {
-      node = node.declaration;
-    }
-    if (node.type === "ImportDeclaration") {
-      const s = node.specifiers.find((x) => x.local.name === name);
-      if (s) {
-        const imported =
-          s.type === "ImportSpecifier"
-            ? (s.imported.name ?? s.imported.value)
-            : "*";
-        // `{ default as R }` is the default import spelled out.
-        return {
-          from: node.source.value,
-          imported: imported === "default" ? "*" : imported,
-        };
-      }
-    } else if (
-      (node.type === "FunctionDeclaration" && node.id?.name === name) ||
-      (node.type === "VariableDeclaration" &&
-        node.declarations.some(
-          (d) => d.id.type === "Identifier" && d.id.name === name
-        ))
-    ) {
-      return { from: "" };
-    }
+  const { ast } = context.sourceCode;
+  let index = indexes.get(ast);
+  if (!index) {
+    // Reversed, so the first statement to bind a name wins.
+    index = new Map(ast.body.flatMap(statementBindings).toReversed());
+    indexes.set(ast, index);
   }
+  return index.get(name);
 };
 
 // Whether `name` is bound at the top level to a namespace or default import of "react".
@@ -109,6 +121,15 @@ const reactCallee = (context, call) => {
 };
 
 const REACT = { from: "react", imported: "*" };
+// A value that is certainly not React's, against undefined for one that cannot be traced.
+const FOREIGN = { from: "", imported: "" };
+const FOREIGN_VALUES = new Set([
+  "ArrowFunctionExpression",
+  "ClassExpression",
+  "FunctionExpression",
+  "Literal",
+  "ObjectExpression",
+]);
 // TypeScript wrappers that change a value's type and not the value.
 const TYPE_WRAPPERS = new Set([
   "ParenthesizedExpression",
@@ -131,19 +152,23 @@ const isReactModule = (source) =>
 
 // What reading `key` off `b` gives: an export of react, or react again for `default`.
 const member = (b, key) => {
+  if (b === FOREIGN) {
+    return FOREIGN;
+  }
   if (b?.imported !== "*" || !key) {
     return;
   }
   return key === "default" ? REACT : { from: "react", imported: key };
 };
 
-// What `const <pattern> = <value>` binds `name` to.
-const fromPattern = (pattern, value, name) => {
+// What `const <pattern> = <value>` binds `name` to. `valueOf` traces a default (`{ a = R }`).
+const fromPattern = (pattern, value, name, valueOf) => {
   if (pattern.type === "Identifier") {
     return pattern.name === name ? value : undefined;
   }
   if (pattern.type === "AssignmentPattern") {
-    return fromPattern(pattern.left, value, name);
+    const { left, right } = pattern;
+    return fromPattern(left, value ?? valueOf(right), name, valueOf);
   }
   if (pattern.type !== "ObjectPattern") {
     return;
@@ -151,55 +176,88 @@ const fromPattern = (pattern, value, name) => {
   for (const p of pattern.properties) {
     const found =
       p.type === "RestElement"
-        ? fromPattern(p.argument, value, name)
-        : fromPattern(p.value, member(value, keyName(p.key, p.computed)), name);
+        ? fromPattern(p.argument, value, name, valueOf)
+        : fromPattern(
+            p.value,
+            member(value, keyName(p.key, p.computed)),
+            name,
+            valueOf
+          );
     if (found) {
       return found;
     }
   }
 };
 
-// What one declaration of `name` binds it to. `valueOf` traces an initializer.
-const fromDeclaration = (def, name, valueOf) => {
-  if (def.type === "Variable") {
-    return fromPattern(def.node.id, valueOf(def.node.init), name);
+const fromImport = ({ node, parent }) => {
+  if (node.type === "TSImportEqualsDeclaration") {
+    return isReactModule(node.moduleReference?.expression) ? REACT : FOREIGN;
   }
-  if (def.type !== "ImportBinding") {
-    return;
+  if (!isReactModule(parent.source)) {
+    return FOREIGN;
   }
-  if (def.node.type === "TSImportEqualsDeclaration") {
-    return isReactModule(def.node.moduleReference?.expression)
-      ? REACT
-      : undefined;
-  }
-  if (!isReactModule(def.parent.source)) {
-    return;
-  }
-  return def.node.type === "ImportSpecifier"
-    ? member(REACT, keyName(def.node.imported, false))
+  return node.type === "ImportSpecifier"
+    ? member(REACT, keyName(node.imported, false))
     : REACT;
 };
 
-const fromName = (context, node, valueOf) => {
-  let scope = context.sourceCode.getScope(node);
-  while (scope && !scope.set.get(node.name)?.defs.length) {
-    scope = scope.upper;
-  }
-  if (!scope) {
-    return node.name === "React" ? REACT : undefined;
-  }
-  for (const def of scope.set.get(node.name).defs) {
-    const found = fromDeclaration(def, node.name, valueOf);
-    if (found) {
-      return found;
+// What one declaration of `name` binds it to.
+const fromDeclaration = (def, name, valueOf) => {
+  switch (def.type) {
+    case "ImportBinding": {
+      return fromImport(def);
     }
+    case "Variable": {
+      const { id, init } = def.node;
+      return fromPattern(id, valueOf(init), name, valueOf);
+    }
+    case "Parameter": {
+      for (const p of def.node.params) {
+        const found = fromPattern(p, undefined, name, valueOf);
+        if (found) {
+          return found;
+        }
+      }
+      return;
+    }
+    case "FunctionName":
+    case "ClassName": {
+      return FOREIGN;
+    }
+    default:
   }
 };
 
-// The React value an expression certainly is, followed through the aliases the file declares:
+// The nearest declaration that can be traced decides. One that cannot (`const React =
+// window.React`, a parameter) does not mean "not React": the search goes on outwards, and a
+// `React` nothing accounts for is React.
+const fromName = (context, node, valueOf) => {
+  const { name } = node;
+  let declared = false;
+  for (
+    let scope = context.sourceCode.getScope(node);
+    scope;
+    scope = scope.upper
+  ) {
+    for (const def of scope.set.get(name)?.defs ?? []) {
+      declared = true;
+      const found = fromDeclaration(def, name, valueOf);
+      if (found) {
+        return found;
+      }
+    }
+  }
+  if (name === "React") {
+    return REACT;
+  }
+  // The vendored examples import nothing, so an unbound name is React's export of that name.
+  return declared ? undefined : { from: "react", imported: name };
+};
+
+// The React value an expression is, followed through the aliases the file declares:
 // `const R = React`, `const { useState: s } = React`, `const s = React.useState`. `imported` is
-// the export, "*" for the module itself; undefined when it is not React or cannot be traced.
-// It only ever adds to what reactCallee() reports, so a gap here loses nothing.
+// the export, "*" for the module itself, "" when the value is certainly not React's; undefined
+// when it cannot be traced. It only ever adds to what reactCallee() reports.
 // ponytail: single file and declarations only. A later assignment (`R = React`), a value built
 // by a function or a conditional, and an import from a repo file that re-exports react are not
 // followed; reexports() below reports that last one in the file that does it.
@@ -219,13 +277,19 @@ const trace = (context, node, depth = 0) => {
       keyName(node.property, node.computed)
     );
   }
+  if (FOREIGN_VALUES.has(node.type)) {
+    return FOREIGN;
+  }
   const source =
     node.type === "AwaitExpression"
       ? node.argument.type === "ImportExpression" && node.argument.source
       : node.type === "CallExpression" &&
         node.callee.name === "require" &&
         node.arguments[0];
-  return source && isReactModule(source) ? REACT : undefined;
+  if (source?.type !== "Literal") {
+    return;
+  }
+  return isReactModule(source) ? REACT : FOREIGN;
 };
 
 // The React exports a call may invoke: by name, and through an alias.
