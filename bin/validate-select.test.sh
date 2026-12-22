@@ -555,9 +555,9 @@ PY
   # the job token can read the runs endpoint and gains nothing writable: the workflow keeps
   # contents: read alone, and the quality job's own block (which replaces it) adds actions: read
   perms="$(sed -n '/^permissions:/,/^$/p' "$wf" | grep -vE '^\s*(#|$)')"
-  job_perms="$(sed -n '/^  quality:$/,/^    steps:$/p' "$wf" | grep -vE '^\s*(#|$)')"
+  job_perms="$(sed -n '/^  quality:$/,/^    steps:$/p' "$wf" | grep -vE '^\s*(#|$|runs-on:)')"
   if [ "$perms" = "$(printf '%s\n' 'permissions:' '  contents: read')" ] \
-    && [ "$job_perms" = "$(printf '%s\n' '  quality:' '    runs-on: ubuntu-latest' '    permissions:' '      contents: read' '      actions: read' '    steps:')" ]; then
+    && [ "$job_perms" = "$(printf '%s\n' '  quality:' '    permissions:' '      contents: read' '      actions: read' '    steps:')" ]; then
     ok "$v: workflow grants contents: read; the quality job adds actions: read, nothing else"
   else
     bad "$v: workflow grants contents: read; the quality job adds actions: read, nothing else" \

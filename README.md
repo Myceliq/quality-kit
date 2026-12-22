@@ -398,6 +398,21 @@ Rule ids use **config form**, not diagnostic form: core eslint rules are bare
 Everything except `version` / `profile` / `runner` is repo-owned and survives a
 re-stamp byte-exact.
 
+## Where the stamped job runs
+
+The stamped `quality.yml` runs on `ubuntu-latest` unless the repository variable
+`HEAVY_RUNNER` is `pool`; then it runs on self-hosted runners labelled `self-hosted`
+and `sf-heavy`. The workflow compares the variable and never uses its value as a
+runner name, so unset or any other value means `ubuntu-latest`. Set it only in a
+private repository: a public one would run fork pull requests on your own machine.
+
+Before it installs anything, the job needs these on the runner: `bash`, `git`,
+`python3` (standard library only), `gh` (read only when `deferValidate` lists the
+event), the usual coreutils, `grep`, `sed` and `awk` (mawk is enough), and for the pnpm
+variant a `node` with `corepack`. `setup-node` brings the Node the repo's own steps
+run on. Nothing uses `sudo`, `apt` or Docker; what the repo's own `validate` needs is
+the repo's to check.
+
 ## Rule overrides — how they are enforced
 
 - **Static** (`check-drift.sh <repo>`, toolchain-free, runs before install):
