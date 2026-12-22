@@ -20,6 +20,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Absolute, because it runs from another directory. Not resolved: the .bin link must stay.
+OXLINT = os.path.abspath(os.environ["OXLINT_BIN"])
 PLUGIN = "oxlint-react-rules.mjs"
 RULES = ["no-use-effect", "react19-no-forwardref", "rerender-lazy-state-init"]
 HOOKS = ["useEffect", "useLayoutEffect", "forwardRef", "useContext", "useState"]
@@ -84,7 +86,7 @@ def lint(root, plugin):
     not parse, or the plugin threw."""
     (root / "plugin.mjs").write_text(plugin)
     run = subprocess.run(
-        [os.environ["OXLINT_BIN"], "-c", "c.json", "--disable-nested-config", "-f", "json", "."],
+        [OXLINT, "-c", "c.json", "--disable-nested-config", "-f", "json", "."],
         cwd=root,
         capture_output=True,
         text=True,
@@ -117,6 +119,7 @@ def main():
         config = {
             "jsPlugins": ["./plugin.mjs"],
             "plugins": [],
+            "ignorePatterns": ["plugin.mjs"],
             "categories": {"correctness": "off"},
             "rules": {f"quality-kit/{rule}": "error" for rule in RULES},
         }
