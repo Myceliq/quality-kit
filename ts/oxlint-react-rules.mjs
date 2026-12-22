@@ -172,6 +172,9 @@ const fromModule = (source) => {
 // A name whose value the file does not show is taken at its word: `React`, `useEffect`.
 const byName = (name) => (name === "React" ? "*" : name);
 
+// What a name is where the file does not declare it.
+const fromOutside = (name) => [byName(name), UNKNOWN];
+
 // Reading `key` off each of `values`; `window.React` is React by the same word.
 const member = (values, key) =>
   values.map((value) => {
@@ -181,7 +184,17 @@ const member = (values, key) =>
     return key === "React" ? "*" : UNKNOWN;
   });
 
-// What `node` may be, `names` holding what each name of the file may be.
+// Whether the file declares the name `id` where `id` stands, so that it is not the global one.
+const isDeclared = (context, id) => {
+  let scope = context.sourceCode.getScope(id);
+  while (scope && !scope.set.get(id.name)?.defs.length) {
+    scope = scope.upper;
+  }
+  return Boolean(scope);
+};
+
+// What `node` may be; `names(id)` is what the identifier `id` may be. An unknown value stays
+// UNKNOWN beside its name, so a second name for it is taken at its word too.
 const valuesOf = (node, names) => {
   if (!node) {
     return [UNKNOWN];
@@ -194,7 +207,7 @@ const valuesOf = (node, names) => {
   }
   switch (node.type) {
     case "Identifier": {
-      return [...(names.get(node.name) ?? [byName(node.name)])];
+      return names(node);
     }
     case "MemberExpression": {
       const key = keyName(node.property, node.computed);
@@ -259,21 +272,38 @@ const importBindings = (node) =>
 // What every name of the file may be: the union over all its bindings, wherever they are and
 // whichever runs first. Repeated until nothing is added, so an alias of an alias is followed in
 // any order; the lists only grow and are drawn from the names in the file, so it ends.
-const solve = (bindings) => {
+// Where the file does not declare a name, it is the global one as well: a `const React = {}` in
+// one function says nothing about the React of another.
+const solve = (context, bindings) => {
   const names = new Map(bindings.map(([name]) => [name, new Set()]));
+  const lookup = (id) => {
+    const known = names.get(id.name);
+    if (!known) {
+      return fromOutside(id.name);
+    }
+    return id.exported || isDeclared(context, id)
+      ? [...known]
+      : [...known, ...fromOutside(id.name)];
+  };
   let grew = true;
   while (grew) {
     grew = false;
     for (const [name, value] of bindings) {
       const known = names.get(name);
       const before = known.size;
-      for (const v of value(names)) {
-        known.add(v === UNKNOWN ? byName(name) : v);
+      // In `var React = React ?? {}` the inner React may also be the one from outside the file.
+      const outer = (id) =>
+        id.name === name ? [...known, ...fromOutside(name)] : lookup(id);
+      for (const v of value(outer)) {
+        known.add(v);
+        if (v === UNKNOWN) {
+          known.add(byName(name));
+        }
       }
       grew ||= known.size > before;
     }
   }
-  return names;
+  return lookup;
 };
 
 // What an `export` statement hands on. A caller in another file sees only a repo path, so its
@@ -293,15 +323,19 @@ const exportedValues = (node, names) => {
   return [
     ...node.specifiers.map((s) => s.local),
     ...(node.declaration?.declarations ?? []).flatMap((d) =>
-      patternBindings(d.id).map(([name]) => ({ name, type: "Identifier" }))
+      patternBindings(d.id).map(([name]) => ({
+        exported: true,
+        name,
+        type: "Identifier",
+      }))
     ),
   ].flatMap((n) => valuesOf(n, names));
 };
 
 // Runs `check(names, node)` for every call and export of the file, `names` being the React
-// exports it may be ("*" for react itself). It is a may-analysis with no order and no scopes: a
-// name is a hook if any binding or assignment of it in the file may be one, so another meaning
-// elsewhere never hides a call. The lookup by name stays beside it, so it can only add reports.
+// exports it may be ("*" for react itself). It is a may-analysis that ignores order and scope: a
+// name is a hook if any binding or assignment of it in the file may be one, or if it is the
+// global one there, so another meaning elsewhere never hides a call. The lookup by name stays beside it, so it can only add reports.
 // ponytail: one file, and values that pass through a call, an object or an array are not
 // followed; that needs a program-wide data-flow analysis, not a lint rule.
 const onReact = (context, check) => {
@@ -341,7 +375,7 @@ const onReact = (context, check) => {
       bindings.push(...importBindings(node));
     },
     "Program:exit"() {
-      const names = solve(bindings);
+      const names = solve(context, bindings);
       for (const node of uses) {
         if (node.type === "CallExpression") {
           const called = valuesOf(node.callee, names);

@@ -568,7 +568,8 @@ never edited here.
   `useLayoutEffect` call outside a directory named `effects/`, aliased imports
   and `import * as` namespaces included, and so is any name that some binding or
   assignment in the file may make one of them (`const R = React`,
-  `const e = isBrowser ? useLayoutEffect : useEffect`). A file outside
+  `const e = isBrowser ? useLayoutEffect : useEffect`), except where the value
+  passes through a call, an object or an array. A file outside
   `effects/` that exports one of the two, or the whole of `react`, is reported
   too, since the files importing it cannot be. Its message names the
   alternatives (compute during render, move the code to the event handler,
