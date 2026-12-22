@@ -27,15 +27,22 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 # npm stand-in: `npm run <step> [-- args]` exits with that step's FAKE_*_RC; anything else is
 # recorded and refused, so an unexpected invocation can never read as a pass.
-# FAKE_LINT_IGNORED=1 models oxlint 1.95 handed only lint-ignored paths (#164): without
-# --no-error-on-unmatched-pattern it finds no files to lint and exits 1.
+# FAKE_IGNORED=1 models both tools handed only paths they ignore (#164, #167): without
+# --no-error-on-unmatched-pattern oxfmt exits 2 and oxlint 1. unmatched-pattern.test.sh shows
+# that the pinned tools do so.
 cat >"$T/bin/npm" <<'EOF'
 #!/usr/bin/env bash
 echo "npm $*" >> "$NPM_LOG"
 case "$*" in
-  "run format:check"|"run format:check --"*) exit "${FAKE_FORMAT_RC:-0}" ;;
+  "run format:check"|"run format:check --"*)
+    if [ -n "${FAKE_IGNORED:-}" ]; then
+      case " $* " in *" --no-error-on-unmatched-pattern "*) exit 0 ;; esac
+      echo "Expected at least one target file. All matched files may have been excluded by ignore rules."
+      exit 2
+    fi
+    exit "${FAKE_FORMAT_RC:-0}" ;;
   "run lint"|"run lint --"*)
-    if [ -n "${FAKE_LINT_IGNORED:-}" ]; then
+    if [ -n "${FAKE_IGNORED:-}" ]; then
       case " $* " in *" --no-error-on-unmatched-pattern "*) exit 0 ;; esac
       echo "No files found to lint. Please check your paths and ignore patterns."
       exit 1
@@ -167,7 +174,7 @@ for p in "${PROFILES[@]}"; do
   # #154: one changed file is the only one format-checked and linted; #564: lint asks for errors
   # only (--quiet), errors still fail (rc above).
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST"
-  [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = $'npm run format:check -- src/sum.ts\nnpm run lint -- --quiet --no-error-on-unmatched-pattern src/sum.ts\nnpm run typecheck' ] \
+  [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = $'npm run format:check -- --no-error-on-unmatched-pattern src/sum.ts\nnpm run lint -- --quiet --no-error-on-unmatched-pattern src/sum.ts\nnpm run typecheck' ] \
     && ok "$p: a one-file TS change lints and format-checks only that file" \
     || bad "$p: a one-file TS change lints and format-checks only that file" "rc=$rc npm=$(cat "$NPM_LOG")"
 
@@ -178,12 +185,12 @@ for p in "${PROFILES[@]}"; do
     && ok "$p: the pre-commit hook's staged list scopes the lint" \
     || bad "$p: the pre-commit hook's staged list scopes the lint" "rc=$rc npm=$(cat "$NPM_LOG")"
 
-  # #164: a change whose TS/JS files are all lint-ignored (oxlint's own config) is not refused.
+  # #164, #167: a change whose TS/JS files are all ignored by the tools is not refused.
   fixture R; printf 'export default {};\n' > "$R/oxlint.config.ts"; printf 'export default {};\n' > "$R/oxlint-react-rules.mjs"
-  run_fast "$R" "$FAST" FAKE_LINT_IGNORED=1
-  [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = $'npm run format:check -- oxlint-react-rules.mjs oxlint.config.ts\nnpm run lint -- --quiet --no-error-on-unmatched-pattern oxlint-react-rules.mjs oxlint.config.ts\nnpm run typecheck' ] \
-    && ok "$p: a change touching only lint-ignored TS/JS files passes" \
-    || bad "$p: a change touching only lint-ignored TS/JS files passes" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
+  run_fast "$R" "$FAST" FAKE_IGNORED=1
+  [ "$rc" = 0 ] && [ "$(cat "$NPM_LOG")" = $'npm run format:check -- --no-error-on-unmatched-pattern oxlint-react-rules.mjs oxlint.config.ts\nnpm run lint -- --quiet --no-error-on-unmatched-pattern oxlint-react-rules.mjs oxlint.config.ts\nnpm run typecheck' ] \
+    && ok "$p: a change touching only ignored TS/JS files passes" \
+    || bad "$p: a change touching only ignored TS/JS files passes" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
 
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_VITEST_ZERO=1
   [ "$rc" = 0 ] && has 'No test files found, exiting with code 0' && no_tc \
@@ -228,10 +235,10 @@ for p, validate in want.items():
     s = json.load(open(f"{d}/package-scripts.{p}.json"))
     f = s.get("validate:fast", "")
     fast.add(f)
-    if not f.startswith("bash .quality/run-changed.sh format:check && bash .quality/run-changed.sh lint --quiet --no-error-on-unmatched-pattern && npm run typecheck && { out=$(vitest run --changed 2>&1);"):
-        problems.append(f"{p}: validate:fast must format-check and lint (--quiet --no-error-on-unmatched-pattern) only the changed files, then typecheck (#154, #164)")
-    if f.count("--no-error-on-unmatched-pattern") != 1:
-        problems.append(f"{p}: --no-error-on-unmatched-pattern must occur once, on the lint call only (#164)")
+    if not f.startswith("bash .quality/run-changed.sh format:check --no-error-on-unmatched-pattern && bash .quality/run-changed.sh lint --quiet --no-error-on-unmatched-pattern && npm run typecheck && { out=$(vitest run --changed 2>&1);"):
+        problems.append(f"{p}: validate:fast must format-check and lint (--quiet) only the changed files, both with --no-error-on-unmatched-pattern, then typecheck (#154, #164, #167)")
+    if f.count("--no-error-on-unmatched-pattern") != 2:
+        problems.append(f"{p}: --no-error-on-unmatched-pattern must occur twice, on the format-check and lint calls only (#164, #167)")
     for gone in ("ratchet.sh", "npm run lint -- --quiet &&", "npm run format:check &&"):
         if gone in f:
             problems.append(f"{p}: validate:fast still contains {gone!r} (#154)")

@@ -723,10 +723,10 @@ stamp PR — most of them BLOCK a green stamp.
 - **The ts `validate:fast` format-checks and lints only the changed TS/JS files.**
   It runs `format:check` and `lint --quiet` through `.quality/run-changed.sh`
   (stamped from `bin/run-changed.sh`), which passes the changed TS/JS files to one
-  `npm run <script> -- … <file…>` call and skips it when there are none. The lint
-  call also passes `--no-error-on-unmatched-pattern`, so a change whose changed TS/JS
-  files are all lint-ignored (oxlint's own config, say) is not refused with oxlint's
-  "No files found to lint" (#164); `format:check` does not take it. Changed
+  `npm run <script> -- … <file…>` call and skips it when there are none. Both
+  calls also pass `--no-error-on-unmatched-pattern`, so a change whose changed TS/JS
+  files are all ignored by the tool (oxlint's own config, or a generated `*.gen.ts`
+  for oxfmt) is not refused because no file is left to check (#164, #167). Changed
   means the pre-commit hook's staged list when it hands one over (`QK_STAGED_FILES`),
   otherwise staged, unstaged and untracked files against `HEAD`; a list that cannot
   be computed falls back to the whole repo, never to "nothing changed". It no longer
