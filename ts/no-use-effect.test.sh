@@ -139,6 +139,20 @@ flags|no-use-effect|const React = window.React;\nconst { useEffect: e } = React;
 flags|no-use-effect|import * as R from "react";\nconst Hooks = R;\nfunction C(Hooks = R) { Hooks.useEffect(f); }
 flags|no-use-effect|import * as R from "react";\nconst Hooks = R;\nfunction C(Hooks) { Hooks.useEffect(f); }
 flags|no-use-effect|import * as R from "react";\nfunction C(H = R) { H.useEffect(f); }
+flags|no-use-effect|import * as R from "react";\nfunction C() { var e = () => {}; var e = R.useEffect; e(f); }
+flags|no-use-effect|import * as R from "react";\nfunction C() { var e = R.useEffect; e(f); var e = R.useMemo; }
+flags|no-use-effect|import * as R from "react";\nlet e;\ne = R.useEffect;\ne(f);
+flags|no-use-effect|import * as R from "react";\nlet e = null;\n({ useEffect: e } = R);\ne(f);
+flags|no-use-effect|import * as R from "react";\nlet H = {};\nH ??= R;\nH.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nconst e = client ? R.useMemo : R.useEffect;\ne(f);
+flags|no-use-effect|import * as R from "react";\nconst H = other ?? R;\nH.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nfunction C({ H = R }) { H.useEffect(f); }
+flags|no-use-effect|import * as R from "react";\n(client ? R.useEffect : R.useMemo)(f);
+flags|no-use-effect|const b = a;\nconst a = useEffect;\nb(f);
+flags|no-use-effect|window.React.useEffect(f);
+flags|no-use-effect|import R = require("react");\nR.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nconst Hooks = R;\nfunction C() { const Hooks = { useEffect }; Hooks.useEffect(f); }
+flags|no-use-effect|const useEffect = wrap();\nuseEffect(f);
 flags|no-use-effect|export { useEffect as e } from "react";
 flags|no-use-effect|export { default } from "react";
 flags|no-use-effect|export * from "react";
@@ -156,15 +170,15 @@ allows|no-use-effect|import P from "preact/compat";\nconst React = P;\nReact.use
 allows|no-use-effect|const React = require("preact/compat");\nReact.useEffect(f);
 allows|no-use-effect|function useEffect() {}\nuseEffect(f);
 allows|no-use-effect|export default function useEffect() {}\nuseEffect(f);
-allows|no-use-effect|const useEffect = wrap();\nuseEffect(f);
+allows|no-use-effect|let e = null;\ne = () => {};\ne(f);
 allows|no-use-effect|const a = a;\na(f);
 allows|no-use-effect|import React from "preact/compat";\nfunction C() { React.useEffect(f); }
-allows|no-use-effect|import * as R from "react";\nconst Hooks = R;\nfunction C() { const Hooks = { useEffect }; Hooks.useEffect(f); }
+allows|no-use-effect|const store = make();\nconst { get: g = store.read } = store;\ng(f);
 allows|no-use-effect|function C(api) { api.useEffect(f); }
 allows|no-use-effect|export { useMemo } from "react";\nexport { useEffect } from "./effects/x";
 allows|no-use-effect|import { Children } from "react";\nexport const all = Children;\nexport default <div />;
 CASES
-[ "$N" = 53 ] && ok "every alias case ran" || bad "every alias case ran" "ran $N, want 53"
+[ "$N" = 67 ] && ok "every alias case ran" || bad "every alias case ran" "ran $N, want 67"
 
 only off
 L="armed control: with no-use-effect off the same run exits 0"

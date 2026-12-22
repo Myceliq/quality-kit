@@ -566,8 +566,9 @@ never edited here.
 - The plugin also carries **`quality-kit/no-use-effect`**, which backs no row:
   the `nextjs` profile runs it at error on every `useEffect` or
   `useLayoutEffect` call outside a directory named `effects/`, aliased imports
-  and `import * as` namespaces included, and so are aliases the file declares
-  (`const R = React`, `const { useEffect: e } = React`). A file outside
+  and `import * as` namespaces included, and so is any name that some binding or
+  assignment in the file may make one of them (`const R = React`,
+  `const e = isBrowser ? useLayoutEffect : useEffect`). A file outside
   `effects/` that exports one of the two, or the whole of `react`, is reported
   too, since the files importing it cannot be. Its message names the
   alternatives (compute during render, move the code to the event handler,
