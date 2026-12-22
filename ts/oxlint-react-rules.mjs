@@ -306,17 +306,18 @@ const solve = (context, bindings) => {
   return lookup;
 };
 
-// What an `export` statement hands on. A caller in another file sees only a repo path, so its
-// call cannot be recognised there.
+// What each name an `export` statement hands on may be, one list per name, so that a burn-down
+// counts every added one. A caller in another file sees only a repo path, so its call cannot be
+// recognised there.
 const exportedValues = (node, names) => {
   if (node.type === "ExportAllDeclaration") {
-    return fromModule(node.source);
+    return [fromModule(node.source)];
   }
   if (node.type === "ExportDefaultDeclaration") {
-    return valuesOf(node.declaration, names);
+    return [valuesOf(node.declaration, names)];
   }
   if (node.source) {
-    return node.specifiers.flatMap((s) =>
+    return node.specifiers.map((s) =>
       member(fromModule(node.source), keyName(s.local, false))
     );
   }
@@ -329,10 +330,10 @@ const exportedValues = (node, names) => {
         type: "Identifier",
       }))
     ),
-  ].flatMap((n) => valuesOf(n, names));
+  ].map((n) => valuesOf(n, names));
 };
 
-// Runs `check(names, node)` for every call and export of the file, `names` being the React
+// Runs `check(names, node)` for every call and exported name of the file, `names` being the React
 // exports it may be ("*" for react itself). It is a may-analysis that ignores order and scope: a
 // name is a hook if any binding or assignment of it in the file may be one, or if it is the
 // global one there, so another meaning elsewhere never hides a call. The lookup by name stays beside it, so it can only add reports.
@@ -383,7 +384,9 @@ const onReact = (context, check) => {
           const hooks = called.filter((name) => name !== "*");
           check(new Set([reactCallee(context, node), ...hooks]), node);
         } else {
-          check(new Set(exportedValues(node, names)), node);
+          for (const values of exportedValues(node, names)) {
+            check(new Set(values), node);
+          }
         }
       }
     },

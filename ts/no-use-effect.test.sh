@@ -92,7 +92,7 @@ fi
 # An alias of the imported React is React, however the file spells it (#120 exempted every local
 # binding called `React`, so `const React = R` hid the call), and a file that exports a banned hook
 # hides it from every file importing it. One file per case, linted with only its rule on.
-# want|rule|code, \n for a line break.
+# want|rule|code, \n for a line break. `flags 2` wants two reports: a burn-down counts them.
 N=0
 while IFS='|' read -r want rule code; do
   [ -n "$want" ] || continue
@@ -104,7 +104,7 @@ while IFS='|' read -r want rule code; do
   L="$rule $want: $code"
   if ! grep -qF "on 1 file with 1 rules" <<<"$out"; then
     bad "$L" "oxlint did not lint the file with the rule alone (rc=$rc): ${out//$'\n'/ }"
-  elif [ "$want:$n:$rc" = flags:1:1 ] || [ "$want:$n:$rc" = allows:0:0 ]; then
+  elif [ "$want:$n:$rc" = flags:1:1 ] || [ "$want:$n:$rc" = "flags 2:2:1" ] || [ "$want:$n:$rc" = allows:0:0 ]; then
     ok "$L"
   else
     bad "$L" "rc=$rc, $n report(s): ${out//$'\n'/ }"
@@ -175,6 +175,11 @@ flags|react19-no-forwardref|import * as React from "react";\nconst { forwardRef:
 flags|react19-no-forwardref|export { forwardRef } from "react";
 flags|rerender-lazy-state-init|import * as R from "react";\nconst React = R;\nReact.useState(make());
 flags|rerender-lazy-state-init|import * as React from "react";\nconst { useState: s } = React;\ns(make());
+flags 2|no-use-effect|export { useEffect, useLayoutEffect } from "react";
+flags 2|no-use-effect|export { useEffect, default } from "react";
+flags 2|no-use-effect|import { useEffect, useLayoutEffect } from "react";\nexport { useEffect, useLayoutEffect };
+flags 2|react19-no-forwardref|export { forwardRef, useContext } from "react";
+flags|no-use-effect|export const useIso = c ? useLayoutEffect : useEffect;
 allows|no-use-effect|const React = { useEffect };\nReact.useEffect(f);
 allows|no-use-effect|import P from "preact/compat";\nconst React = P;\nReact.useEffect(f);
 allows|no-use-effect|const React = require("preact/compat");\nReact.useEffect(f);
@@ -192,7 +197,7 @@ allows|no-use-effect|function A() { const useEffect = () => {}; const e = useEff
 allows|no-use-effect|export { useMemo } from "react";\nexport { useEffect } from "./effects/x";
 allows|no-use-effect|import { Children } from "react";\nexport const all = Children;\nexport default <div />;
 CASES
-[ "$N" = 81 ] && ok "every alias case ran" || bad "every alias case ran" "ran $N, want 81"
+[ "$N" = 86 ] && ok "every alias case ran" || bad "every alias case ran" "ran $N, want 86"
 
 only off
 L="armed control: with no-use-effect off the same run exits 0"
