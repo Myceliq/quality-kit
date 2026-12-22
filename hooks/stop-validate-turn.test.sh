@@ -240,6 +240,7 @@ subprocess.Popen.__init__ = init
 if os.environ.get("SIGNAL_AT_KILL"):
     killpg = os.killpg
     def killpg_then_signal(*a):
+        os.killpg = killpg  # once
         killpg(*a)
         os.kill(os.getpid(), signal.SIGTERM)
     os.killpg = killpg_then_signal
