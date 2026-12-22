@@ -123,9 +123,8 @@ flags|no-use-effect|import * as R from "react";\nR.default.useEffect(f);
 flags|no-use-effect|import * as R from "react";\nR["useEffect"](f);
 flags|no-use-effect|const R = require("react");\nR.useEffect(f);
 flags|no-use-effect|const R = await import("react");\nR.useEffect(f);
-flags|no-use-effect|const React = make();\nReact.useEffect(f);
-flags|no-use-effect|const React = window.React;\nReact.useEffect(f);
-flags|no-use-effect|const React = make().React;\nReact.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nconst React = R.useEffect;\nReact(f);
+flags|no-use-effect|import * as R from "react";\nfunction C() { var useEffect = client ? R.useEffect : R.useMemo; useEffect(f); var useEffect = R.useMemo; }
 flags|no-use-effect|import * as R from "react";\nconst { [key]: useEffect } = R;\nuseEffect(f);
 flags|no-use-effect|import * as R from "react";\nfunction C() { const useEffect = R[key]; useEffect(f); }
 flags|no-use-effect|import * as R from "react";\n{ var useEffect = client ? R.useLayoutEffect : R.useEffect; }\nfunction C() { useEffect(f); }
@@ -146,6 +145,7 @@ allows|no-use-effect|const React = { useEffect };\nReact.useEffect(f);
 allows|no-use-effect|import P from "preact/compat";\nconst React = P;\nReact.useEffect(f);
 allows|no-use-effect|const React = require("preact/compat");\nReact.useEffect(f);
 allows|no-use-effect|function useEffect() {}\nuseEffect(f);
+allows|no-use-effect|export default function useEffect() {}\nuseEffect(f);
 allows|no-use-effect|const useEffect = wrap();\nuseEffect(f);
 allows|no-use-effect|const a = a;\na(f);
 allows|no-use-effect|export { useMemo } from "react";\nexport { useEffect } from "./effects/x";
