@@ -64,6 +64,16 @@ R="$(fresh)"; echo "// weakened" >> "$R/oxlint.config.ts"
 out="$(run "$R" || true)"
 echo "$out" | grep -q "DRIFT.*oxlint.config.ts" && ok "edited stamped file caught" || bad "edited stamped file caught" "$out"
 
+# The stamped lint and format configs ignore .quality-kit-src/, where CI checks the kit out, so a
+# file the repo itself commits there would be checked by nothing. The same bytes untracked are that
+# checkout, and are not a finding.
+R="$(fresh)"; mkdir "$R/.quality-kit-src"; printf 'export const x = {a:1}\n' > "$R/.quality-kit-src/extra.ts"
+run "$R" >/dev/null && ok "an untracked .quality-kit-src checkout is not drift" || bad "an untracked .quality-kit-src checkout is not drift" "$(run "$R" || true)"
+git -C "$R" add -f .quality-kit-src/extra.ts
+rc=0; out="$(run "$R")" || rc=$?
+[ "$rc" != 0 ] && echo "$out" | grep -q "DRIFT: .quality-kit-src/ has committed files (.quality-kit-src/extra.ts)" \
+  && ok "a committed file under .quality-kit-src is drift" || bad "a committed file under .quality-kit-src is drift" "rc=$rc $out"
+
 # the nextjs config loads the kit's custom React rules from this stamped file
 R="$(fresh)"; printf 'x' >> "$R/oxlint-react-rules.mjs"
 rc=0; out="$(run "$R")" || rc=$?
