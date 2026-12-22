@@ -457,7 +457,7 @@ CASES
   # The foreign and alias fixtures must fail with the binding check removed (the
   # old `React` name test only), so they prove the check and not just the rule;
   # the global fixture is flagged either way.
-  sed 's/isReactImport(context, callee.object.name)/callee.object.name === "React"/' \
+  sed 's/const b = resolve(context, call.callee);/const o = call.callee.object, b = o?.name === "React" ? { from: "react", imported: call.callee.property.name } : undefined;/' \
     "$W/oxlint-react-rules.mjs" >"$W/oxlint-react-rules-unchecked.mjs"
   unchecked_bad="$(react_member_cases oxlint-react-rules-unchecked.mjs | grep -c '^bad|' || true)"
   if [ "$unchecked_bad" = 2 ]; then

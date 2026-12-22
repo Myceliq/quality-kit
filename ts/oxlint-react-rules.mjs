@@ -35,72 +35,236 @@ const report = (context, node, id, text) => {
   context.report({ message: `${text} (${PLUGIN}/${id})`, node });
 };
 
-// How the top level of this file binds `name`: `{ from, imported }` for an import
-// (`imported` is "*" for a namespace or default import), `{ from: "" }` for a local
-// function or variable declaration, undefined when nothing binds it.
-// ponytail: top-level bindings only; use context.sourceCode.getScope for shadowing.
-const binding = (context, name) => {
-  for (const statement of context.sourceCode.ast.body) {
-    let node = statement;
-    if (node.type === "ExportNamedDeclaration" && node.declaration) {
-      node = node.declaration;
-    }
-    if (node.type === "ImportDeclaration") {
-      const s = node.specifiers.find((x) => x.local.name === name);
-      if (s) {
-        const imported =
-          s.type === "ImportSpecifier"
-            ? (s.imported.name ?? s.imported.value)
-            : "*";
-        // `{ default as R }` is the default import spelled out.
-        return {
-          from: node.source.value,
-          imported: imported === "default" ? "*" : imported,
-        };
-      }
-    } else if (
-      (node.type === "FunctionDeclaration" && node.id?.name === name) ||
-      (node.type === "VariableDeclaration" &&
-        node.declarations.some(
-          (d) => d.id.type === "Identifier" && d.id.name === name
-        ))
-    ) {
-      return { from: "" };
+const REACT = { from: "react", imported: "*" };
+const FOREIGN = { from: "", imported: "" };
+const isNamespace = (b) => b?.from === "react" && b.imported === "*";
+// TypeScript wrappers that change a value's type and not the value.
+const TYPE_WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+]);
+// Initializers that are certainly not React, whatever they hold.
+const FOREIGN_VALUES = new Set([
+  "ArrowFunctionExpression",
+  "ClassExpression",
+  "FunctionExpression",
+  "Literal",
+  "ObjectExpression",
+]);
+
+// The name a member access or a destructured property reads: `a.b`, `a["b"]`, `{ b: c }`.
+const keyName = (key, computed) => {
+  if (key.type === "Literal") {
+    return String(key.value);
+  }
+  return computed || key.type !== "Identifier" ? "" : key.name;
+};
+
+// What reading `key` off `b` gives: an export of react, or react again for `default`.
+const member = (b, key) => {
+  if (!isNamespace(b)) {
+    return FOREIGN;
+  }
+  return key === "default" ? REACT : { from: "react", imported: key };
+};
+
+// What `const <pattern> = <value>` binds `name` to; undefined when the pattern does not bind it.
+const fromPattern = (pattern, value, name) => {
+  if (pattern.type === "Identifier") {
+    return pattern.name === name ? value : undefined;
+  }
+  if (pattern.type === "AssignmentPattern") {
+    return fromPattern(pattern.left, value, name);
+  }
+  if (pattern.type !== "ObjectPattern") {
+    return;
+  }
+  for (const p of pattern.properties) {
+    const found =
+      p.type === "RestElement"
+        ? fromPattern(p.argument, value, name)
+        : fromPattern(p.value, member(value, keyName(p.key, p.computed)), name);
+    if (found) {
+      return found;
     }
   }
 };
 
-// Whether `name` is bound at the top level to a namespace or default import of "react".
-const isReactImport = (context, name) => {
-  const b = binding(context, name);
-  return b?.from === "react" && b.imported === "*";
+const isReactModule = (source) =>
+  source?.type === "Literal" && source.value === "react";
+
+// The variables called `name` that `node` sees, innermost scope first.
+const variables = (context, node, name) => {
+  const found = [];
+  for (
+    let scope = context.sourceCode.getScope(node);
+    scope;
+    scope = scope.upper
+  ) {
+    const variable = scope.set.get(name);
+    if (variable?.defs.length > 0) {
+      found.push({
+        def: variable.defs[0],
+        top: !scope.upper || scope.type === "module",
+      });
+    }
+  }
+  return found;
+};
+
+const importBinding = ({ node, parent }) => {
+  if (node.type === "TSImportEqualsDeclaration") {
+    return isReactModule(node.moduleReference?.expression) ? REACT : FOREIGN;
+  }
+  const imported =
+    node.type === "ImportSpecifier"
+      ? (node.imported.name ?? node.imported.value)
+      : "*";
+  // `{ default as R }` is the default import spelled out.
+  return {
+    from: parent.source.value,
+    imported: imported === "default" ? "*" : imported,
+  };
+};
+
+// What one declaration of `name` makes it (`b`), and whether it stops the lookup when that is not
+// React (`exempts`). `valueOf` resolves an initializer.
+const declaration = ({ def, top }, name, valueOf) => {
+  if (def.type === "ImportBinding") {
+    return { b: importBinding(def), exempts: top };
+  }
+  if (def.type !== "Variable") {
+    return { b: FOREIGN, exempts: top && def.type === "FunctionName" };
+  }
+  const { id, init } = def.node;
+  const b = fromPattern(id, valueOf(init), name);
+  // An untraceable `React` is still taken for React (#120 exempts a foreign one); any
+  // other name the file declares at its top level is the file's own.
+  const known = b !== undefined || name !== "React";
+  return { b, exempts: top && id.type === "Identifier" && known };
+};
+
+const resolveName = (context, node, valueOf) => {
+  const { name } = node;
+  for (const variable of variables(context, node, name)) {
+    const { b, exempts } = declaration(variable, name, valueOf);
+    if (b?.from === "react") {
+      return b;
+    }
+    if (exempts) {
+      return FOREIGN;
+    }
+  }
+  return name === "React" ? REACT : { from: "react", imported: name };
+};
+
+// What an identifier or expression is: `{ from, imported }`, where `from` is the module and
+// `imported` the export ("*" for the module itself, by namespace or default import), and
+// `from: ""` for a value that is not React's. undefined means it cannot be traced.
+// A name counts as React's unless the file itself binds it to something else (the vendored
+// examples import nothing), and an alias is followed to what it was assigned: `const R = React`,
+// `const { useState: s } = React`, `const s = React.useState`.
+// ponytail: single file and declarations only. A later assignment (`R = React`), a value built
+// by a function or a conditional, and an import from a repo file that re-exports react are not
+// followed; reexports() below reports that last one in the file that does it.
+const resolve = (context, node, depth = 0) => {
+  if (!node || depth > 20) {
+    return;
+  }
+  if (TYPE_WRAPPERS.has(node.type)) {
+    return resolve(context, node.expression, depth + 1);
+  }
+  if (node.type === "MemberExpression") {
+    return member(
+      resolve(context, node.object, depth + 1),
+      keyName(node.property, node.computed)
+    );
+  }
+  if (node.type === "CallExpression") {
+    const [source] = node.arguments;
+    if (node.callee.name !== "require" || source?.type !== "Literal") {
+      return;
+    }
+    return isReactModule(source) ? REACT : FOREIGN;
+  }
+  if (node.type === "AwaitExpression") {
+    const { argument } = node;
+    return argument.type === "ImportExpression" &&
+      isReactModule(argument.source)
+      ? REACT
+      : undefined;
+  }
+  if (node.type !== "Identifier") {
+    return FOREIGN_VALUES.has(node.type) ? FOREIGN : undefined;
+  }
+  return resolveName(context, node, (init) =>
+    resolve(context, init, depth + 1)
+  );
 };
 
 // The React export a call to `f(...)` or `ns.f(...)` invokes; "" for any other callee.
-// An unqualified name counts as React's unless the file binds it to an import from
-// another module or declares it locally (the vendored examples import nothing), and
-// a name imported from "react" under an alias resolves to the export it aliases. A
-// qualified call counts when its object is an unbound global `React` or a namespace
-// or default import of "react" (#120: `const React = { useState }` is not React).
 const reactCallee = (context, call) => {
-  const { callee } = call;
-  if (callee.type === "Identifier") {
-    const b = binding(context, callee.name);
-    if (!b) {
-      return callee.name;
+  const b = resolve(context, call.callee);
+  return b?.from === "react" && b.imported !== "*" ? b.imported : "";
+};
+
+// The names a declaration's pattern binds.
+const patternNames = (pattern) => {
+  if (pattern?.type === "Identifier") {
+    return [pattern];
+  }
+  if (pattern?.type === "AssignmentPattern") {
+    return patternNames(pattern.left);
+  }
+  return pattern?.type === "ObjectPattern"
+    ? pattern.properties.flatMap((p) => patternNames(p.argument ?? p.value))
+    : [];
+};
+
+// The React exports an `export` statement hands on, "*" for the whole module. A caller in
+// another file sees only a repo path, so its call cannot be recognised there.
+const reexports = (context, node) => {
+  if (node.source) {
+    if (!isReactModule(node.source)) {
+      return [];
     }
-    return b.from === "react" && b.imported !== "*" ? b.imported : "";
+    return node.type === "ExportAllDeclaration"
+      ? ["*"]
+      : node.specifiers.map((s) =>
+          keyName(s.local, false).replace(/^default$/u, "*")
+        );
   }
-  if (
-    callee.type === "MemberExpression" &&
-    !callee.computed &&
-    callee.object.type === "Identifier" &&
-    ((callee.object.name === "React" && !binding(context, "React")) ||
-      isReactImport(context, callee.object.name))
-  ) {
-    return callee.property.name;
-  }
-  return "";
+  const exported =
+    node.type === "ExportDefaultDeclaration"
+      ? [node.declaration]
+      : [
+          ...(node.specifiers ?? []).map((s) => s.local),
+          ...(node.declaration?.declarations ?? []).flatMap((d) =>
+            patternNames(d.id)
+          ),
+        ];
+  return exported.flatMap((e) => {
+    const b = resolve(context, e);
+    return b?.from === "react" ? [b.imported] : [];
+  });
+};
+
+// Runs `check(name, node)` on every React export this file calls or exports.
+const onReact = (context, check) => {
+  const onExport = (node) => {
+    for (const name of new Set(reexports(context, node))) {
+      check(name, node);
+    }
+  };
+  return {
+    CallExpression: (node) => check(reactCallee(context, node), node),
+    ExportAllDeclaration: onExport,
+    ExportDefaultDeclaration: onExport,
+    ExportNamedDeclaration: onExport,
+  };
 };
 
 // The method name `m` of a call to `x.m(...)`; "" for any other callee.
@@ -213,43 +377,44 @@ const rules = {
       if (EFFECTS_DIR.test(path.relative(ROOT, context.filename))) {
         return {};
       }
-      return {
-        CallExpression(node) {
-          const name = reactCallee(context, node);
-          if (EFFECT_HOOKS.has(name)) {
-            report(
-              context,
-              node,
-              "no-use-effect",
-              `${name} is off-limits outside an effects/ directory: it is usually derived state (compute it during render), an event handler (move the code there) or data fetching (use a server component or route). A real subscription to an external system goes in effects/ as a named hook with its own test.`
-            );
-          }
-        },
-      };
+      return onReact(context, (name, node) => {
+        if (EFFECT_HOOKS.has(name)) {
+          report(
+            context,
+            node,
+            "no-use-effect",
+            `${name} is off-limits outside an effects/ directory: it is usually derived state (compute it during render), an event handler (move the code there) or data fetching (use a server component or route). A real subscription to an external system goes in effects/ as a named hook with its own test.`
+          );
+        } else if (name === "*") {
+          report(
+            context,
+            node,
+            "no-use-effect",
+            "Exporting the whole of react from a repo file hides useEffect from this rule in every file that imports it; import from react where it is used."
+          );
+        }
+      });
     },
   },
   "react19-no-forwardref": {
     create(context) {
-      return {
-        CallExpression(node) {
-          const name = reactCallee(context, node);
-          if (name === "forwardRef") {
-            report(
-              context,
-              node,
-              "react19-no-forwardref",
-              "React 19 passes ref as a regular prop; take ref from props instead of wrapping the component in forwardRef()"
-            );
-          } else if (name === "useContext") {
-            report(
-              context,
-              node,
-              "react19-no-forwardref",
-              "React 19's use() replaces useContext()"
-            );
-          }
-        },
-      };
+      return onReact(context, (name, node) => {
+        if (name === "forwardRef") {
+          report(
+            context,
+            node,
+            "react19-no-forwardref",
+            "React 19 passes ref as a regular prop; take ref from props instead of wrapping the component in forwardRef()"
+          );
+        } else if (name === "useContext") {
+          report(
+            context,
+            node,
+            "react19-no-forwardref",
+            "React 19's use() replaces useContext()"
+          );
+        }
+      });
     },
   },
   "rerender-lazy-state-init": {

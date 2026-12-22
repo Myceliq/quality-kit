@@ -89,6 +89,64 @@ else
   bad "$L" "rc=$rc ${out//$'\n'/ }"
 fi
 
+# An alias of the imported React is React, however the file spells it (#120 exempted every local
+# binding called `React`, so `const React = R` hid the call), and a file that exports a banned hook
+# hides it from every file importing it. One file per case, linted with only its rule on.
+# want|rule|code, \n for a line break.
+N=0
+while IFS='|' read -r want rule code; do
+  [ -n "$want" ] || continue
+  N=$((N + 1))
+  printf '%b\n' "$code" >"$W/alias-$N.tsx"
+  printf '{"jsPlugins":["./oxlint-react-rules.mjs"],"plugins":[],"categories":{"correctness":"off"},"rules":{"quality-kit/%s":"error"}}\n' "$rule" >"$W/alias.json"
+  rc=0; out="$(cd "$W" && "$OXLINT" --format default -c alias.json "alias-$N.tsx" 2>&1)" || rc=$?
+  n="$(grep -cF "quality-kit/$rule" <<<"$out" || true)"
+  L="$rule $want: $code"
+  if ! grep -qF "on 1 file with 1 rules" <<<"$out"; then
+    bad "$L" "oxlint did not lint the file with the rule alone (rc=$rc): ${out//$'\n'/ }"
+  elif [ "$want:$n:$rc" = flags:1:1 ] || [ "$want:$n:$rc" = allows:0:0 ]; then
+    ok "$L"
+  else
+    bad "$L" "rc=$rc, $n report(s): ${out//$'\n'/ }"
+  fi
+done <<'CASES'
+flags|no-use-effect|import * as R from "react";\nconst React = R;\nReact.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nconst R = React;\nR.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nconst A = React;\nconst B = A;\nB.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nconst R = React as any;\nR.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nconst { useEffect: e } = React;\ne(f);
+flags|no-use-effect|import * as React from "react";\nconst { ...R } = React;\nR.useEffect(f);
+flags|no-use-effect|import * as React from "react";\nfunction C() { const { useEffect: e } = React; e(f); }
+flags|no-use-effect|import * as React from "react";\nconst e = React.useEffect;\ne(f);
+flags|no-use-effect|import { useEffect } from "react";\nconst e = useEffect;\ne(f);
+flags|no-use-effect|import * as R from "react";\nR.default.useEffect(f);
+flags|no-use-effect|import * as R from "react";\nR["useEffect"](f);
+flags|no-use-effect|const R = require("react");\nR.useEffect(f);
+flags|no-use-effect|const R = await import("react");\nR.useEffect(f);
+flags|no-use-effect|const React = make();\nReact.useEffect(f);
+flags|no-use-effect|export { useEffect as e } from "react";
+flags|no-use-effect|export { default } from "react";
+flags|no-use-effect|export * from "react";
+flags|no-use-effect|import { useEffect } from "react";\nexport { useEffect as e };
+flags|no-use-effect|import * as React from "react";\nexport const e = React.useEffect;
+flags|no-use-effect|import * as React from "react";\nexport const { useEffect: e } = React;
+flags|no-use-effect|import { useEffect } from "react";\nexport default useEffect;
+flags|react19-no-forwardref|import * as R from "react";\nconst React = R;\nReact.useContext(X);
+flags|react19-no-forwardref|import * as React from "react";\nconst { forwardRef: fr } = React;\nfr(C);
+flags|react19-no-forwardref|export { forwardRef } from "react";
+flags|rerender-lazy-state-init|import * as R from "react";\nconst React = R;\nReact.useState(make());
+flags|rerender-lazy-state-init|import * as React from "react";\nconst { useState: s } = React;\ns(make());
+allows|no-use-effect|const React = { useEffect };\nReact.useEffect(f);
+allows|no-use-effect|import P from "preact/compat";\nconst React = P;\nReact.useEffect(f);
+allows|no-use-effect|const React = require("preact/compat");\nReact.useEffect(f);
+allows|no-use-effect|function useEffect() {}\nuseEffect(f);
+allows|no-use-effect|const useEffect = wrap();\nuseEffect(f);
+allows|no-use-effect|const a = a;\na(f);
+allows|no-use-effect|export { useMemo } from "react";\nexport { useEffect } from "./effects/x";
+allows|no-use-effect|import { Children } from "react";\nexport const all = Children;\nexport default <div />;
+CASES
+[ "$N" = 34 ] && ok "every alias case ran" || bad "every alias case ran" "ran $N, want 34"
+
 only off
 L="armed control: with no-use-effect off the same run exits 0"
 if [ "$rc" = 0 ] && grep -qF "on 4 files" <<<"$out"; then ok "$L"; else bad "$L" "rc=$rc ${out//$'\n'/ }"; fi
