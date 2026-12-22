@@ -203,25 +203,38 @@ except BlockingIOError:
     # Exit 124 means the deadline expired; the run's own 124 is reported as 1 (still red, output
     # kept). The deadline covers the run's output too: the wrapper reads it to EOF itself, so a
     # descendant left holding the pipe after the runner exits is an overrun, not a hang of `$(...)`.
+    # A signal to this hook's process group does not reach the run in its own session, so the wrapper
+    # ends the run on it the way the deadline does (#208). A signal to this shell alone reaches
+    # neither: the run then keeps its deadline, and the project lock through the `$(...)` subshell.
     out="$(python3 -c '
 import os, signal, subprocess, sys
+p, got, signals = None, [], (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+def end(status):
+    # Further signals are ignored from here: each would start the 2s of grace again.
+    for s in signals: signal.signal(s, signal.SIG_IGN)
+    # TERM, at most 2s of grace, then KILL the whole group whether or not the leader has gone:
+    # a descendant that ignores TERM must not outlive the hook. The pipe is not drained again.
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+        try: p.wait(timeout=2)
+        except subprocess.TimeoutExpired: pass
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError: pass
+    os._exit(status)
+def on_signal(num, _):
+    # Ends the run here, whatever it interrupts: raising could be lost in another handler. While
+    # the run is being started there is no group to end yet; the check after the start does it.
+    got.append(num)
+    if p: end(128 + num)
+for s in signals:
+    if signal.getsignal(s) != signal.SIG_IGN: signal.signal(s, on_signal)
 p = subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                      start_new_session=True)
+if got: end(128 + got[0])
 try:
     data, _ = p.communicate(timeout=int(sys.argv[1]))
 except subprocess.TimeoutExpired:
-    # TERM, at most 2s of grace, then KILL the whole group whether or not the leader has gone:
-    # a descendant that ignores TERM must not outlive the hook. The pipe is not drained again.
-    for sig, grace in ((signal.SIGTERM, 2), (signal.SIGKILL, None)):
-        try:
-            os.killpg(p.pid, sig)
-        except ProcessLookupError:
-            break
-        try:
-            p.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            pass
-    sys.exit(124)
+    end(124)
 sys.stdout.buffer.write(data)
 rc = p.returncode
 sys.exit(128 - rc if rc < 0 else (1 if rc == 124 else rc))
