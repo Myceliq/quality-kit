@@ -1,7 +1,7 @@
 # quality-kit
 
 Fleet validation standard. Stamp it into a repo with
-`bin/stamp.sh <repo> --profile <nextjs|vite|node|python>`; the repo's CI runs
+`bin/stamp.sh <repo> --profile <nextjs|vite|node|python|go>`; the repo's CI runs
 `bin/check-drift.sh` against this kit at the repo's pinned version tag
 (`quality-kit-v<VERSION>`), then runs the repo's own `validate`.
 
@@ -173,8 +173,18 @@ nothing, so a red tree is validated again on every turn end (until the one-round
 fingerprint cannot be computed, the gate runs as before. At most one turn-end
 validate runs per project at a time: a hook that finds another one holding the
 project's lock (`flock` on `quality-kit-validate.lock` in the git common dir)
-exits 0 with one stderr line and records nothing, so that tree validates on its
-next turn.
+does not wait for it: it exits 2 on the busy lock, telling the agent to run
+validate:fast itself because this tree went unvalidated, and records nothing.
+Like a red run, it is released after one blocked round (`stop_hook_active`).
+The run itself is bounded: `QK_STOP_BUDGET` seconds from the hook's start
+(default 105, at most 110; with the kill's 2 s grace that stays under the Stop
+hook's 120 s timeout). A run still going at the deadline gets TERM, then KILL for
+its whole process group after at most 2 s, and the hook **blocks the turn**
+(exit 2), saying the tree went unvalidated. A Stop hook the runtime kills at its
+timeout would end the turn unvalidated instead (kit#174). Like a red run, an
+overrun is released after one blocked round. TERM, INT or HUP to the hook's
+process group ends the run the same way (#208). Sent to the hook's shell alone, it does not
+reach the run, which then keeps the project lock and ends at the deadline.
 
 ## The Codex turn-end gate (`hooks/codex-stop.sh`)
 
@@ -315,6 +325,55 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   default-everything sweep — sweeping the whole tree would silently count
   vendored/generated code. Not wired into stamped CI in v1; run it as an
   explicit CI step or locally.
+- `unitSelection.mergeGroup` — optional, TS profiles. `"select"` (the default
+  when absent) keeps merge-queue runs on `vitest run --changed <base>`, as pull
+  requests are; `"full"` runs the full unit suite on every merge-queue run.
+  Pull requests always select. Any other value, or a file that cannot be read
+  as one of these (not JSON, not an object, `unitSelection` not an object),
+  fails closed to the full suite on merge-queue runs.
+- `deferValidate` — optional, opt-in, never generated, TS profiles. A list of
+  event names, of which `"pull_request"` and `"push"` have an effect, e.g.
+  `["pull_request", "push"]`. On a listed event the `Quality` workflow skips its
+  `Kit self-test` and `Validate` steps and runs a step named
+  `Validate deferred to the merge queue` instead, when the merge queue covers the
+  change. Each event has its own condition:
+  - `pull_request`: a merge queue is active on the pull request's base branch
+    AND the base is `main`, the branch whose pushes this workflow also runs on.
+    The queue is read live from the rules API with the job's token. This assumes
+    the change will merge through the queue, whose run validates it. A pull
+    request that later bypasses the queue is validated by its push run (below),
+    and the push trigger covers only `main`, so a pull request into any other
+    branch never defers: bypassing the queue there would land it with no
+    `Quality` run at all.
+  - `push`: this exact commit already carries merge-queue runs of the `Quality`
+    workflow, at least one, every one completed with conclusion success. That is
+    evidence the queue validated the commit, since a merge-queue run never
+    defers. A commit that reached the branch without the queue (a ruleset bypass
+    actor pushing or merging directly) has no such run and runs `Validate`.
+
+  Absent (the default), empty, or any value that is not a list changes nothing.
+  It fails closed to running `Validate`: a `.quality-kit.json` that is not a JSON
+  object, an API read that is refused, fails or cannot be parsed, a base other
+  than `main`, a base with no `merge_queue` rule, and a pushed commit with no
+  merge-queue run, or any
+  run not completed/success, all mean no deferral, and such a run runs both the
+  kit self-test and `Validate`. The drift gate, install and burn-down ratchet
+  still run on every event. The kit self-test is most of a deferred run's time and
+  its result changes only when the kit pin or the runner image changes; on a
+  deferred run the drift gate and ratchet run without that run's self-test
+  vouching for them, and the merge queue's run, which never defers, is what proves
+  the kit's gates work on this runner, on every change before it merges. Use it
+  when the queue's run makes the pull-request and push runs repeat work.
+  Deferring `push` removes the only CI run of the full unit suite: pull requests
+  and merge-queue runs select tests with `--changed` unless
+  `unitSelection.mergeGroup` is `"full"`. A repo that lists `push` should
+  therefore set `unitSelection.mergeGroup` to `"full"`, which makes the queue's
+  run the full-suite run, unless it accepts selected tests as its only CI run.
+  The kit does not enforce this.
+  The stamped TS workflow's `quality` job grants `actions: read` (read-only,
+  beside `contents: read`) for the push check, so a repo gains that permission on
+  re-stamp whether or not it opts in: the drift gate byte-compares the stamped
+  workflow with the kit's template, so it cannot depend on `.quality-kit.json`.
 - `testQuarantine` — optional, never generated:
   `{"command": "<shell>", "entries": [{"test": "<classname>::<name>", "expires": "YYYY-MM-DD", "reason": "..."}]}`.
   The static drift pass enforces the shape: a non-empty `command`, a real
@@ -341,6 +400,28 @@ Rule ids use **config form**, not diagnostic form: core eslint rules are bare
 Everything except `version` / `profile` / `runner` is repo-owned and survives a
 re-stamp byte-exact.
 
+## Where the stamped job runs
+
+The stamped `quality.yml` runs on `ubuntu-latest` unless the Actions variable
+`HEAVY_RUNNER` (the repository's own, or one inherited from the organisation) is
+`pool`; then it runs on self-hosted runners labelled `self-hosted` and `sf-heavy`.
+The workflow compares the variable and never uses its value as a runner name, so
+unset or any other value means `ubuntu-latest`. A public repository and a pull
+request from a fork always run on `ubuntu-latest`, whatever the variable says: the
+job runs the change's own code, which must not reach your own machine.
+
+The expression reads `github.event.repository.private`. Real payloads of all three
+triggers (`pull_request`, `push`, `merge_group`) carry it, and so do those of
+`schedule`, which the workflow does not use; the ones read were public repositories'
+(2026-12). An event without the field runs on `ubuntu-latest`.
+
+Before it installs anything, the job needs these on the runner: `bash`, `git`,
+`python3` (standard library only), `gh` (read only when `deferValidate` lists the
+event), the usual coreutils, `grep`, `sed` and `awk` (mawk is enough), and for the pnpm
+variant a `node` with `corepack`. `setup-node` brings the Node the repo's own steps
+run on. Nothing uses `sudo`, `apt` or Docker; what the repo's own `validate` needs is
+the repo's to check.
+
 ## Rule overrides — how they are enforced
 
 - **Static** (`check-drift.sh <repo>`, toolchain-free, runs before install):
@@ -365,7 +446,7 @@ re-stamp byte-exact.
 `bin/sql-check.sh` checks Postgres / Supabase migrations. It is **not wired into
 `stamp.sh`, `check-drift.sh` or a stamped CI workflow yet**; run it by hand until
 that lands. SQL is an add-on to a repo's one profile (a `.sql` file lives inside a
-nextjs, vite, node or python repo), not a fifth profile.
+nextjs, vite, node, python or go repo), not a sixth profile.
 
     SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh --changed origin/main
     SQUAWK_BIN=<squawk 2.74.0> bin/sql-check.sh path/to/001_x.sql ...
@@ -487,7 +568,12 @@ never edited here.
 - The plugin also carries **`quality-kit/no-use-effect`**, which backs no row:
   the `nextjs` profile runs it at error on every `useEffect` or
   `useLayoutEffect` call outside a directory named `effects/`, aliased imports
-  and `import * as` namespaces included, and its message names the
+  and `import * as` namespaces included, and so is any name that some binding or
+  assignment in the file may make one of them (`const R = React`,
+  `const e = isBrowser ? useLayoutEffect : useEffect`), except where the value
+  passes through a call, an object or an array. A file outside
+  `effects/` that exports one of the two, or the whole of `react`, is reported
+  too, since the files importing it cannot be. Its message names the
   alternatives (compute during render, move the code to the event handler,
   fetch in a server component or route). A real subscription to an external
   system goes in `effects/` as a named hook. The exemption is anchored at the
@@ -505,6 +591,9 @@ never edited here.
   `ts/oxlint.config.nextjs.ts` (oxlint's own `--print-config`, and for the
   plugin rules, which `--print-config` omits, the severity oxlint reports for
   them).
+- **`ts/react-rules-fuzz.py`** lints random programs with a released plugin and with this
+  checkout's, and fails when a report is lost. Run it by hand after changing how the plugin
+  resolves names; CI has no tags to read the released plugin from.
 - **`ts/react-rules.test.sh`** also lints each custom rule's vendored incorrect and correct examples:
   every incorrect example must fail with that rule and every correct one pass.
 
@@ -644,7 +733,10 @@ stamp PR — most of them BLOCK a green stamp.
 - **The ts `validate:fast` format-checks and lints only the changed TS/JS files.**
   It runs `format:check` and `lint --quiet` through `.quality/run-changed.sh`
   (stamped from `bin/run-changed.sh`), which passes the changed TS/JS files to one
-  `npm run <script> -- … <file…>` call and skips it when there are none. Changed
+  `npm run <script> -- … <file…>` call and skips it when there are none. Both
+  calls also pass `--no-error-on-unmatched-pattern`, so a change whose changed TS/JS
+  files are all ignored by the tool (oxlint's own config, or a generated `*.gen.ts`
+  for oxfmt) is not refused because no file is left to check (#164, #167). Changed
   means the pre-commit hook's staged list when it hands one over (`QK_STAGED_FILES`),
   otherwise staged, unstaged and untracked files against `HEAD`; a list that cannot
   be computed falls back to the whole repo, never to "nothing changed". It no longer
@@ -669,9 +761,14 @@ stamp PR — most of them BLOCK a green stamp.
   `fileParallelism: false`) and omits the flag when that is 1. A probe that
   cannot run falls back to the flag. There is no `--minWorkers`: Vitest 4 (the
   kit's pin) rejects it as an unknown option and exits before running a test.
-- **A stamped repo must have at least one test file, and the drift gate enforces
-  it.** `test:unit` is in the canonical `validate` chain, and both runners treat
-  an empty collection as a failure — `vitest run` exits 1, `pytest` exits 5 and
+- **Nothing may be committed under `.quality-kit-src/`, in any profile.** In the
+  TypeScript profiles the stamped `quality.yml` checks the kit out there and the
+  stamped lint and format configs ignore it, so a committed file would be checked
+  by neither. The drift gate refuses it; the untracked CI checkout is fine.
+- **A stamped ts or python repo must have at least one test file, and the drift
+  gate enforces it.** (The go profile is exempt: `go test ./...` passes on a
+  module with no test file.) `test:unit` is in the canonical `validate` chain,
+  and both runners treat an empty collection as a failure — `vitest run` exits 1, `pytest` exits 5 and
   `make` propagates it — so a repo stamped with no tests is **red on day one**,
   for a reason its own build log explains badly. The gate matches the runner's
   real collection rules — including each runner's own exclusions, plus every
@@ -725,6 +822,171 @@ stamp PR — most of them BLOCK a green stamp.
   weakening — every entry is counted, ratcheted, and must reach zero. Do not trim
   it by hand to look smaller; a count lower than reality fails the ratchet on the
   very next CI run.
+
+## The go profile
+
+`bin/stamp.sh <repo> --profile go` stamps a Go module. The runner is `make`: the
+kit's `Makefile.quality`, a root `Makefile` that is also the kit's, a generated
+`.golangci.yml`, and a repo-owned `.quality/go-contract.json`. Like the python
+profile it stamps no CI workflow (see *python-profile CI gap*). The drift check
+(`bin/check-drift.sh`) runs only where the repo wires it into its own CI, the same
+as the python profile; nothing runs it for you. Of the protections below, only
+`make lint`'s `--config .golangci.yml` holds without that wiring.
+
+**Every linter is on.** `.golangci.yml` is golangci-lint v2 with `default: all`
+and govet `enable-all` (fieldalignment included; reorder structs by hand, its
+auto-fix drops comments). Exactly three linters are disabled, by operator ruling:
+`exhaustruct`, `wsl` and `gomodguard`, each deprecated and each superseded by a
+successor (`exhaustruct_v5`, `wsl_v5`, `gomodguard_v2`) that is on. Complexity and
+length limits stay at each linter's own default; the kit sets no number.
+
+**Banned calls (forbidigo).** `fmt.Print*`, `print` and `println`;
+`exec.Command` (use `exec.CommandContext`); and `io.ReadAll` / `ioutil.ReadAll`,
+which have no size bound. The bounded read is `io.ReadAll(io.LimitReader(r, n))`
+written on one line as the whole right-hand side or return value (an exclusion
+rule in the config lets exactly that shape through; forbidigo itself sees only
+the callee), or `io.CopyN` into a `bytes.Buffer`. noctx also reports
+`exec.Command`; the config drops that duplicate, so an exception names forbidigo
+alone. The `forbidigo-exec` and `forbidigo-readall` fixtures prove both rules.
+
+**An exception is one comment:** `//nolint:<linter> // <reason>`. nolintlint
+requires the linter name and the reason, so a bare or blanket `//nolint` fails.
+golangci-lint applies it to its line, or, on a declaration line (a `func`,
+`type` or `var`), to that whole declaration, as the design allows; keep it on the
+offending line.
+Go has no burn-down, `permanent` or `ignoreOverrides` entries, and `ratchet` is a
+no-op; `check-drift.sh` reports DRIFT if `.quality-kit.json` carries any.
+
+**The contract, `.quality/go-contract.json`.** Repo-owned: stamped once from the
+kit's skeleton (with `module` taken from `go.mod`) and never overwritten.
+
+    {
+      "module": "example.com/app",
+      "systems": { "internal/store": { "may_import": ["internal/clock"] } },
+      "modules": { "golang.org/x/sys": "why this external module is allowed" }
+    }
+
+- `module` is the module path. `systems` maps a directory under the `go.mod`
+  directory to the packages it may import, beyond the standard library, its own
+  packages and `modules`. `modules` lists each allowed external module with the
+  reason. A `modules` key that is the module, contains it or sits inside it is
+  refused (it would switch every system boundary off).
+- Every system must name a directory that exists; the drift check reports a
+  misspelled one, which would otherwise guard nothing.
+- Code under no system may import the whole module, the standard library and
+  `modules`. Every rule is a depguard rule.
+- An allowed module covers its packages, not a separate module under its path:
+  a module `go.mod` requires inside a listed one's path (`.../service/s3` beside
+  `github.com/aws/aws-sdk-go-v2`) is denied in every rule until it has its own
+  `modules` entry. A `go.mod` that requires a module inside this module's own path
+  (`example.com/app/sdk`) is refused: the rules cannot tell its packages from the
+  module's own. So the generated file depends on `go.mod` too: re-stamp after
+  `go get`.
+- At most 256 systems, 256 modules and 256 `may_import` entries per system, paths
+  of at most 512 bytes, and at most 16 MiB of generated rules: the rules repeat the
+  module list and the denied modules for every system.
+- golangci-lint v2 has no config includes, so `.golangci.yml` is **generated**
+  from the kit's base plus the contract (`bin/go-config.py`). Never edit it. The
+  drift check regenerates it and compares byte for byte; a hand edit, or a
+  contract changed without a re-stamp, is DRIFT. Change the contract, then
+  re-stamp.
+
+**The `go.mod` shape.** `stamp.sh` refuses, and the drift check reports, a
+`go.mod` without both of these:
+
+    go 1.27
+    toolchain go1.27.5
+
+The `toolchain` line is the **minimum** Go, not an exact pin: with
+`GOTOOLCHAIN=auto` (the default) the go command may use a newer one. The kit's
+tools are pinned in `go/PINS`; the line records the version they were built for.
+A `godebug` directive in `go.mod` is refused, since it can bring back old runtime
+behaviour, and so is an `ignore` directive (Go 1.25+), which drops directories
+from `./...` and so from `make lint`, `test-unit` and `vuln`. The `go` line is the
+pin's major.minor (or `<major.minor>.<patch>`) and must be below the pin. The
+two cannot be equal: Go drops a `toolchain` line equal to the `go` line, so
+`go mod tidy` removes it and every go command then fails with "updates to go.mod
+needed". Fix a module with `go mod edit -go=1.27 -toolchain=go1.27.5`. The
+repo must have exactly one `go.mod`, at the root, and no `go.work`: a nested
+module takes its tree outside `make lint`, `test-unit` and `vuln`, and the drift
+check reports one. It walks the working tree, not git's listing, so an ignored,
+untracked `go.mod` is found too; like `./...`, it skips `testdata` and
+directories starting with `.` or `_`, and nothing else (`node_modules` included). `go.mod` must be a regular file: a symlink
+is refused unread, since go quotes a line it cannot parse. The kit reads `go.mod` with the go command itself
+(`go mod edit -json`), never with a parser of its own, so **go must be on PATH**
+wherever `stamp.sh` and `check-drift.sh` run for this profile: with no go, the
+stamp refuses (exit 78) and the drift check reports DRIFT, "go is not on PATH".
+
+**The root makefile is exactly `Makefile`.** make runs `GNUmakefile`, else
+`makefile`, else `Makefile`, and on a case-insensitive volume a lowercase
+`makefile` is the same file as `Makefile`. Rather than emulate that search, the
+profile asks for one spelling: if the repo root holds any entry that is
+`makefile` or `GNUmakefile` in any case and is not exactly `Makefile`, the stamp
+refuses (exit 78) and the drift check reports DRIFT ("rename or remove <entry>").
+Only the root's children are looked at, so a checkout directory named `makefile`
+is fine.
+
+**The root `Makefile` is the kit's:** one line, `include Makefile.quality`. A
+repo's own rule there could define its own `validate`, wrap the include in a
+conditional that never holds, or override `lint` after it, and `make validate`
+would then pass without the kit's recipes. So the stamp refuses an existing
+`Makefile` that is not the kit's (exit 78; `--force` replaces it) unless the manifest shows an
+earlier kit stamped it unchanged, and refuses a symlinked one always. The drift
+check refuses a symlink too and compares the file byte for byte. Put other build
+steps in a script or a second makefile run with `make -f <file>`.
+
+**Targets** (`Makefile.quality`):
+
+- `format` runs gofumpt then goimports. `format-check` fails, listing the files.
+- `lint` runs golangci-lint with `--config .golangci.yml`. `vuln` runs govulncheck.
+- `test-unit` runs `go test -race -shuffle=on -p $(GO_TEST_P) ./...`; `GO_TEST_P` defaults to 4 and can be overridden.
+- `fuzz` runs each `Fuzz` target for `FUZZTIME` (default 30s), one at a time. A
+  module with no fuzz target passes.
+- `validate` is `format-check lint vuln test-unit`; `validate-fast` swaps `vuln`
+  for the no-op `ratchet`.
+
+The pinned tools (Go, golangci-lint, gofumpt, goimports, govulncheck) are in
+`go/PINS`, each with its checksum: the Go and golangci-lint tarballs by sha256,
+the go-installed tools' modules by their go.sum hash. `ci/install-go-tools.sh`
+checks each download against it. The kit's `make validate` and its CI both
+install through it, and the kit's go suites FAIL on a missing or different tool
+unless `KIT_SELFTEST_NO_TOOLCHAIN=1` (a stamped repo's Kit self-test) opts out.
+
+The installer's cache, `quality-kit-go-tools` under `$XDG_CACHE_HOME` (default
+`$HOME/.cache`), is **single-user by design**, and the installer checks that
+instead of assuming it: it creates each directory on the way with mode 0700 and
+refuses any that is a symlink, is not the current user's, or is writable by its
+group or others. Each entry is keyed by the sha256 of `go/PINS` and the
+installer, filled once in a staging directory, and published by a rename that
+never replaces an entry. On every use each tool binary is checked against the
+sha256 recorded when it was installed; a mismatch is an error naming the entry,
+never a silent reinstall.
+
+The PostToolUse hook formats changed `.go` files with gofumpt and
+goimports when both are on PATH, and skips quietly when they are not.
+
+**The line budget (`bin/loc-budget.sh`).** In the go profile, Go code is counted
+by Go's rules: blank lines, `//` lines and `/* */` blocks are free, raw-string
+lines count. The script asks `go list` which files use cgo, and every comment
+line of those counts, since a cgo preamble is C source; go missing or `go list`
+failing fails the budget closed. A repo that has not adopted the go profile is
+not budgeted by Go rules: its `.go` files count as pure Go, cgo or not, and need
+no go.
+
+**Known limit.** golangci-lint prefers a `.golangci.json`, `.toml` or `.yaml` over
+`.golangci.yml`. The drift check reports one at the repo root, and `make lint` is
+immune (`--config .golangci.yml`). A `.golangci.*` in a **subdirectory** is not
+reported: it affects a bare `golangci-lint run` started in that directory, but
+not `make lint` and not a run from the root.
+
+Other limits the kit does not close:
+
+- A `//go:debug` line, or a `//go:build goX.Y` constraint on a file, can bring
+  back an older Go's semantics for that file.
+- golangci-lint skips a file with a `// Code generated ... DO NOT EDIT.` header
+  (tracked in #187), so generated code is not linted.
+- A file behind a custom `//go:build` tag is not compiled, so it is not linted
+  or tested by `make lint` and `make test-unit`.
 
 ## Releasing
 

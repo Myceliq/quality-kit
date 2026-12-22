@@ -135,26 +135,177 @@ set +e; (cd "$T/c" && echo '{}' | PATH="$T/cbin:$PATH" bash .quality/stop-valida
   && ok "clean tree starts no runner, linter or test process" \
   || bad "clean tree starts no runner, linter or test process" "rc=$rc log=$(cat "$T/clean-log" 2>/dev/null)"
 
-# --- A second hook in the same project skips while the first is validating ---
-mk "$T/A" 'touch started; i=0; while [ ! -e "$$RELEASE" ] && [ $$i -lt 300 ]; do sleep 0.1; i=$$((i+1)); done; exit 0'
+# --- A second hook in the same project blocks the turn while the first is validating (kit#172) ---
+HOLDER='touch started; i=0; while [ ! -e "$$RELEASE" ] && [ $$i -lt 300 ]; do sleep 0.1; i=$$((i+1)); done; exit 0'
+mk "$T/A" "$HOLDER"
 git -C "$T/A" worktree add -q --detach "$T/B"
 printf 'x' > "$T/A/code.ts"; printf 'x' > "$T/B/code.ts"
 (cd "$T/A" && echo '{}' | bash .quality/stop-validate.sh >/dev/null 2>&1) & apid=$!
 for _ in $(seq 300); do [ -e "$T/A/started" ] && break; sleep 0.1; done
 hook "$T/B" "{\"cwd\":\"$T/B\"}"
 released=$([ -e "$RELEASE" ] && echo yes || echo no)
-[ "$rc" = 0 ] && [ "$released" = no ] && [ ! -e "$T/B/started" ] \
-  && [ "$err" = '[quality-kit] another validate:fast is running for this project — skipping the turn-end gate.' ] \
-  && ok "a second hook in the same project skips while the first validates" \
-  || bad "a second hook in the same project skips while the first validates" "rc=$rc released=$released err=$err"
+[ "$rc" = 2 ] && [ "$released" = no ] && [ ! -e "$T/B/started" ] \
+  && [ "$err" = '[quality-kit] another validate:fast is running for this project — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a second hook in the same project blocks while the first validates" \
+  || bad "a second hook in the same project blocks while the first validates" "rc=$rc released=$released err=$err"
+
+# --- A busy-lock block records no fingerprint ---
+[ ! -e "$(git -C "$T/B" rev-parse --absolute-git-dir)/quality-kit-stop-fingerprint" ] \
+  && ok "a busy-lock block records no fingerprint" || bad "a busy-lock block records no fingerprint" "record exists"
 touch "$RELEASE"
 set +e; wait "$apid"; arc=$?; set -e
 [ "$arc" = 0 ] && ok "the holding hook exits 0 after release" || bad "the holding hook exits 0 after release" "rc=$arc"
 
-# --- A skipped tree validates on its next run ---
+# --- A blocked tree validates once the lock is free ---
 hook "$T/B" "{\"cwd\":\"$T/B\"}"
 [ "$rc" = 0 ] && [ -e "$T/B/started" ] \
-  && ok "a skipped tree validates on its next run" || bad "a skipped tree validates on its next run" "rc=$rc err=$err"
+  && ok "a blocked tree validates once the lock is free" || bad "a blocked tree validates once the lock is free" "rc=$rc err=$err"
+
+# --- Busy lock with stop_hook_active true releases the stop ---
+rm -f "$RELEASE"
+mk "$T/A2" "$HOLDER"
+git -C "$T/A2" worktree add -q --detach "$T/B2"
+printf 'x' > "$T/A2/code.ts"; printf 'x' > "$T/B2/code.ts"
+(cd "$T/A2" && echo '{}' | bash .quality/stop-validate.sh >/dev/null 2>&1) & apid=$!
+for _ in $(seq 300); do [ -e "$T/A2/started" ] && break; sleep 0.1; done
+hook "$T/B2" "{\"cwd\":\"$T/B2\",\"stop_hook_active\":true}"
+[ "$rc" = 0 ] && [ ! -e "$T/B2/started" ] \
+  && [ "$err" = '[quality-kit] another validate:fast is still running for this project after a blocked round — releasing stop; pre-commit and CI will gate.' ] \
+  && [ ! -e "$(git -C "$T/B2" rev-parse --absolute-git-dir)/quality-kit-stop-fingerprint" ] \
+  && ok "busy lock with stop_hook_active true releases the stop" \
+  || bad "busy lock with stop_hook_active true releases the stop" "rc=$rc err=$err"
+touch "$RELEASE"
+set +e; wait "$apid"; set -e
+
+# --- A validate:fast slower than the budget blocks the turn and is killed (kit#174) ---
+# Without the deadline the runtime kills the hook at 120s and the turn ends unvalidated. The
+# background child ignores TERM, so only the group-wide KILL stops it writing "late".
+export WITNESS="$T/w10"
+mk "$T/r10" '( trap "" TERM; sleep 8; echo late >> "$$WITNESS" ) & echo start >> "$$WITNESS"; sleep 8; echo end >> "$$WITNESS"'
+printf 'x' > "$T/r10/code.ts"
+t0=$(date +%s)
+QK_STOP_BUDGET=3 hook "$T/r10" '{}'
+took=$(( $(date +%s) - t0 ))
+[ "$rc" = 2 ] && [ "$took" -le 6 ] \
+  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (3s) — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a validate slower than the budget blocks the turn" \
+  || bad "a validate slower than the budget blocks the turn" "rc=$rc took=${took}s err=$err"
+sleep 7
+[ "$(cat "$WITNESS" 2>/dev/null)" = start ] \
+  && ok "the overrunning validate's process group is killed" \
+  || bad "the overrunning validate's process group is killed" "witness=$(tr '\n' ' ' < "$WITNESS")"
+QK_STOP_BUDGET=3 hook "$T/r10" '{"stop_hook_active":true}'
+[ "$rc" = 0 ] \
+  && [ "$err" = '[quality-kit] validate:fast overran the turn-end budget (3s) again after a blocked round — releasing stop; pre-commit and CI will gate.' ] \
+  && ok "an overrun after a blocked round releases the stop" \
+  || bad "an overrun after a blocked round releases the stop" "rc=$rc err=$err"
+# A budget already spent at the run's start is an overrun too, not a pass, and starts nothing.
+export WITNESS="$T/w11"
+QK_STOP_BUDGET=0 hook "$T/r10" '{}'
+[ "$rc" = 2 ] && [ ! -e "$WITNESS" ] \
+  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (0s) — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a spent budget blocks the turn without starting the run" \
+  || bad "a spent budget blocks the turn without starting the run" "rc=$rc started=$([ -e "$WITNESS" ] && echo yes || echo no) err=$err"
+
+# --- A runner that exits but leaves a child holding its output is an overrun, not a hang ---
+# The child keeps stdout open past the budget; without the wrapper reading to EOF itself, the
+# hook's `$(...)` waits for it and the runtime's timeout ends the turn unvalidated.
+export WITNESS="$T/w12"
+mk "$T/r12" 'sleep 8 & echo ran >> "$$WITNESS"; exit 0'
+printf 'x' > "$T/r12/code.ts"
+t0=$(date +%s)
+QK_STOP_BUDGET=3 hook "$T/r12" '{}'
+took=$(( $(date +%s) - t0 ))
+[ "$rc" = 2 ] && [ "$took" -le 6 ] \
+  && [ "$err" = '[quality-kit] validate:fast did not finish within the turn-end budget (3s) — could not validate this tree; run validate:fast yourself before ending the turn.' ] \
+  && ok "a leaked child holding the output pipe is an overrun" \
+  || bad "a leaked child holding the output pipe is an overrun" "rc=$rc took=${took}s err=$err"
+
+# --- A signal that ends the hook ends the run too (#208) ---
+# The run has its own session, so a signal to the hook's process group does not reach it. The
+# preload writes down the group the wrapper gives the run; with SIGNAL_AT_START it also sends the
+# signal the moment that group exists, before Popen has returned: the wrapper cannot name the run yet.
+mkdir -p "$T/preload"
+cat > "$T/preload/sitecustomize.py" <<'EOF'
+import os, signal, subprocess
+real = subprocess.Popen.__init__
+def init(self, *a, **kw):
+    real(self, *a, **kw)
+    if kw.get("start_new_session"):
+        with open(os.environ["RUN_GROUP"], "w") as f:
+            f.write(str(self.pid))
+        if os.environ.get("SIGNAL_AT_START"):
+            os.killpg(0, signal.Signals["SIG" + os.environ["SIGNAL_AT_START"]])
+subprocess.Popen.__init__ = init
+if os.environ.get("SIGNAL_AT_KILL"):
+    killpg = os.killpg
+    def killpg_then_signal(*a):
+        killpg(*a)
+        os.kill(os.getpid(), signal.SIGTERM)
+    os.killpg = killpg_then_signal
+EOF
+mk "$T/r15" 'trap "" TERM INT HUP; echo up >> "$$WITNESS"; sleep 30'
+printf 'x' > "$T/r15/code.ts"
+export RUN_GROUP="$T/group"
+until_true() { local i; for i in $(seq 50); do "$@" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+run_gone() { ! kill -0 -- "-$(cat "$RUN_GROUP")" 2>/dev/null; }
+signalled() { # $1=signal $2=1 to send it at the run's start → sets started, gone
+  export WITNESS="$T/w15.$1.$2"; rm -f "$RUN_GROUP"
+  set -m  # the hook gets a process group of its own, as under the runtime
+  (cd "$T/r15" && export PYTHONPATH="$T/preload" && { [ "$2" = 0 ] || export SIGNAL_AT_START="$1"; } \
+    && printf '{}' | bash .quality/stop-validate.sh) >/dev/null 2>&1 &
+  local hook=$!
+  set +m
+  started=no; gone=no
+  if [ "$2" = 0 ]; then
+    until_true test -s "$WITNESS" && ! run_gone && started=yes
+    kill -s "$1" -- "-$hook"
+    sleep 0.3; kill -s "$1" -- "-$hook" 2>/dev/null || true  # a second one must not save the run
+  else
+    until_true test -s "$RUN_GROUP" && started=yes
+  fi
+  if [ "$started" = yes ] && until_true run_gone; then gone=yes; fi
+  wait "$hook" 2>/dev/null || true
+  # Leave nothing behind when the case is red.
+  [ "$gone" = yes ] || kill -s KILL -- "-$(cat "$RUN_GROUP")" 2>/dev/null || true
+}
+for sig in TERM INT HUP; do
+  signalled "$sig" 0
+  [ "$started$gone" = yesyes ] && ok "SIG$sig to the hook ends a run that ignores it" \
+    || bad "SIG$sig to the hook ends a run that ignores it" "started=$started gone=$gone"
+  signalled "$sig" 1
+  [ "$started$gone" = yesyes ] && ok "SIG$sig while the run is being started ends the run" \
+    || bad "SIG$sig while the run is being started ends the run" "started=$started gone=$gone"
+done
+# A signal while the deadline is ending the run: it still gets its KILL.
+rm -f "$RUN_GROUP"
+PYTHONPATH="$T/preload" SIGNAL_AT_KILL=1 QK_STOP_BUDGET=3 WITNESS="$T/w17" hook "$T/r15" '{}'
+[ "$rc" = 2 ] && grep -q 'did not finish within the turn-end budget' <<<"$err" && test -s "$T/w17" && until_true run_gone \
+  && ok "a signal during the deadline's kill changes nothing: the run is killed and reported as an overrun" \
+  || { bad "a signal during the deadline's kill changes nothing: the run is killed and reported as an overrun" "rc=$rc err=$err"
+       kill -s KILL -- "-$(cat "$RUN_GROUP")" 2>/dev/null || true; }
+
+# --- The run's own exit 124 is a red run with its output, not an overrun ---
+# make turns a recipe's 124 into its own 2, so this runner is a stub npm that exits 124 itself.
+mk "$T/r13" "$GREEN"
+printf '{"runner":"npm"}' > "$T/r13/.quality-kit.json"
+printf 'x' > "$T/r13/code.ts"
+mkdir -p "$T/bin124"
+printf '#!/usr/bin/env bash\necho own-124-output\nexit 124\n' > "$T/bin124/npm"
+chmod +x "$T/bin124/npm"
+PATH="$T/bin124:$PATH" hook "$T/r13" '{}'
+[ "$rc" = 2 ] && grep -q 'validate:fast FAILED' <<<"$err" && grep -q 'own-124-output' <<<"$err" \
+  && ok "a run exiting 124 itself is reported red with its output" \
+  || bad "a run exiting 124 itself is reported red with its output" "rc=$rc err=$err"
+
+# --- A zero-padded budget is read in base 10, not as octal ---
+export WITNESS="$T/w14"
+mk "$T/r14" "$GREEN"
+printf 'x' > "$T/r14/code.ts"
+QK_STOP_BUDGET=08 hook "$T/r14" '{}'
+[ "$rc" = 0 ] && [ "$(lines "$WITNESS")" = 1 ] \
+  && ok "a zero-padded budget validates normally" \
+  || bad "a zero-padded budget validates normally" "rc=$rc lines=$(lines "$WITNESS") err=$err"
 
 # --- The lock is released after a red run ---
 export WITNESS="$T/w7"

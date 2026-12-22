@@ -15,9 +15,9 @@ set -euo pipefail
 # exported variable away in an environment the kit does not own.
 # `validate` is the kit's single self-gate command: it requires the pinned oxlint
 # toolchain and refuses loudly (non-zero, naming the missing toolchain) when it
-# is absent, instead of running the integration suites as silent skips. The four
+# is absent, instead of running the integration suites as silent skips. The five
 # suites below — ts/oxlint-clean, ts/oxfmt-clean, ts/oxlint-overrides,
-# ts/kit-checkout-ignored — each exit 0 printing SKIP when OXLINT_BIN/OXFMT_BIN
+# ts/kit-checkout-ignored, ts/unmatched-pattern — each exit 0 printing SKIP when OXLINT_BIN/OXFMT_BIN
 # are unset, so without this guard a missing toolchain reads as a green run.
 # KIT_SELFTEST_NO_TOOLCHAIN=1 opts OUT explicitly (the stamped consumer `Kit
 # self-test` step sets it: that step runs before install on purpose and can never
@@ -122,7 +122,7 @@ if [ "$scoped" -eq 1 ] && [ -z "$full_reason" ]; then
   for p in "${staged[@]}"; do
     case "$p" in
       bin/selftest.sh | Makefile | .quality-kit.json | .github/workflows/tests.yml | ts/pins.json \
-        | ci/oxlint-toolchain/* | bin/lib* | ts/oxlint.config.*.ts | ts/package-scripts.*.json)
+        | ci/oxlint-toolchain/* | ci/install-go-tools.sh | bin/lib* | ts/oxlint.config.*.ts | ts/package-scripts.*.json)
         full_reason="shared file $p is staged"
         break
         ;;

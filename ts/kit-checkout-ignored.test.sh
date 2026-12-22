@@ -17,11 +17,43 @@ fail=0
 ok()  { echo "PASS $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }
 
+# The formatter half (#177): format:check must not judge the kit checkout
+# either. Until v0.7.18 nothing excluded it, and booking-platform's oxfmt 0.73
+# (which formats TOML) failed CI on the kit's py/ruff.toml. The probe is a .ts
+# file so it trips any oxfmt, the kit's pinned one included. Same contract as
+# oxfmt-clean: unset OXFMT_BIN skips this half.
+OXFMT="${OXFMT_BIN:-}"
+if [ -z "$OXFMT" ] || ! command -v node >/dev/null 2>&1; then
+  echo "SKIP kit-checkout format ignore (set OXFMT_BIN to a node_modules/.bin/oxfmt)"
+else
+  W="$(mktemp -d)"
+  ln -s "$(cd "$(dirname "$OXFMT")/.." && pwd)" "$W/node_modules"
+  cp "$KITROOT/ts/oxfmt.config.ts" "$W/"
+  mkdir -p "$W/.quality-kit-src/ts"
+  printf 'export const x = {a:1,b:2}\n' > "$W/.quality-kit-src/ts/probe.ts"
+  # Positive control: the same unformatted line in repo code must be reported,
+  # so a formatter that never ran cannot pass as "kit checkout silent".
+  printf 'export const x = {a:1,b:2}\n' > "$W/control.ts"
+  rc=0
+  out="$(cd "$W" && "$OXFMT" --check 2>&1)" || rc=$?
+  if [ "$rc" = 0 ] || ! grep -q 'control\.ts' <<<"$out"; then
+    bad ".quality-kit-src excluded from the repo's format:check" \
+        "positive control not reported (exit $rc): $(head -c 300 <<<"$out")"
+  elif grep -q '\.quality-kit-src' <<<"$out"; then
+    bad ".quality-kit-src excluded from the repo's format:check" \
+        "the kit checkout was reported: $(head -c 300 <<<"$out")"
+  else
+    ok ".quality-kit-src excluded from the repo's format:check (control reported, kit checkout silent)"
+  fi
+  rm -r "$W"
+fi
+
 # Same contract as the sibling suites: needs an oxlint whose node_modules also
 # has ultracite. Unset OXLINT_BIN skips cleanly rather than failing.
 OXLINT="${OXLINT_BIN:-}"
 if [ -z "$OXLINT" ] || ! command -v node >/dev/null 2>&1; then
   echo "SKIP kit-checkout ignore integration (set OXLINT_BIN to an oxlint whose node_modules has ultracite)"
+  [ "$fail" = 0 ] || { echo FAILURES; exit 1; }
   exit 0
 fi
 NM="$(cd "$(dirname "$OXLINT")/.." && pwd)"

@@ -35,39 +35,55 @@ const report = (context, node, id, text) => {
   context.report({ message: `${text} (${PLUGIN}/${id})`, node });
 };
 
+// What one top-level statement binds: `[name, binding]` pairs.
+const statementBindings = (statement) => {
+  const node =
+    ((statement.type === "ExportNamedDeclaration" ||
+      statement.type === "ExportDefaultDeclaration") &&
+      statement.declaration) ||
+    statement;
+  if (node.type === "ImportDeclaration") {
+    return node.specifiers.map((s) => {
+      const imported =
+        s.type === "ImportSpecifier"
+          ? (s.imported.name ?? s.imported.value)
+          : "*";
+      // `{ default as R }` is the default import spelled out.
+      return [
+        s.local.name,
+        {
+          from: node.source.value,
+          imported: imported === "default" ? "*" : imported,
+        },
+      ];
+    });
+  }
+  if (node.type === "FunctionDeclaration" && node.id) {
+    return [[node.id.name, { from: "" }]];
+  }
+  return node.type === "VariableDeclaration"
+    ? node.declarations
+        .filter((d) => d.id.type === "Identifier")
+        .map((d) => [d.id.name, { from: "" }])
+    : [];
+};
+
+// One index per file, keyed by its syntax tree: every call looks its name up.
+const indexes = new WeakMap();
+
 // How the top level of this file binds `name`: `{ from, imported }` for an import
 // (`imported` is "*" for a namespace or default import), `{ from: "" }` for a local
 // function or variable declaration, undefined when nothing binds it.
-// ponytail: top-level bindings only; use context.sourceCode.getScope for shadowing.
+// ponytail: top-level bindings only; onReact() below reads the whole file.
 const binding = (context, name) => {
-  for (const statement of context.sourceCode.ast.body) {
-    let node = statement;
-    if (node.type === "ExportNamedDeclaration" && node.declaration) {
-      node = node.declaration;
-    }
-    if (node.type === "ImportDeclaration") {
-      const s = node.specifiers.find((x) => x.local.name === name);
-      if (s) {
-        const imported =
-          s.type === "ImportSpecifier"
-            ? (s.imported.name ?? s.imported.value)
-            : "*";
-        // `{ default as R }` is the default import spelled out.
-        return {
-          from: node.source.value,
-          imported: imported === "default" ? "*" : imported,
-        };
-      }
-    } else if (
-      (node.type === "FunctionDeclaration" && node.id?.name === name) ||
-      (node.type === "VariableDeclaration" &&
-        node.declarations.some(
-          (d) => d.id.type === "Identifier" && d.id.name === name
-        ))
-    ) {
-      return { from: "" };
-    }
+  const { ast } = context.sourceCode;
+  let index = indexes.get(ast);
+  if (!index) {
+    // Reversed, so the first statement to bind a name wins.
+    index = new Map(ast.body.flatMap(statementBindings).toReversed());
+    indexes.set(ast, index);
   }
+  return index.get(name);
 };
 
 // Whether `name` is bound at the top level to a namespace or default import of "react".
@@ -77,6 +93,7 @@ const isReactImport = (context, name) => {
 };
 
 // The React export a call to `f(...)` or `ns.f(...)` invokes; "" for any other callee.
+// Aliases the file declares are onReact()'s job below.
 // An unqualified name counts as React's unless the file binds it to an import from
 // another module or declares it locally (the vendored examples import nothing), and
 // a name imported from "react" under an alias resolves to the export it aliases. A
@@ -101,6 +118,286 @@ const reactCallee = (context, call) => {
     return callee.property.name;
   }
   return "";
+};
+
+// What a value may be, as a list: the name of a React export, "*" for react itself, UNKNOWN for a
+// value this file does not show. Nothing at all means it is certainly not React's.
+const UNKNOWN = "?";
+const FOREIGN_VALUES = new Set([
+  "ArrayExpression",
+  "ArrowFunctionExpression",
+  "BinaryExpression",
+  "ClassDeclaration",
+  "ClassExpression",
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "JSXElement",
+  "JSXFragment",
+  "Literal",
+  "ObjectExpression",
+  "TemplateLiteral",
+  "UnaryExpression",
+]);
+
+// The expressions an expression passes on: every branch of `a ? b : c`, `a ?? b`, and so on.
+const PASSED_ON = {
+  AssignmentExpression: (n) => [n.right],
+  AwaitExpression: (n) => [n.argument],
+  ChainExpression: (n) => [n.expression],
+  ConditionalExpression: (n) => [n.consequent, n.alternate],
+  LogicalExpression: (n) => [n.left, n.right],
+  ParenthesizedExpression: (n) => [n.expression],
+  SequenceExpression: (n) => [n.expressions.at(-1)],
+  TSAsExpression: (n) => [n.expression],
+  TSNonNullExpression: (n) => [n.expression],
+  TSSatisfiesExpression: (n) => [n.expression],
+  TSTypeAssertion: (n) => [n.expression],
+};
+
+// The name a member access or a destructured property reads: `a.b`, `a["b"]`, `{ b: c }`.
+const keyName = (key, computed) => {
+  if (key.type === "Literal") {
+    return String(key.value);
+  }
+  return computed || key.type !== "Identifier" ? UNKNOWN : key.name;
+};
+
+const fromModule = (source) => {
+  if (source?.type !== "Literal") {
+    return [UNKNOWN];
+  }
+  return source.value === "react" ? ["*"] : [];
+};
+
+// A name whose value the file does not show is taken at its word: `React`, `useEffect`.
+const byName = (name) => (name === "React" ? "*" : name);
+
+// What a name is where the file does not declare it.
+const fromOutside = (name) => [byName(name), UNKNOWN];
+
+// Reading `key` off each of `values`; `window.React` is React by the same word.
+const member = (values, key) =>
+  values.map((value) => {
+    if (value === "*") {
+      return key === "default" ? "*" : key;
+    }
+    return key === "React" ? "*" : UNKNOWN;
+  });
+
+// Whether the file declares the name `id` where `id` stands, so that it is not the global one.
+const isDeclared = (context, id) => {
+  let scope = context.sourceCode.getScope(id);
+  while (scope && !scope.set.get(id.name)?.defs.length) {
+    scope = scope.upper;
+  }
+  return Boolean(scope);
+};
+
+// What `node` may be; `names(id)` is what the identifier `id` may be. An unknown value stays
+// UNKNOWN beside its name, so a second name for it is taken at its word too.
+const valuesOf = (node, names) => {
+  if (!node) {
+    return [UNKNOWN];
+  }
+  if (node.type in PASSED_ON) {
+    return PASSED_ON[node.type](node).flatMap((n) => valuesOf(n, names));
+  }
+  if (FOREIGN_VALUES.has(node.type)) {
+    return [];
+  }
+  switch (node.type) {
+    case "Identifier": {
+      return names(node);
+    }
+    case "MemberExpression": {
+      const key = keyName(node.property, node.computed);
+      return member(valuesOf(node.object, names), key);
+    }
+    case "ImportExpression": {
+      return fromModule(node.source);
+    }
+    case "CallExpression": {
+      return node.callee.name === "require"
+        ? fromModule(node.arguments[0])
+        : [UNKNOWN];
+    }
+    default: {
+      return [UNKNOWN];
+    }
+  }
+};
+
+// `[name, value]` for each name a pattern binds, `value` giving what it may be once `names` is
+// known. A default (`{ a = R }`) is one more value, never instead of the other.
+const patternBindings = (pattern, value) => {
+  switch (pattern?.type) {
+    case "Identifier": {
+      return [[pattern.name, value]];
+    }
+    case "AssignmentPattern": {
+      return patternBindings(pattern.left, (names) => [
+        ...value(names),
+        ...valuesOf(pattern.right, names),
+      ]);
+    }
+    case "ArrayPattern": {
+      return pattern.elements.flatMap((e) =>
+        patternBindings(e?.argument ?? e, () => [UNKNOWN])
+      );
+    }
+    case "ObjectPattern": {
+      return pattern.properties.flatMap((p) =>
+        p.type === "RestElement"
+          ? patternBindings(p.argument, value)
+          : patternBindings(p.value, (names) =>
+              member(value(names), keyName(p.key, p.computed))
+            )
+      );
+    }
+    default: {
+      return [];
+    }
+  }
+};
+
+const importBindings = (node) =>
+  node.specifiers.map((s) => [
+    s.local.name,
+    () =>
+      s.type === "ImportSpecifier"
+        ? member(fromModule(node.source), s.imported.name ?? s.imported.value)
+        : fromModule(node.source),
+  ]);
+
+// What every name of the file may be: the union over all its bindings, wherever they are and
+// whichever runs first. Repeated until nothing is added, so an alias of an alias is followed in
+// any order; the lists only grow and are drawn from the names in the file, so it ends.
+// Where the file does not declare a name, it is the global one as well: a `const React = {}` in
+// one function says nothing about the React of another.
+const solve = (context, bindings) => {
+  const names = new Map(bindings.map(([name]) => [name, new Set()]));
+  const lookup = (id) => {
+    const known = names.get(id.name);
+    if (!known) {
+      return fromOutside(id.name);
+    }
+    return id.exported || isDeclared(context, id)
+      ? [...known]
+      : [...known, ...fromOutside(id.name)];
+  };
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [name, value] of bindings) {
+      const known = names.get(name);
+      const before = known.size;
+      // In `var React = React ?? {}` the inner React may also be the one from outside the file.
+      const outer = (id) =>
+        id.name === name ? [...known, ...fromOutside(name)] : lookup(id);
+      for (const v of value(outer)) {
+        known.add(v);
+        if (v === UNKNOWN) {
+          known.add(byName(name));
+        }
+      }
+      grew ||= known.size > before;
+    }
+  }
+  return lookup;
+};
+
+// What each name an `export` statement hands on may be, one list per name, so that a burn-down
+// counts every added one. A caller in another file sees only a repo path, so its call cannot be
+// recognised there.
+const exportedValues = (node, names) => {
+  if (node.type === "ExportAllDeclaration") {
+    return [fromModule(node.source)];
+  }
+  if (node.type === "ExportDefaultDeclaration") {
+    return [valuesOf(node.declaration, names)];
+  }
+  if (node.source) {
+    return node.specifiers.map((s) =>
+      member(fromModule(node.source), keyName(s.local, false))
+    );
+  }
+  return [
+    ...node.specifiers.map((s) => s.local),
+    ...(node.declaration?.declarations ?? []).flatMap((d) =>
+      patternBindings(d.id).map(([name]) => ({
+        exported: true,
+        name,
+        type: "Identifier",
+      }))
+    ),
+  ].map((n) => valuesOf(n, names));
+};
+
+// Runs `check(names, node)` for every call and exported name of the file, `names` being the React
+// exports it may be ("*" for react itself). It is a may-analysis that ignores order and scope: a
+// name is a hook if any binding or assignment of it in the file may be one, or if it is the
+// global one there, so another meaning elsewhere never hides a call. The lookup by name stays beside it, so it can only add reports.
+// ponytail: one file, and values that pass through a call, an object or an array are not
+// followed; that needs a program-wide data-flow analysis, not a lint rule.
+const onReact = (context, check) => {
+  const bindings = [];
+  const uses = [];
+  const bind = (pattern, node) => {
+    bindings.push(
+      ...patternBindings(pattern, (names) => valuesOf(node, names))
+    );
+  };
+  const onFunction = (node) => {
+    if (node.type === "FunctionDeclaration" && node.id) {
+      bind(node.id, node);
+    }
+    for (const p of node.params) {
+      bind(p);
+    }
+  };
+  const onUse = (node) => {
+    uses.push(node);
+  };
+  return {
+    ArrowFunctionExpression: onFunction,
+    AssignmentExpression(node) {
+      bind(node.left, node.right);
+    },
+    CallExpression: onUse,
+    ClassDeclaration(node) {
+      bind(node.id, node);
+    },
+    ExportAllDeclaration: onUse,
+    ExportDefaultDeclaration: onUse,
+    ExportNamedDeclaration: onUse,
+    FunctionDeclaration: onFunction,
+    FunctionExpression: onFunction,
+    ImportDeclaration(node) {
+      bindings.push(...importBindings(node));
+    },
+    "Program:exit"() {
+      const names = solve(context, bindings);
+      for (const node of uses) {
+        if (node.type === "CallExpression") {
+          const called = valuesOf(node.callee, names);
+          // Calling react itself is not a call of any export.
+          const hooks = called.filter((name) => name !== "*");
+          check(new Set([reactCallee(context, node), ...hooks]), node);
+        } else {
+          for (const values of exportedValues(node, names)) {
+            check(new Set(values), node);
+          }
+        }
+      }
+    },
+    TSImportEqualsDeclaration(node) {
+      const { expression } = node.moduleReference;
+      bindings.push([node.id.name, () => fromModule(expression)]);
+    },
+    VariableDeclarator(node) {
+      bind(node.id, node.init);
+    },
+  };
 };
 
 // The method name `m` of a call to `x.m(...)`; "" for any other callee.
@@ -213,64 +510,64 @@ const rules = {
       if (EFFECTS_DIR.test(path.relative(ROOT, context.filename))) {
         return {};
       }
-      return {
-        CallExpression(node) {
-          const name = reactCallee(context, node);
-          if (EFFECT_HOOKS.has(name)) {
-            report(
-              context,
-              node,
-              "no-use-effect",
-              `${name} is off-limits outside an effects/ directory: it is usually derived state (compute it during render), an event handler (move the code there) or data fetching (use a server component or route). A real subscription to an external system goes in effects/ as a named hook with its own test.`
-            );
-          }
-        },
-      };
+      return onReact(context, (names, node) => {
+        const name = [...names].find((n) => EFFECT_HOOKS.has(n));
+        if (name) {
+          report(
+            context,
+            node,
+            "no-use-effect",
+            `${name} is off-limits outside an effects/ directory: it is usually derived state (compute it during render), an event handler (move the code there) or data fetching (use a server component or route). A real subscription to an external system goes in effects/ as a named hook with its own test.`
+          );
+        } else if (names.has("*")) {
+          report(
+            context,
+            node,
+            "no-use-effect",
+            "Exporting the whole of react from a repo file hides useEffect from this rule in every file that imports it; import from react where it is used."
+          );
+        }
+      });
     },
   },
   "react19-no-forwardref": {
     create(context) {
-      return {
-        CallExpression(node) {
-          const name = reactCallee(context, node);
-          if (name === "forwardRef") {
-            report(
-              context,
-              node,
-              "react19-no-forwardref",
-              "React 19 passes ref as a regular prop; take ref from props instead of wrapping the component in forwardRef()"
-            );
-          } else if (name === "useContext") {
-            report(
-              context,
-              node,
-              "react19-no-forwardref",
-              "React 19's use() replaces useContext()"
-            );
-          }
-        },
-      };
+      return onReact(context, (names, node) => {
+        if (names.has("forwardRef")) {
+          report(
+            context,
+            node,
+            "react19-no-forwardref",
+            "React 19 passes ref as a regular prop; take ref from props instead of wrapping the component in forwardRef()"
+          );
+        } else if (names.has("useContext")) {
+          report(
+            context,
+            node,
+            "react19-no-forwardref",
+            "React 19's use() replaces useContext()"
+          );
+        }
+      });
     },
   },
   "rerender-lazy-state-init": {
     create(context) {
-      return {
-        CallExpression(node) {
-          const [initial] = node.arguments;
-          if (
-            reactCallee(context, node) === "useState" &&
-            (initial?.type === "CallExpression" ||
-              initial?.type === "NewExpression")
-          ) {
-            report(
-              context,
-              node,
-              "rerender-lazy-state-init",
-              "useState runs this initial-value call on every render; pass a function instead, useState(() => ...)"
-            );
-          }
-        },
-      };
+      return onReact(context, (names, node) => {
+        const [initial] = node.arguments ?? [];
+        if (
+          names.has("useState") &&
+          (initial?.type === "CallExpression" ||
+            initial?.type === "NewExpression")
+        ) {
+          report(
+            context,
+            node,
+            "rerender-lazy-state-init",
+            "useState runs this initial-value call on every render; pass a function instead, useState(() => ...)"
+          );
+        }
+      });
     },
   },
 };

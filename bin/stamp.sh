@@ -13,8 +13,8 @@ while [ $# -gt 0 ]; do case "$1" in
   -*)        echo "unknown flag $1" >&2; exit 64 ;;
   *)         REPO="$1"; shift ;;
 esac; done
-[ -n "$REPO" ] && [ -d "$REPO" ] || { echo "usage: stamp.sh <repo> --profile <nextjs|vite|node|python> [--force]" >&2; exit 64; }
-case "$PROFILE" in nextjs|vite|node|python) ;; *) echo "unknown profile: $PROFILE" >&2; exit 64 ;; esac
+[ -n "$REPO" ] && [ -d "$REPO" ] || { echo "usage: stamp.sh <repo> --profile <nextjs|vite|node|python|go> [--force]" >&2; exit 64; }
+case "$PROFILE" in nextjs|vite|node|python|go) ;; *) echo "unknown profile: $PROFILE" >&2; exit 64 ;; esac
 REPO="$(cd "$REPO" && pwd)"
 VERSION="$(cat "$KIT/VERSION")"
 
@@ -54,7 +54,7 @@ command -v python3 >/dev/null 2>&1 || {
 }
 
 MANAGER=npm
-if [ "$PROFILE" != python ]; then
+if [ "$PROFILE" != python ] && [ "$PROFILE" != go ]; then
   DETECTED="$(bash "$KIT/bin/detect-manager.sh" "$REPO")"
   case "$DETECTED" in
     ""|"npm") MANAGER=npm ;;
@@ -229,6 +229,53 @@ if major == "9" and declared is not None and declared < 9:
 PY
 fi
 
+# --- a go stamp needs the module on the pinned toolchain ----------------------
+# What:  refuse a go repo whose go.mod does not pin go/PINS' Go (bin/go-toolchain.sh says
+#        why), and render .golangci.yml now, so a contract go-config.py refuses is refused here.
+# Where: before ANY file is written, like the package-manager refusals above.
+# Why:   golangci-lint, gofumpt and govulncheck are pinned against that Go; a module on
+#        another toolchain lints and tests against a Go the profile was never checked with.
+if [ "$PROFILE" = go ]; then
+  bash "$KIT/bin/go-toolchain.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
+  # the root makefile is exactly Makefile (bin/go-makefile.sh says why)
+  bash "$KIT/bin/go-makefile.sh" "$REPO" || { echo "Refusing to stamp the go profile; fix the makefile, then re-stamp." >&2; exit 78; }
+  # The root Makefile is the kit's (go/Makefile.root says why; go-makefile.sh above refused a symlinked
+  # or non-regular one, even with --force, since writing through it would land outside the checkout).
+  # One that is neither this kit's nor byte-for-byte what the last stamp recorded in the manifest (an
+  # earlier kit's, upgraded here) holds the repo's own rules, which only --force may replace.
+  GOMK_STAMPED=0
+  if [ -f "$REPO/.quality/manifest.sha256" ] && [ -f "$REPO/Makefile" ] \
+     && grep -qxF "$(cd "$REPO" && sha256sum Makefile)" "$REPO/.quality/manifest.sha256"; then
+    GOMK_STAMPED=1
+  fi
+  if [ -e "$REPO/Makefile" ] && [ "$FORCE" -ne 1 ] && [ "$GOMK_STAMPED" = 0 ] && ! cmp -s "$KIT/go/Makefile.root" "$REPO/Makefile"; then
+    echo "Refusing to stamp the go profile: the go profile owns the root Makefile (one line, include Makefile.quality), so make validate runs exactly the kit's recipes. Move this Makefile's own rules to another file (run them with make -f <file>), then delete it and re-stamp, or re-stamp with --force to replace it." >&2
+    exit 78
+  fi
+  # The contract is repo-owned (which package may import which), and a re-stamp renders from
+  # the repo's own. A first stamp writes the kit's skeleton with go.mod's module path filled in:
+  # with an empty module the generated depguard rules let a package import nothing of its own
+  # module, so even an external test package importing the package under test fails lint.
+  CONTRACT="$REPO/.quality/go-contract.json"
+  GOTMP="$(mktemp -d)"
+  trap 'rm -r "$GOTMP"' EXIT
+  if [ ! -f "$CONTRACT" ]; then
+    CONTRACT="$GOTMP/go-contract.json"
+    # no readable module line is a refusal, never an empty module: that would block every intra-module import
+    GOMODULE="$(python3 -I "$KIT/bin/go-config.py" --module "$REPO/go.mod")" || { echo "Refusing to stamp the go profile; fix go.mod, then re-stamp." >&2; exit 78; }
+    python3 -I -c '
+import json, sys
+skeleton, module, out = sys.argv[1:]
+c = json.load(open(skeleton))
+c["module"] = module
+open(out, "w").write(json.dumps(c) + "\n")' "$KIT/go/go-contract.json" "$GOMODULE" "$CONTRACT"
+  fi
+  python3 -I "$KIT/bin/go-config.py" "$KIT" "$REPO" "$CONTRACT" > "$GOTMP/golangci.yml" || {
+    echo "go-config.py refused $CONTRACT — fix it, then re-stamp" >&2
+    exit 78
+  }
+fi
+
 # refuse to clobber locally-modified stamped files unless --force
 # Scope: the manifest guards BYTE-OWNED files only. Merged files
 # (package.json, tsconfig.json, AGENTS.md, .claude/settings.json) are
@@ -272,6 +319,14 @@ if [ "$PROFILE" = python ]; then
   put py/Makefile.quality  644 Makefile.quality
   touch "$REPO/Makefile"
   grep -q '^include Makefile.quality$' "$REPO/Makefile" || printf '\ninclude Makefile.quality\n' >> "$REPO/Makefile"
+elif [ "$PROFILE" = go ]; then
+  RUNNER=make
+  put go/Makefile.quality 644 Makefile.quality
+  put go/Makefile.root    644 Makefile
+  [ -f "$REPO/.quality/go-contract.json" ] || install -m 644 "$CONTRACT" "$REPO/.quality/go-contract.json"
+  # generated, like ruff.toml, and byte-owned: the drift check diffs it against a fresh render
+  install -m 644 "$GOTMP/golangci.yml" "$REPO/.golangci.yml"
+  STAMPED+=(.golangci.yml)
 else
   put "ts/oxlint.config.$PROFILE.ts" 644 oxlint.config.ts
   # the nextjs config's jsPlugins entry: the kit rules for its custom React rules
@@ -312,7 +367,7 @@ qk.update({
 })
 w(qk_path, qk)
 
-if profile != "python":
+if profile not in ("python", "go"):
     # package.json: canonical scripts win; other scripts and fields preserved
     pkg_path = os.path.join(repo, "package.json")
     pkg = j(pkg_path) or {"name": os.path.basename(repo), "private": True}
@@ -439,7 +494,8 @@ for event, entries in frag["hooks"].items():
 w(cs_path, cs)
 
 # AGENTS.md: replace/append the marker-delimited section
-qm = open(os.path.join(kit, "agents/QUALITY.md")).read()
+# the go profile's pipeline is make and golangci-lint, not npm: it has its own text
+qm = open(os.path.join(kit, "agents/QUALITY.go.md" if profile == "go" else "agents/QUALITY.md")).read()
 am_path = os.path.join(repo, "AGENTS.md")
 am = open(am_path).read() if os.path.exists(am_path) else ""
 b, e = "<!-- quality-kit:begin -->", "<!-- quality-kit:end -->"
@@ -459,7 +515,9 @@ PY
 # re-stamp must not silently absorb violations added since, same contract as
 # the suppression baseline below. stamp.sh stays offline and deterministic:
 # when the toolchain is absent this is a no-op that names the follow-up command.
-FIRST_BURNDOWN="$(python3 -c "
+# The go profile keeps no ledger (check-drift.sh refuses one), so it never seeds.
+FIRST_BURNDOWN=0
+[ "$PROFILE" = go ] || FIRST_BURNDOWN="$(python3 -c "
 import json,sys
 d=json.load(open(sys.argv[1]))
 print('1' if not (d.get('ruleOverrides') or {}).get('burnDown') else '0')" "$REPO/.quality-kit.json")"

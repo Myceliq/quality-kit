@@ -1,0 +1,9 @@
+{
+  "module": "example.com/fixture",
+  "systems": {
+    "internal/cache": {},
+    "internal/clock": {},
+    "internal/store": {"may_import": ["internal/clock"]}
+  },
+  "modules": {}
+}

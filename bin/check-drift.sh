@@ -45,7 +45,7 @@ KITV="$(cat "$KIT/VERSION")"
 # into `fail`: every remaining manager-dependent check would be reading the wrong
 # file, and a pile of consequential DRIFT lines buries the one real remedy.
 MANAGER=npm
-if [ "$PROFILE" != python ]; then
+if [ "$PROFILE" != python ] && [ "$PROFILE" != go ]; then
   DETECTED="$(bash "$KIT/bin/detect-manager.sh" "$REPO")"
   case "$DETECTED" in
     ""|"npm") MANAGER=npm ;;
@@ -69,6 +69,20 @@ same bin/baseline-rules.sh          .quality/baseline-rules.sh
 if [ -f "$REPO/.codex/hooks.json" ] && grep -qE '\.quality/(stop-validate|format-changed-adapter)\.sh' "$REPO/.codex/hooks.json"; then
   err ".codex/hooks.json runs a stamped .quality/ hook script — the kit no longer stamps Codex project hooks (the Codex turn-end gate is the user-level hook hooks/codex-stop.sh); re-stamp to remove it, or delete those entries"
 fi
+# The stamped quality.yml checks the kit out at .quality-kit-src/ inside the repo, so the stamped
+# formatter and linter ignore that directory. A file committed there would be checked by neither:
+# only the CI checkout, which is untracked, belongs in it. Matched on what git tracks, never on the
+# directory existing. Skipped only on the flag the factory gate injects, whose tree has no .git
+# (#35, as for the suppression budget below): any other git failure is a finding.
+if [ "${FACTORY_GATE:-}" = 1 ]; then
+  echo "committed files under .quality-kit-src/ unmeasurable in gate — enforced in CI" >&2
+else
+  if ! KIT_SRC="$(git -C "$REPO" ls-files -- .quality-kit-src)"; then
+    err "git ls-files failed, so committed files under .quality-kit-src/ could not be ruled out"
+  elif [ -n "$KIT_SRC" ]; then
+    err ".quality-kit-src/ has committed files ($(head -n 3 <<<"$KIT_SRC" | paste -sd ' ' -)) — that directory is for CI's own kit checkout and the stamped lint and format configs ignore it; move them, or git rm --cached them"
+  fi
+fi
 # profile is repo-controlled (.quality-kit.json) — flipping it would let the
 # checks below skip a whole category unless we confirm the *other* profile's
 # byte-owned marker isn't still sitting there from the real stamp.
@@ -85,6 +99,56 @@ if [ "$PROFILE" = python ]; then
   same py/Makefile.quality Makefile.quality
   grep -q '^include Makefile.quality$' "$REPO/Makefile" 2>/dev/null \
     || err "root Makefile no longer includes Makefile.quality — restore the include line"
+elif [ "$PROFILE" = go ]; then
+  # The go profile stamps no workflow, so a repo's own quality.yml is fine; the kit's TS one is not.
+  # It is recognised by the marker its first comment carries, not by its path.
+  grep -qs '^# quality-kit stamped workflow' "$REPO/.github/workflows/quality.yml" \
+    && err "profile=go but .github/workflows/quality.yml is the kit's stamped TS workflow — profile field does not match the repo's actual stamped file set"
+  # the same check stamp.sh refuses on, so the writer and the gate agree on a pinned module
+  GOMOD_WHY="$(bash "$KIT/bin/go-toolchain.sh" "$REPO" 2>&1)" || err "$GOMOD_WHY"
+  # .golangci.yml is generated, not copied — compare against a fresh render of this repo's own
+  # contract, so a hand-edited linter list or setting is still caught.
+  if [ ! -f "$REPO/.quality/go-contract.json" ]; then
+    err "profile=go but .quality/go-contract.json is missing — restore it (re-stamping writes the kit's skeleton), then re-stamp"
+  else
+    RENDERED="$(mktemp)"
+    if python3 -I "$KIT/bin/go-config.py" "$KIT" "$REPO" > "$RENDERED"; then
+      cmp -s "$RENDERED" "$REPO/.golangci.yml" \
+        || err ".golangci.yml does not match a fresh render of .quality/go-contract.json — re-stamp, or revert the hand edit; import rules belong in .quality/go-contract.json and an exception in //nolint:<linter> // <reason>"
+    else
+      err ".quality/go-contract.json is refused by go-config.py (its reason is above) — fix it, then re-stamp"
+    fi
+    rm -f "$RENDERED"
+  fi
+  # golangci-lint 2.16.0 searches .golangci.json, .toml, .yaml, then .yml, so a sibling at the root
+  # replaces the generated file for any bare `golangci-lint run` (an editor, a hook, a CI step).
+  for f in .golangci.yaml .golangci.toml .golangci.json; do
+    if [ -e "$REPO/$f" ] || [ -L "$REPO/$f" ]; then
+      err "$f is present beside the generated .golangci.yml — golangci-lint reads it first, so it replaces the kit's config; delete it (import rules belong in .quality/go-contract.json, exceptions in //nolint:<linter> // <reason>)"
+    fi
+  done
+  # A nested go.mod makes its subtree a different module, which `./...` from the root, golangci-lint
+  # and govulncheck all skip; a go.work does the same across modules. Only the root go.mod may exist.
+  # The files come from the working tree make validate runs on, never from git: an untracked, ignored
+  # go.mod is invisible to git and still honoured by go. The walk skips exactly what go's ./... skips:
+  # a directory named testdata, or starting with . or _ (node_modules is not among them).
+  GOMODS="$(cd "$REPO" && find . -mindepth 1 \( -type d \( -name '.*' -o -name '_*' -o -name testdata \) \) -prune \
+    -o \( -name go.mod -o -name go.work \) \( -type f -o -type l \) -print | sed 's|^\./||' | sort)" || err "cannot list go.mod files in $REPO"
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ "$f" != go.mod ] && err "$f is a second Go module root — a nested go.mod or a go.work takes its tree outside make lint, test and vuln; delete it and keep one go.mod at the repo root"
+  done <<<"$GOMODS"
+  # A system that names no directory guards nothing: a misspelled one leaves the real directory under main.
+  if [ -f "$REPO/.quality/go-contract.json" ]; then
+    while IFS= read -r sys; do
+      [ -n "$sys" ] && [ ! -d "$REPO/$sys" ] && err "go-contract.json system $sys has no directory $sys — a misspelt system guards nothing; fix the name or remove the entry"
+    done < <(python3 -I -c 'import json,sys
+for s in json.load(open(sys.argv[1])).get("systems", {}): print(s)' "$REPO/.quality/go-contract.json" 2>/dev/null || true)
+  fi
+  # the root makefile is exactly Makefile (bin/go-makefile.sh says why), and it is the kit's
+  # (go/Makefile.root says why): a repo rule or conditional there could skip the kit's recipes
+  GOMK_WHY="$(bash "$KIT/bin/go-makefile.sh" "$REPO" 2>&1)" || err "$GOMK_WHY"
+  same go/Makefile.quality Makefile.quality
+  same go/Makefile.root Makefile
 else
   [ -f "$REPO/Makefile.quality" ] && err "profile=$PROFILE but Makefile.quality (python-profile artifact) is present — profile field does not match the repo's actual stamped file set"
   same "ts/oxlint.config.$PROFILE.ts" oxlint.config.ts
@@ -186,6 +250,13 @@ def check_overrides():
             err(f"ruleOverrides.permanent[{rule}] needs a non-empty why — a permanent divergence is a judgment call and must state its reason")
     for rule in set(burn) & set(perm):
         err(f"rule {rule} is in both burnDown and permanent — pick one: burn it down, or justify it permanently")
+    # Nothing on the go profile reads these: .golangci.yml is rendered from the kit's base and
+    # .quality/go-contract.json alone, so an entry would look like an exception and change nothing.
+    if profile == "go":
+        for key, val in (("ruleOverrides.burnDown", burn), ("ruleOverrides.permanent", perm),
+                         ("ignoreOverrides", qk.get("ignoreOverrides", []))):
+            if val:
+                err(f"{key} is not empty, but the go profile reads no rule overrides — golangci-lint's config is generated from the kit and .quality/go-contract.json only; remove the entries and put each exception on its line as //nolint:<linter> // <reason>")
     ign = qk.get("ignoreOverrides", [])
     if not isinstance(ign, list) or any(not isinstance(g, str) for g in ign):
         err("ignoreOverrides must be a list of glob strings — fix .quality-kit.json")
@@ -1400,9 +1471,12 @@ def check_secret_argv(levels, scripts):
 def main():
     check_overrides()
     levels = check_drift_overrides()
-    check_test_files()
+    # `go test ./...` passes on a module with no test file, so a fresh go stamp is not red on
+    # day one and the go profile needs no test-file check.
+    if profile != "go":
+        check_test_files()
     scripts = {}
-    if profile != "python":
+    if profile not in ("python", "go"):
         pkg = json.load(open(os.path.join(repo, "package.json")))
         check_engines_node(pkg)
         canon = json.load(open(os.path.join(kit, f"ts/package-scripts.{profile}.json")))
@@ -1440,7 +1514,7 @@ def main():
                 err(f"tsconfig relaxes protected flag {flag} — revert, or stage it via .quality-kit.json pendingFlags")
         check_vitest_workers(levels)
         check_script_workers(levels, scripts)
-    else:
+    elif profile == "python":
         check_xdist_workers(levels)
     check_secret_argv(levels, scripts)
 
@@ -1492,8 +1566,9 @@ def main():
         now = json.loads(subprocess.run(
             ["bash", os.path.join(kit, "bin/count-suppressions.sh"), repo],
             capture_output=True, text=True, check=True).stdout)
-        for k, allowed in base.items():
-            if now.get(k, 0) > allowed:
+        for k, count in now.items():
+            allowed = base.get(k, 0)
+            if count > allowed:
                 err(f"suppression budget exceeded: {k} {now[k]} > baseline {allowed} — remove them or bump .quality/suppression-baseline.json in this PR with justification")
 
 try:
