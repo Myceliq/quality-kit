@@ -326,11 +326,44 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   vendored/generated code. Not wired into stamped CI in v1; run it as an
   explicit CI step or locally.
 - `unitSelection.mergeGroup` — optional, TS profiles. `"select"` (the default
-  when absent) keeps merge-queue runs on `vitest run --changed <base>`, as pull
-  requests are; `"full"` runs the full unit suite on every merge-queue run.
+  when absent) selects the unit tests of merge-queue runs the way pull requests'
+  are: by `unitSelection.selector` when one is set, else by
+  `vitest run --changed <base>`; `"full"` runs the full unit suite on every merge-queue run.
   Pull requests always select. Any other value, or a file that cannot be read
   as one of these (not JSON, not an object, `unitSelection` not an object),
   fails closed to the full suite on merge-queue runs.
+- `unitSelection.selector` — optional, opt-in, never generated, TS profiles. The
+  repo-relative path of a script of the repo's own that picks the unit tests on
+  pull requests and merge-queue runs, in place of `vitest run --changed`. With
+  none set, nothing changes. `bin/unit-selector.sh` calls it from the repo's
+  checkout as
+  `node <base tree>/<selector> --suite unit --base <sha> --head <sha>`:
+  - The base tree is the **base commit's** whole tree with its own packages,
+    installed from its own lockfile, so a change cannot rewrite the script that
+    picks its tests, and the selector may import its neighbours and packages. The
+    pull request that adds a selector therefore runs the full suite. The extra
+    install costs about what the job's own does. It runs no install scripts: a
+    selector that needs what one builds fails, and the full suite runs.
+  - It prints `all`, `none`, or one test file per line. `none` is the only answer
+    that runs no unit tests. Vitest matches a path as a substring, not as a
+    pattern: `src/[id]/a.test.ts` is safe, and a longer path that contains a
+    printed one runs too.
+  - The full suite runs, and the step summary says why, when it prints nothing,
+    prints anything else, exits non-zero or takes over 120 s; when it does not
+    exist at the base commit, or that commit's packages do not install; when
+    Vitest collects none of the files; when the
+    change touches `.quality-kit.json`, a `package.json`, a lockfile, the package
+    manager's own settings, or a `tsconfig*.json`, `vitest.config.*` or
+    `vite.config.*` at any depth; and on merge-queue runs unless
+    `unitSelection.mergeGroup` is `"select"` or absent. Every other file that
+    `--changed` cannot follow (data, fixtures, snapshots) is the selector's to
+    place.
+  - The selected files run through `npm run test:unit`, with npm's environment and
+    hooks. A failing selected run is reported as it is, never replaced by a rerun.
+  - A helper process the selector leaves running is ended before the tests start,
+    unless it cleared the environment it was given.
+  - It has the job's read-only token as `GH_TOKEN`, in a step of its own; the
+    tests' step does not get that variable.
 - `deferValidate` — optional, opt-in, never generated, TS profiles. A list of
   event names, of which `"pull_request"` and `"push"` have an effect, e.g.
   `["pull_request", "push"]`. On a listed event the `Quality` workflow skips its
@@ -365,7 +398,8 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   the kit's gates work on this runner, on every change before it merges. Use it
   when the queue's run makes the pull-request and push runs repeat work.
   Deferring `push` removes the only CI run of the full unit suite: pull requests
-  and merge-queue runs select tests with `--changed` unless
+  and merge-queue runs select tests, with `--changed` or with the repo's own
+  selector (which may answer that none are needed), unless
   `unitSelection.mergeGroup` is `"full"`. A repo that lists `push` should
   therefore set `unitSelection.mergeGroup` to `"full"`, which makes the queue's
   run the full-suite run, unless it accepts selected tests as its only CI run.
@@ -417,7 +451,7 @@ triggers (`pull_request`, `push`, `merge_group`) carry it, and so do those of
 
 Before it installs anything, the job needs these on the runner: `bash`, `git`,
 `python3` (standard library only), `gh` (read only when `deferValidate` lists the
-event), the usual coreutils, `grep`, `sed` and `awk` (mawk is enough), and for the pnpm
+event), the usual GNU coreutils, `grep`, `sed` and `awk` (mawk is enough), and for the pnpm
 variant a `node` with `corepack`. `setup-node` brings the Node the repo's own steps
 run on. Nothing uses `sudo`, `apt` or Docker; what the repo's own `validate` needs is
 the repo's to check.

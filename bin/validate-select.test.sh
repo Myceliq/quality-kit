@@ -15,11 +15,26 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # Stub npm and pnpm: `run <script> [--if-present] [-- <args>]` runs that package.json
-# script with sh -c, node_modules/.bin on PATH, the args appended the way npm does.
+# script with sh -c (or --script-shell), node_modules/.bin on PATH, the args appended the way npm
+# does, with npm_lifecycle_event set and the script's pre and post hooks around it. An install
+# (`ci`, `install`) lays out the one package a selector imports and the workspace link, and runs
+# the repo's postinstall unless told not to.
 mkdir -p "$TMP/pm-bin"
 cat > "$TMP/pm-bin/npm" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${1:-}" = ci ] || [ "${1:-}" = install ]; then
+  mkdir -p node_modules/pkg && echo '{"name":"pkg","type":"module","main":"i.js"}' > node_modules/pkg/package.json
+  echo 'export const second = "src/c.test.ts";' > node_modules/pkg/i.js
+  ln -sfn ../packages/ws node_modules/ws
+  [[ " $* " == *" --ignore-scripts "* ]] || [ ! -f scripts/postinstall.sh ] || bash scripts/postinstall.sh
+  exit 0
+fi
+shell=sh hooks=1
+while [[ "${2:-}" == --* ]]; do
+  case "$2" in --script-shell=*) shell="${2#*=}" ;; --ignore-scripts) hooks=0 ;; --silent) ;; *) echo "stub: unknown $2" >&2; exit 2 ;; esac
+  set -- "$1" "${@:3}"
+done
 [ "${1:-}" = run ] || { echo "stub $(basename "$0"): only 'run' is stubbed, got: $*" >&2; exit 2; }
 script="$2"; shift 2
 if_present=0
@@ -30,7 +45,13 @@ if [ -z "$body" ]; then
   [ "$if_present" = 0 ] || exit 0
   echo "stub $(basename "$0"): no script $script" >&2; exit 1
 fi
-PATH="$PWD/node_modules/.bin:$PATH" exec sh -c "$body"' "$@"' sh "$@"
+export PATH="$PWD/node_modules/.bin:$PATH"
+[ "$#" = 0 ] || body="$body $*" # npm quotes some characters, but not [ or ]
+hook() { python3 -c 'import json,sys; print(json.load(open("package.json")).get("scripts", {}).get(sys.argv[1], ""))' "$1"; }
+for s in "pre$script" "$script" "post$script"; do
+  if [ "$s" = "$script" ]; then b="$body"; else b="$(hook "$s")"; [ "$hooks" = 1 ] && [ -n "$b" ] || continue; fi
+  npm_lifecycle_event="$s" "$shell" -c "$b"
+done
 EOF
 cp "$TMP/pm-bin/npm" "$TMP/pm-bin/pnpm"
 chmod +x "$TMP/pm-bin/npm" "$TMP/pm-bin/pnpm"
@@ -63,7 +84,7 @@ change() { # change <path>: a JSON file gains a harmless key, anything else a li
   esac
 }
 
-mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|failchanged|failfull>
+mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|failchanged|failfull|noselected|passnone|passnolist|failphrase|failnolist|failselected>
   local bin="$1/node_modules/.bin" t rc
   mkdir -p "$bin"
   for t in oxfmt oxlint tsc next; do
@@ -72,11 +93,21 @@ mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|fail
   done
   cat > "$bin/vitest" <<EOF
 #!/usr/bin/env bash
+# lists the files it would collect and runs none, so it is no line of the log
+case "\$*" in "list --filesOnly"*)
+  echo 'loading config'
+  case "$4" in *nolist) exit 1 ;; noselected | passnone) files='[]' ;; *) files='[{"file": "x"}]' ;; esac
+  out="\${@: -1}"; echo "\$files" > "\${out#--json=}"; exit 0 ;;
+esac
 echo "vitest \$*" >> "$2"
 case "$4:\$*" in
   nofiles:*--changed*) echo 'No test files found, exiting with code 0' ;;
   failchanged:*--changed*) exit 1 ;;
   failfull:run) exit 1 ;;
+  passnone:*.test.ts* | passnolist:*.test.ts*) echo 'No test files found, exiting with code 0' ;;
+  noselected:*.test.ts*) echo 'No test files found, exiting with code 1'; exit 1 ;;
+  failphrase:*.test.ts* | failnolist:*.test.ts*) echo 'a test printed: No test files found, exiting with code 1'; exit 1 ;;
+  failselected:*.test.ts*) exit 1 ;;
 esac
 exit 0
 EOF
@@ -588,21 +619,21 @@ PY
   names="$(grep -E '^      - (name|uses):' "$wf" | sed -E 's/^      - (name|uses): //')"
   table="$(step_table "$wf")"
   order="$(cut -f1 <<<"$table" | grep -xF -e 'Drift gate' -e "$PLAN" -e 'Kit self-test' -e setup-node \
-    -e 'Install dependencies' -e 'Drift ratchet (burn-down counts)' -e "$DEFERRED" -e Validate || true)"
+    -e 'Install dependencies' -e 'Drift ratchet (burn-down counts)' -e "$DEFERRED" -e 'Select unit tests' -e 'Validate with the selected unit tests' -e Validate || true)"
   if [ "$(step_part "$wf" id "$PLAN")" = defer ] \
     && [ "$(step_part "$wf" env "$PLAN")" = '          GH_TOKEN: ${{ github.token }}' ] \
     && [[ "$plan_run" != *'${{'* ]] \
     && [ "$(step_part "$wf" if "$DEFERRED")" = "steps.defer.outputs.defer == 'true'" ] \
-    && [ "$(step_part "$wf" if)" = "steps.defer.outputs.defer != 'true'" ] \
+    && [ "$(step_part "$wf" if)" = "steps.defer.outputs.defer != 'true' && steps.select.outputs.mode == ''" ] \
     && [ "$order" = "$(printf '%s\n' 'Drift gate' "$PLAN" 'Kit self-test' setup-node 'Install dependencies' \
-         'Drift ratchet (burn-down counts)' "$DEFERRED" Validate)" ]; then
+         'Drift ratchet (burn-down counts)' "$DEFERRED" 'Select unit tests' 'Validate with the selected unit tests' Validate)" ]; then
     ok "$v: the plan step sits after the drift gate, before Kit self-test and Validate"
   else
     bad "$v: the plan step sits after the drift gate, before Kit self-test and Validate" \
       "order: [$order] validate if: [$(step_part "$wf" if)]"
   fi
 
-  # a deferring run skips Kit self-test too: its condition is exactly Validate's
+  # a deferring run skips Kit self-test too, on the condition Validate also has
   if [ "$(step_part "$wf" if 'Kit self-test' 2>/dev/null)" = "steps.defer.outputs.defer != 'true'" ]; then
     ok "$v: Kit self-test runs only when defer is not true"
   else
@@ -621,13 +652,15 @@ PY
       ok "$v: $st runs on every event (no if:)"
     fi
   done
-  # and no other step gains a condition: exactly three steps carry an if:
+  # and no other step gains a condition; the two Validate steps' conditions exclude each other
   conditioned="$(awk -F '\t' '$2 != ""' <<<"$table")"
   if [ "$conditioned" = "$(printf '%s\t%s\n' 'Kit self-test' "steps.defer.outputs.defer != 'true'" \
-       "$DEFERRED" "steps.defer.outputs.defer == 'true'" Validate "steps.defer.outputs.defer != 'true'")" ]; then
-    ok "$v: only Kit self-test, the deferral step and Validate carry an if:"
+       "$DEFERRED" "steps.defer.outputs.defer == 'true'" 'Select unit tests' "steps.defer.outputs.defer != 'true'" \
+       'Validate with the selected unit tests' "steps.defer.outputs.defer != 'true' && steps.select.outputs.mode != ''" \
+       Validate "steps.defer.outputs.defer != 'true' && steps.select.outputs.mode == ''")" ]; then
+    ok "$v: only Kit self-test, the deferral, select and Validate steps carry an if:"
   else
-    bad "$v: only Kit self-test, the deferral step and Validate carry an if:" "[$conditioned]"
+    bad "$v: only Kit self-test, the deferral, select and Validate steps carry an if:" "[$conditioned]"
   fi
 
   # a run that does not defer still runs the self-test: the plan answers defer=false for a
@@ -741,5 +774,202 @@ else
   bad "negative control: without the conclusion test a failed queue run defers" "the test was not found to disarm"
 fi
 
+# --- unitSelection.selector: the repo's own script picks the unit tests (#186) -----------
+# Select and Validate steps run as the workflow wires them: the select step's output decides
+# which of the two Validate steps runs. The selectors are real node scripts.
+SELECT="Select unit tests"; SELECTED="Validate with the selected unit tests"
+for v in npm pnpm; do
+  wf="$DIR/../ts/quality.$v.yml"
+  envs="$(for st in "$SELECT" "$SELECTED" Validate; do step_part "$wf" env "$st" | grep -c GH_TOKEN || true; done | xargs)"
+  if [ "$envs" = "1 0 0" ] && [ "$(grep -c '^ *GH_TOKEN:' "$wf")" = 2 ]; then
+    ok "$v: the select step has GH_TOKEN and neither Validate step does"
+  else bad "$v: the select step has GH_TOKEN and neither Validate step does" "GH_TOKEN per step: $envs"; fi
+  if [ "$(step_part "$wf" run "$SELECT")" = 'bash .quality-kit-src/bin/unit-selector.sh' ] && [ "$(step_part "$wf" id "$SELECT")" = select ] \
+    && [[ "$(step_part "$wf" run "$SELECTED")" != *'${{'* ]]; then
+    ok "$v: the select step runs the pinned kit's script, and no expression is spliced into the shell"
+  else bad "$v: the select step runs the pinned kit's script, and no expression is spliced into the shell" "$(step_part "$wf" run "$SELECT")"; fi
+done
+
+sel_tpl() { # sel_tpl <name> <selector body> [unitSelection JSON]: template tpl-<npm|pnpm>-<name>
+  local v
+  for v in npm pnpm; do
+    [ -d "$TMP/tpl-$v-nextjs" ] && cp -a "$TMP/tpl-$v-nextjs" "$TMP/tpl-$v-$1"
+    (cd "$TMP/tpl-$v-$1" && mkdir -p scripts packages/ws 'src/[id]' src/i \
+      && printf '%s\n' "$2" > scripts/pick.mjs \
+      && echo 'export const file = "src/a.test.ts";' > scripts/lib.mjs \
+      && echo 'export const ws = "base";' > packages/ws/index.mjs && echo '{"main":"index.mjs"}' > packages/ws/package.json \
+      && for f in src/a.test.ts src/c.test.ts 'src/[id]/b.test.ts' src/i/b.test.ts; do echo '//' > "$f"; done \
+      && SEL="${3-}" python3 -c '
+import json, os
+d = json.load(open(".quality-kit.json"))
+d["unitSelection"] = json.loads(os.environ["SEL"] or "{\"selector\": \"scripts/pick.mjs\"}")
+json.dump(d, open(".quality-kit.json", "w"))' \
+      && git add -A && gitc commit -q -m selector) || { echo "FAIL selector template $1"; echo FAILURES; exit 1; }
+  done
+}
+SCRIPT="$DIR/unit-selector.sh"
+select_run() { # select_run <npm|pnpm> <event> [base]: both steps in W, sets MODE, SUMMARY, RC and LOG
+  local wf="$DIR/../ts/quality.$1.yml" name=Validate list
+  mkdir -p "$W.tmp"; : > "$W.out"; : > "$W.sum"; MODE=""; RC=0
+  (cd "$W" && "$TMP/pm-bin/$1" install && cp -R "$DIR" "$W.kit" && mkdir -p .quality-kit-src && ln -sfn "$W.kit" .quality-kit-src/bin)
+  (cd "$W" && EVENT_NAME="$2" BASE_SHA="${3-$B}" RUNNER_TEMP="$W.tmp" GITHUB_OUTPUT="$W.out" GITHUB_STEP_SUMMARY="$W.sum" \
+    GH_TOKEN=tok PATH="$TMP/pm-bin:$PATH" bash "$SCRIPT") >"$TMP/select.out" 2>&1 || { RC=99; cp "$TMP/select.out" "$TMP/step.out"; return 0; }
+  MODE="$(sed -n 's/^mode=//p' "$W.out")"; list="$(sed -n 's/^list=//p' "$W.out")"
+  [ -z "$MODE" ] || name="$SELECTED"
+  step_part "$wf" run "$name" > "$TMP/step.sh"
+  export UNIT_MODE="$MODE" UNIT_LIST="$list" GITHUB_STEP_SUMMARY="$W.sum"
+  run_step "$TMP/step.sh" "$2" "${3-$B}"
+  unset UNIT_MODE UNIT_LIST GITHUB_STEP_SUMMARY
+  SUMMARY="$(cat "$W.sum")"
+}
+expect_sel() { # expect_sel <name> <mode> <vitest lines> <summary text>
+  if [ "$MODE" = "$2" ] && { [ -z "$4" ] && [ -z "$SUMMARY" ] || { [ -n "$4" ] && [[ "$SUMMARY" == *"$4"* ]]; }; }; then
+    check "$1" zero "$3"
+  else bad "$1" "mode=[$MODE] summary=[$SUMMARY] select: $(cat "$TMP/select.out")"; fi
+}
+FULL="vitest run"
+
+if ! command -v node >/dev/null; then
+  if [ -n "${KIT_SELFTEST_NO_TOOLCHAIN:-}" ]; then echo "SKIP the selector cases: no node on PATH and KIT_SELFTEST_NO_TOOLCHAIN opts out"
+  else bad "the selector cases" "no node on PATH"; fi
+else
+TWO='console.log("src/a.test.ts\nsrc/c.test.ts");'
+sel_tpl two "$TWO"
+for v in npm pnpm; do
+  fixture "$v" two ok - src/a.ts; select_run "$v" pull_request
+  expect_sel "$v: the two files a selector prints are the two that run" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2 test file(s)"
+  if grep -q '^next build' "$LOG" && grep -q '^tsc' "$LOG"; then ok "$v: the rest of the validate chain still runs"
+  else bad "$v: the rest of the validate chain still runs" "$(cat "$LOG")"; fi
+done
+[ -z "$(git -C "$W" status --porcelain -- . ':!node_modules' ':!.quality-kit-src')" ] && [ "$(git -C "$W" worktree list | wc -l)" = 1 ] \
+  && ok "selecting leaves the checkout, its index and its worktree list alone" \
+  || bad "selecting leaves the checkout, its index and its worktree list alone" "$(git -C "$W" status --porcelain)"
+rm -f "$LOG"; select_run npm push ""
+expect_sel "a push never asks the selector" "" "$FULL" ""
+
+sel_tpl unset "$TWO" '{"mergeGroup": "select"}'
+fixture npm unset ok - src/a.ts; select_run npm pull_request
+expect_sel "with no selector set, Validate runs as before" "" "$FULL --changed $B" ""
+
+# A change that rewrites the selector is judged by the base's copy, which also sees the base's
+# copy of a workspace package it imports.
+fixture npm two ok - src/a.ts
+(cd "$W" && echo 'console.log("none");' > scripts/pick.mjs && gitc -c core.hooksPath=/dev/null commit -qam rewrite)
+select_run npm pull_request
+expect_sel "a selector rewritten by the change is ignored: the base's copy answers" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"
+
+sel_tpl imports 'import { file } from "./lib.mjs"; import { second } from "pkg"; import { ws } from "ws";
+import { execFileSync } from "node:child_process"; import { existsSync } from "node:fs";
+const [suite, name, base, b, head, h] = process.argv.slice(2);
+const at = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const good = suite === "--suite" && name === "unit" && base === "--base" && b.length === 40 && head === "--head" && h === at
+  && process.env.GH_TOKEN === "tok" && ws === "base" && existsSync("src/head-only.ts") && process.argv[1] === import.meta.filename;
+console.log(good ? file + "\n" + second : "all");'
+fixture npm imports ok - src/a.ts src/head-only.ts
+(cd "$W" && echo 'export const ws = "head";' > packages/ws/index.mjs && gitc -c core.hooksPath=/dev/null commit -qam ws)
+select_run npm pull_request
+expect_sel "a selector imports a sibling, a package and the base's workspace package; it gets the shas, the token and the head as cwd" \
+  selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"
+
+sel_tpl brackets 'console.log("src/[id]/b.test.ts");'
+fixture npm brackets ok - src/a.ts; select_run npm pull_request
+expect_sel "a path with [ and ] is passed as it is, beside a file the pattern would match" selected "$FULL src/[id]/b.test.ts" "selected - 1"
+
+sel_tpl none 'console.log("none");'
+fixture npm none ok - src/a.ts; select_run npm pull_request
+expect_sel "none runs no unit tests" none "" "none - "
+
+# The select step holds the token in the change's own directory: a json.py there must not run.
+fixture npm two ok - src/a.ts
+cat > "$W/json.py" <<'PY'
+import os, sys
+if "GH_TOKEN" in os.environ:
+    print("json.py ran in the select step"); os._exit(0)
+sys.path = [p for p in sys.path if p not in ("", os.getcwd())]
+del sys.modules["json"]
+import json
+PY
+select_run npm pull_request
+expect_sel "a json.py in the change is not imported by the select step" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"
+
+all_case() { # all_case <test name> <template> <selector body> <reason> [unitSelection JSON]
+  sel_tpl "$2" "$3" "${5-}"; fixture npm "$2" ok - src/a.ts; select_run npm pull_request
+  expect_sel "$1 runs the full suite" all "$FULL" "all - $4"
+}
+all_case "a selector that prints all" saysall 'console.log("all");' "scripts/pick.mjs asked for the full suite"
+all_case "a selector that exits 3" exits 'console.log("src/a.test.ts"); process.exit(3);' "scripts/pick.mjs exited 3"
+all_case "a selector that prints nothing and exits 0" empty '' "scripts/pick.mjs: it printed nothing"
+all_case "a path that does not exist" ghost 'console.log("src/a.test.ts\nsrc/gone.test.ts");' "scripts/pick.mjs: it printed 'src/gone.test.ts'"
+all_case "none among paths" mixed 'console.log("src/a.test.ts\nnone");' "scripts/pick.mjs: it printed 'none'"
+all_case "an option in place of a path" option 'console.log("--config=x");' "scripts/pick.mjs: it printed '--config=x'"
+all_case "more paths than a command line holds" long 'console.log("src/a.test.ts\n".repeat(9000));' "scripts/pick.mjs: it printed 9000 paths"
+all_case "a selector missing at the base" missing '' "scripts/none.mjs does not exist at the base" '{"selector": "scripts/none.mjs"}'
+all_case "a selector outside the repo" outside '' "unitSelection.selector is not a repo-relative path" '{"selector": "../pick.mjs"}'
+all_case "a selector that is not a string" notstring '' "unitSelection.selector is not a repo-relative path" '{"selector": null}'
+
+for f in package.json package-lock.json .quality-kit.json tsconfig.json packages/ws/tsconfig.test.json vitest.config.mts packages/ws/vite.config.ts; do
+  fixture npm none ok - "$f"; select_run npm pull_request
+  expect_sel "a change to $f runs the full suite without asking" all "$FULL" "all - the change touches"
+done
+fixture npm two ok - src/a.ts; echo '{' > "$W/.quality-kit.json"; select_run npm pull_request
+expect_sel "an unreadable .quality-kit.json runs the full suite" all "$FULL" "all - .quality-kit.json could not be read"
+fixture npm two ok - src/a.ts; select_run npm pull_request ""
+expect_sel "an empty base runs the full suite" all "$FULL" "all - no usable base"
+
+# The limit, shortened from 120 s; the selector leaves a child that holds its stdout open.
+sel_tpl slow 'import { spawn } from "node:child_process"; spawn("sleep", ["30"], { stdio: "inherit", detached: true }).unref(); setInterval(() => {}, 1000);'
+sed 's/timeout -k 5 120 node/timeout -k 5 2 node/' "$DIR/unit-selector.sh" > "$TMP/pm-bin/short.sh"; cp "$DIR/detect-manager.sh" "$TMP/pm-bin/"; SCRIPT="$TMP/pm-bin/short.sh"
+fixture npm slow ok - src/a.ts; SECONDS=0; export PROBE="$W"; select_run npm pull_request; export -n PROBE
+if cmp -s "$TMP/pm-bin/short.sh" "$DIR/unit-selector.sh" || [ "$SECONDS" -ge 20 ]; then bad "the time limit ends the selector" "took $SECONDS s"; fi
+expect_sel "a selector that never answers runs the full suite" all "$FULL" "did not answer within 120 s"
+if [ -n "$(grep -lzxF "PROBE=$W" /proc/[0-9]*/environ 2>/dev/null || true)" ]; then bad "a helper the selector detached is ended with it" "still running"
+else ok "a helper the selector detached is ended with it"; fi
+SCRIPT="$DIR/unit-selector.sh"
+
+for mg in full select; do
+  sel_tpl "mg$mg" "$TWO" "{\"selector\": \"scripts/pick.mjs\", \"mergeGroup\": \"$mg\"}"
+  fixture npm "mg$mg" ok - src/a.ts; select_run npm merge_group
+  if [ "$mg" = full ]; then expect_sel "merge_group with mergeGroup full runs the full suite" all "$FULL" "mergeGroup in .quality-kit.json is not"
+  else expect_sel "merge_group with mergeGroup select asks the selector" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"; fi
+done
+
+fixture npm two noselected - src/a.ts; select_run npm pull_request
+expect_sel "selected files Vitest does not collect run the full suite" selected "$FULL src/a.test.ts src/c.test.ts"$'\n'"$FULL" "all - Vitest collected none"
+fixture npm two failnolist - src/a.ts; select_run npm pull_request
+check "without a file listing a failing selected run still fails, with no second run" nonzero "$FULL src/a.test.ts src/c.test.ts"
+fixture npm two passnolist - src/a.ts; select_run npm pull_request
+check "without a file listing a passing run that says nothing was found runs the full suite" zero "$FULL src/a.test.ts src/c.test.ts"$'\n'"$FULL"
+fixture npm two passnone - src/a.ts; select_run npm pull_request
+expect_sel "a selected run that passes with nothing collected runs the full suite, also when the config logs" selected "$FULL src/a.test.ts src/c.test.ts"$'\n'"$FULL" "all - Vitest collected none"
+fixture npm two failselected - src/a.ts; select_run npm pull_request
+check "a failing selected run fails, with no second run" nonzero "$FULL src/a.test.ts src/c.test.ts"
+fixture npm two failphrase - src/a.ts; select_run npm pull_request
+check "a failing selected run that prints 'No test files found' still fails, with no second run" nonzero "$FULL src/a.test.ts src/c.test.ts"
+
+# npm itself runs the script: its environment is there, and each hook runs once, without the paths.
+sel_tpl hooks "$TWO"
+for v in npm pnpm; do
+  (cd "$TMP/tpl-$v-hooks" && python3 -c '
+import json
+d = json.load(open("package.json"))
+d["scripts"].update({"pretest:unit": "vitest pre", "posttest:unit": "vitest post", "test:unit": "test \"$npm_lifecycle_event\" = test:unit && vitest run"})
+json.dump(d, open("package.json", "w"))' && git add -A && gitc commit -q -m hooks)
+  fixture "$v" hooks ok - src/a.ts; select_run "$v" pull_request
+  expect_sel "$v: selected tests run in npm's script environment, between one pre and one post hook" selected \
+    "vitest pre"$'\n'"$FULL src/a.test.ts src/c.test.ts"$'\n'"vitest post" "selected - 2"
+done
+
+# An install script may copy the change's own source into node_modules, with no manifest changed.
+# The script fails in the base tree, which has no .git, so it must not run there.
+sel_tpl installed 'import { second } from "pkg"; console.log(second);'
+for v in npm pnpm; do
+  (cd "$TMP/tpl-$v-installed" && echo 'cp scripts/generated.js node_modules/pkg/i.js && test -e .git' > scripts/postinstall.sh \
+    && echo 'export const second = "src/c.test.ts";' > scripts/generated.js && git add -A && gitc commit -q -m postinstall)
+  fixture "$v" installed ok - src/a.ts
+  (cd "$W" && echo 'export const second = "none";' > scripts/generated.js && gitc -c core.hooksPath=/dev/null commit -qam generated)
+  select_run "$v" pull_request
+  expect_sel "$v: a package the change's install script wrote is not the one the selector imports" selected "$FULL src/c.test.ts" "selected - 1"
+done
+fi
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

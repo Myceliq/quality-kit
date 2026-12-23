@@ -820,45 +820,191 @@ rc=0; out="$(FAKE_LIST_JUNK=1 fz)" || rc=$?
   && ok "go: make fuzz fails on listing output it does not recognise" || bad "go: make fuzz fails on listing output it does not recognise" "rc=$rc $out"
 rm -r "$FZ"
 
-# --- go: the factory's sealed gate holds back `make vuln` alone ---------------------------------
+# --- go: the factory's sealed gate holds back `make vuln`, and drops `-race` only without cgo -----
 # govulncheck fetches its database from vuln.go.dev, and the factory's sealed gate (FACTORY_GATE=1)
 # runs with no network. Ruling (software-factory#5346, option 3): skip that one network step there
 # and keep the vulnerability check everywhere else. validate_args sets the make arguments of the
 # `make validate` case below: under the flag `vuln` alone is held done (make -o) and a SKIP line
 # names it, so format, lint and the unit tests still run; without the flag the whole target runs,
 # and a VULN line says so, so every CI log shows the vulnerability check ran.
+# The -race skip is a separate decision from the vuln skip. `go test -race` needs cgo (CGO_ENABLED=1
+# and a C compiler) and the sealed gate has neither, so -race cannot run there. The alternative is a C
+# compiler in the gate image. Under the flag AND with cgo confirmed absent only, the case puts a
+# case-local `go` first on its PATH (norace_go) that drops `-race` from `go test` alone and runs the
+# real go, by the absolute path resolved before the PATH changed, with everything else as given; a
+# SKIP line names it. `make -o vuln validate` still runs the stamped test-unit recipe itself (its
+# -shuffle=on, -p and environment), minus -race, and the case fails if no `-race` was dropped, so the
+# SKIP line never claims a drop that did not happen. CI keeps -race: it runs this suite without the
+# flag, so no case-local go. The stamped test-unit is unchanged; this is the kit's own stamp test.
+# cgo_ok [dir]: 0 when cgo is available in dir's go environment (CGO_ENABLED=1 and `go env CC`
+# resolves there), 1 when it is confirmed absent, 2 when `go env` itself failed. Only 1 drops -race:
+# a failed probe keeps it, so the real run decides and fails loudly.
+cgo_ok() {
+  local enabled cc
+  enabled="$(cd "${1:-.}" && GOTOOLCHAIN=local go env CGO_ENABLED 2>/dev/null)" || return 2
+  [ "$enabled" = 1 ] || return 1
+  cc="$(cd "${1:-.}" && GOTOOLCHAIN=local go env CC 2>/dev/null)" || return 2
+  cc="${cc%% *}"
+  [ -n "$cc" ] && (cd "${1:-.}" && command -v "$cc" >/dev/null 2>&1) || return 1
+}
+# validate_args [dir]: dir is the module the case runs in, where cgo is probed. Sets VALIDATE_ARGS
+# and, when -race is dropped, NORACE_GO to the real go the case-local one runs (resolved on the
+# caller's PATH).
 validate_args() {
-  VALIDATE_ARGS=(validate)
+  local cgo=0
+  VALIDATE_ARGS=(validate); NORACE_GO=
   if [ "${FACTORY_GATE:-}" = 1 ]; then
     VALIDATE_ARGS=(-o vuln validate)
     echo "SKIP go: make vuln — govulncheck fetches vuln.go.dev and FACTORY_GATE=1 (the factory's sealed gate) has no network; the rest of make validate runs"
+    cgo_ok "${1:-.}" || cgo=$?
+    if [ "$cgo" = 1 ]; then
+      NORACE_GO="$(command -v go)"
+      echo "SKIP go: -race needs cgo and FACTORY_GATE=1 (the factory's sealed gate) has none; the tests still run; CI runs them with -race"
+    fi
   else
     echo "VULN go: make validate runs vuln (govulncheck ./...): FACTORY_GATE is not 1"
   fi
 }
+# norace_go <dir> <real go>: writes <dir>/go. For `go test` it drops each argument that is exactly
+# `-race` and then touches <dir>/dropped; every other argument and every other go command pass
+# through unchanged. It execs <real go>, an absolute path, never a PATH lookup that could find itself.
+norace_go() {
+  printf '#!/bin/sh\nif [ "${1:-}" = test ]; then\n  for a; do shift; if [ "$a" = -race ]; then : > "%s/dropped"; else set -- "$@" "$a"; fi; done\nfi\nexec "%s" "$@"\n' \
+    "$1" "$2" > "$1/go"
+  chmod +x "$1/go"
+}
+# run_validate_case <run>: the case itself, `<run> make VALIDATE_ARGS`. <run> puts RACE_WRAP (when
+# set) first on its PATH. RACE_WRAP is set for that one call only and its directory is removed after,
+# so nothing else ever runs through the case-local go.
+run_validate_case() {
+  local wrap rc=0
+  [ -n "$NORACE_GO" ] || { "$1" make "${VALIDATE_ARGS[@]}"; return; }
+  case "$NORACE_GO" in
+    /*) ;;
+    *) echo "go: the real go for the case-local one is not an absolute path: '$NORACE_GO'"; return 1 ;;
+  esac
+  wrap="$(mktemp -d)"
+  norace_go "$wrap" "$NORACE_GO"
+  RACE_WRAP="$wrap" "$1" make "${VALIDATE_ARGS[@]}" || rc=$?
+  if [ "$rc" = 0 ] && [ ! -e "$wrap/dropped" ]; then
+    echo "go: the SKIP line says -race was dropped, but no go test received -race"; rc=1
+  fi
+  rm -r "$wrap"
+  return "$rc"
+}
 # Both arms against the stamped go/Makefile.quality itself, its tools replaced by stubs that log
 # their calls, so this needs no toolchain and no network and runs everywhere (it sits before the
 # pinned-go branch below for that reason).
-VT="$(mktemp -d)"; mkdir "$VT/bin"
-for t in gofumpt goimports golangci-lint govulncheck go; do
+# The stub `go` answers `go env CGO_ENABLED` / `go env CC` from FAKE_CGO / FAKE_CC, refuses -race
+# without cgo and an unknown GOFLAGS flag the way the real one does, and logs the argv it received;
+# `cc` is a stub C compiler. The Makefile is copied from a path with a space in it, as a kit checkout
+# may have.
+gate_before="${FACTORY_GATE-unset}"
+VT="$(mktemp -d)"; mkdir "$VT/bin" "$VT/a kit"
+for t in gofumpt goimports golangci-lint govulncheck cc; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$VT" > "$VT/bin/$t"; chmod +x "$VT/bin/$t"
 done
+cat > "$VT/bin/go" <<GO
+#!/bin/sh
+case "\$1 \$2" in
+  "env CGO_ENABLED") [ -z "\${FAKE_ENV_FAIL:-}" ] || exit 1; echo "\${FAKE_CGO:-1}"; exit 0 ;;
+  "env CC") echo "\${FAKE_CC:-cc}"; exit 0 ;;
+esac
+echo "go \$*" >> "$VT/calls"
+case " \${GOFLAGS:-} " in
+  *" -not-a-flag "*) echo "go: parsing \\\$GOFLAGS: unknown flag -not-a-flag" >&2; exit 2 ;;
+esac
+case " \$* " in
+  *" -race "*) [ "\${FAKE_CGO:-1}" = 1 ] || { echo "go: -race requires cgo; enable cgo by setting CGO_ENABLED=1" >&2; exit 2; } ;;
+esac
+GO
+chmod +x "$VT/bin/go"
+cp "$DIR/../go/Makefile.quality" "$VT/a kit/Makefile.quality"
+cp "$VT/a kit/Makefile.quality" "$VT/Makefile"
+vt() { (cd "$VT" && PATH="${RACE_WRAP:+$RACE_WRAP:}$VT/bin:$PATH" "$@" 2>&1); }
+# vrun <FACTORY_GATE> <FAKE_CGO> <FAKE_CC>: the case with the stubs, then one `go test -race after`
+# call outside it (no case-local go may be left on the PATH for it).
+# vrun runs only inside $(...), so its exports and the GO_TEST_P unset stay in that subshell: the
+# arms pin the default `-p 4` whatever the caller sets.
 vrun() {
-  : > "$VT/calls"; validate_args
-  (cd "$VT" && PATH="$VT/bin:$PATH" make -s -f "$DIR/../go/Makefile.quality" "${VALIDATE_ARGS[@]}" 2>&1)
+  local rc=0
+  : > "$VT/calls"
+  unset GO_TEST_P
+  export FACTORY_GATE="$1" FAKE_CGO="$2" FAKE_CC="$3"
+  PATH="$VT/bin:$PATH" validate_args "$VT"
+  run_validate_case vt || rc=$?
+  vt go test -race after >/dev/null || true
+  return "$rc"
 }
-rc=0; out="$(FACTORY_GATE=1 vrun)" || rc=$?; calls="$(cat "$VT/calls")"
+gotest() { echo "$calls" | grep '^go test' | grep -v ' after$'; }
+rc=0; out="$(vrun 1 1 cc)" || rc=$?; calls="$(cat "$VT/calls")"
 [ "$rc" = 0 ] && echo "$out" | grep -qF "SKIP go: make vuln — govulncheck fetches vuln.go.dev" \
-  && ! echo "$out" | grep -q '^VULN' && ! echo "$calls" | grep -q '^govulncheck' \
+  && ! echo "$out" | grep -q '^VULN' && ! echo "$out" | grep -qF 'SKIP go: -race' && ! echo "$calls" | grep -q '^govulncheck' \
   && echo "$calls" | grep -q '^gofumpt -l' && echo "$calls" | grep -q '^golangci-lint run' \
-  && echo "$calls" | grep -q '^go test' \
-  && ok "go: under FACTORY_GATE=1 make validate names and skips vuln alone" \
-  || bad "go: under FACTORY_GATE=1 make validate names and skips vuln alone" "rc=$rc out=$out calls=$calls"
-rc=0; out="$(FACTORY_GATE= vrun)" || rc=$?; calls="$(cat "$VT/calls")"
+  && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
+  && ok "go: under FACTORY_GATE=1 with cgo make validate skips vuln alone and runs -race" \
+  || bad "go: under FACTORY_GATE=1 with cgo make validate skips vuln alone and runs -race" "rc=$rc out=$out calls=$calls"
+rc=0; out="$(vrun "" 1 cc)" || rc=$?; calls="$(cat "$VT/calls")"
 [ "$rc" = 0 ] && ! echo "$out" | grep -q '^SKIP' && echo "$out" | grep -qF "VULN go: make validate runs vuln" \
-  && echo "$calls" | grep -qx 'govulncheck ./...' \
-  && ok "go: without FACTORY_GATE make validate runs vuln" \
-  || bad "go: without FACTORY_GATE make validate runs vuln" "rc=$rc out=$out calls=$calls"
+  && echo "$calls" | grep -qx 'govulncheck ./...' && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
+  && ok "go: without FACTORY_GATE make validate runs vuln and -race" \
+  || bad "go: without FACTORY_GATE make validate runs vuln and -race" "rc=$rc out=$out calls=$calls"
+for cgo in "0 cc" "1 no-such-cc"; do
+  rc=0; out="$(vrun 1 $cgo)" || rc=$?; calls="$(cat "$VT/calls")"
+  [ "$rc" = 0 ] && [ "$(echo "$out" | grep -cF "SKIP go: -race needs cgo and FACTORY_GATE=1")" = 1 ] \
+    && [ "$(gotest)" = "go test -shuffle=on -p 4 ./..." ] \
+    && echo "$calls" | grep -q '^golangci-lint run' && echo "$calls" | grep -qx 'go test -race after' \
+    && ok "go: under FACTORY_GATE=1 without cgo ($cgo) the stamped test-unit runs with only -race dropped, and nothing after the case" \
+    || bad "go: under FACTORY_GATE=1 without cgo ($cgo) the stamped test-unit runs with only -race dropped, and nothing after the case" "rc=$rc out=$out calls=$calls"
+done
+rc=0; out="$(FAKE_ENV_FAIL=1 vrun 1 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" != 0 ] && ! echo "$out" | grep -qF 'SKIP go: -race' && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
+  && ok "go: under FACTORY_GATE=1 a failed cgo probe keeps -race (no skip)" \
+  || bad "go: under FACTORY_GATE=1 a failed cgo probe keeps -race (no skip)" "rc=$rc out=$out calls=$calls"
+rc=0; out="$(vrun "" 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" != 0 ] && ! echo "$out" | grep -qF 'SKIP go: -race' && echo "$out" | grep -qF -- '-race requires cgo' \
+  && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
+  && ok "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" \
+  || bad "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" "rc=$rc out=$out calls=$calls"
+# Armed: a setting the recipe itself makes (an invalid GOFLAGS) reaches the real go under the flag
+# without cgo, so the case fails there too.
+sed 's/^test-unit: ; go test/test-unit: ; GOFLAGS=-not-a-flag go test/' "$VT/a kit/Makefile.quality" > "$VT/Makefile"
+rc=0; out="$(vrun 1 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" != 0 ] && echo "$out" | grep -qF 'unknown flag -not-a-flag' && [ "$(gotest)" = "go test -shuffle=on -p 4 ./..." ] \
+  && ok "go: armed — under FACTORY_GATE=1 without cgo a broken test-unit recipe still fails the case" \
+  || bad "go: armed — under FACTORY_GATE=1 without cgo a broken test-unit recipe still fails the case" "rc=$rc out=$out calls=$calls"
+# Armed: a stamped recipe that lost -race fails the case under the flag without cgo, rather than
+# passing behind a SKIP line that names a drop that never happened.
+sed 's/^test-unit: ; go test -race /test-unit: ; go test /' "$VT/a kit/Makefile.quality" > "$VT/Makefile"
+rc=0; out="$(vrun 1 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" != 0 ] && echo "$out" | grep -qF 'no go test received -race' && [ "$(gotest)" = "go test -shuffle=on -p 4 ./..." ] \
+  && ok "go: armed — under FACTORY_GATE=1 without cgo a test-unit recipe without -race fails the case" \
+  || bad "go: armed — under FACTORY_GATE=1 without cgo a test-unit recipe without -race fails the case" "rc=$rc out=$out calls=$calls"
+cp "$VT/a kit/Makefile.quality" "$VT/Makefile"
+# Armed: a real go found by a relative PATH entry is refused, not exec'd from wherever make runs.
+rc=0; out="$(cd "$VT" && : > calls && unset GO_TEST_P && export FACTORY_GATE=1 FAKE_CGO=0 FAKE_CC=cc \
+  && PATH="bin:$PATH" validate_args . && run_validate_case vt)" || rc=$?
+[ "$rc" != 0 ] && echo "$out" | grep -qF "not an absolute path: 'bin/go'" && ! grep -q '^go test' "$VT/calls" \
+  && ok "go: the case-local go refuses a real go that is not an absolute path" \
+  || bad "go: the case-local go refuses a real go that is not an absolute path" "rc=$rc out=$out"
+# The case-local go itself, against a real go that prints each argument it receives in brackets.
+VW="$(mktemp -d)"; mkdir "$VW/w" "$VW/v"
+printf '#!/bin/sh\nprintf "[%%s]" "$@"\n' > "$VW/real go"; chmod +x "$VW/real go"
+norace_go "$VW/w" "$VW/real go"; norace_go "$VW/v" "$VW/real go"
+out="$("$VW/w/go" test -race 'a b' -racex -race=1 ./...)"
+[ "$out" = "[test][a b][-racex][-race=1][./...]" ] && [ -e "$VW/w/dropped" ] \
+  && ok "go: the case-local go drops exactly -race from go test and passes every other argument as given" \
+  || bad "go: the case-local go drops exactly -race from go test and passes every other argument as given" "out=$out"
+out="$("$VW/v/go" vet -race 'a b')"
+[ "$out" = "[vet][-race][a b]" ] && [ ! -e "$VW/v/dropped" ] \
+  && ok "go: the case-local go leaves every command but go test unchanged" \
+  || bad "go: the case-local go leaves every command but go test unchanged" "out=$out"
+rm -r "$VW"
+# The arms set FACTORY_GATE only inside their own subshells: the real case below must still see the
+# caller's value (in a sealed gate, 1).
+[ "${FACTORY_GATE-unset}" = "$gate_before" ] \
+  && ok "go: the stub arms leave the suite's FACTORY_GATE as they found it" \
+  || bad "go: the stub arms leave the suite's FACTORY_GATE as they found it" "before=$gate_before after=${FACTORY_GATE-unset}"
 rm -r "$VT"
 
 # the profile reads go.mod with the go command, so these cases need the pinned go (the CI job installs it)
@@ -1134,10 +1280,12 @@ GO
   rc=0; out="$(bash "$S" "$V" --profile go 2>&1)" || rc=$?
   [ "$rc" = 0 ] || bad "go: stamp the validate fixture" "rc=$rc $out"
   # -p 4 and a soft memory cap: shared-machine load caps, harmless on a CI runner.
-  mk() { (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 make "$@" 2>&1); }
-  validate_args
-  rc=0; out="$(mk "${VALIDATE_ARGS[@]}")" || rc=$?
-  [ "$rc" = 0 ] && ok "go: make ${VALIDATE_ARGS[*]} passes on a freshly stamped module" || bad "go: make ${VALIDATE_ARGS[*]} passes on a freshly stamped module" "rc=$rc $out"
+  mkrun() { (cd "$V" && PATH="${RACE_WRAP:+$RACE_WRAP:}$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 "$@" 2>&1); }
+  mk() { mkrun make "$@"; }
+  PATH="$GOPATHS" validate_args "$V"
+  label="go: make ${VALIDATE_ARGS[*]}${NORACE_GO:+ (-race dropped)} passes on a freshly stamped module"
+  rc=0; out="$(run_validate_case mkrun)" || rc=$?
+  [ "$rc" = 0 ] && ok "$label" || bad "$label" "rc=$rc $out"
   rc=0; out="$(mk fuzz FUZZTIME=1s)" || rc=$?
   [ "$rc" = 0 ] && ok "go: make fuzz passes on a module with no Fuzz targets" || bad "go: make fuzz passes on a module with no Fuzz targets" "rc=$rc $out"
   # Armed: the same targets fail on a misformatted file and on a forbidden call.
