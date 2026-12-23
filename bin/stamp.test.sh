@@ -841,7 +841,7 @@ cgo_ok() {
   [ "$enabled" = 1 ] || return 1
   cc="$(cd "${1:-.}" && GOTOOLCHAIN=local go env CC 2>/dev/null)" || return 2
   cc="${cc%% *}"
-  [ -n "$cc" ] && command -v "$cc" >/dev/null 2>&1 || return 1
+  [ -n "$cc" ] && (cd "${1:-.}" && command -v "$cc" >/dev/null 2>&1) || return 1
 }
 # validate_args [dir]: dir is the module the case runs in, where cgo is probed.
 validate_args() {
