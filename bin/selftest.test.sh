@@ -567,7 +567,8 @@ fi
 
 # --- the Stop hook's kill reaches every suite ---
 # What hooks/stop-validate.sh does to `make validate-fast`: SIGTERM to its process group, and SIGKILL
-# as soon as the leader has gone. b ignores SIGTERM. Prints which suites are left.
+# as soon as the leader has gone. b ignores SIGTERM. Prints the leader's
+# status and which suites are left.
 root="$tmpbase/hook"
 mkroot "$root"
 for n in b c; do printf 'echo $$ > "%s.new"; mv "%s.new" "%s"; exec sleep 60\n' "$root/$n.pid" "$root/$n.pid" "$root/$n.pid" > "$root/$n.test.sh"; done
@@ -581,12 +582,13 @@ p = subprocess.Popen(["sh", "-c", "make validate; true"], cwd=root, stdout=subpr
 end = time.time() + 20
 while not all(map(os.path.exists, files)) and time.time() < end:
     time.sleep(0.05)
+rc = "none, the group was gone"
 try:
     os.killpg(p.pid, signal.SIGTERM)
     try:
-        p.wait(2)
+        rc = p.wait(2)
     except subprocess.TimeoutExpired:
-        pass
+        rc = "none in 2 s"
     os.killpg(p.pid, signal.SIGKILL)
 except ProcessLookupError:
     pass
@@ -600,10 +602,10 @@ for f in files:
         left.append(f[-5] + " never started")
     except ProcessLookupError:
         pass
-print("left", *left)
+print("status", 128 - rc if isinstance(rc, int) and rc < 0 else rc, "left", *left)
 PY
 )"
-[ "$out" = "left" ] && ok "the Stop hook's kill of the group reaches every suite" \
+[ "$out" = "status 143 left" ] && ok "the Stop hook's kill of the group reaches every suite" \
   || bad "the Stop hook's kill of the group reaches every suite" "$out"
 
 # --- suites that run the real golangci-lint share one lane (#211) ---
