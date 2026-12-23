@@ -203,13 +203,18 @@ case "$got" in
   *) bad "probe: a logging config's output reaches stdout ahead of the value without the tail" "got '$got'" ;;
 esac
 # Forced colours must not reach the value, and a handle the config leaves open must not keep the probe
-# alive: without its own exit the shell would wait for it for ever (`timeout` turns that into a FAIL).
+# alive: `timeout` is shorter than the 30 s deadline, so only the exit after printing passes here.
 got="$(in_cfg "$C1" env FORCE_COLOR=1 sh -c "$PROBE")"
 [ "$got" = 1 ] && ok "probe: FORCE_COLOR leaves a configured 1 readable" || bad "probe: FORCE_COLOR leaves a configured 1 readable" "got '$got'"
 CH="$(mk_cfg 'maxWorkers: 1' 'setInterval(() => {}, 1000);')" || { echo "FAIL the open-handle fixture was not built"; exit 1; }
-got="$(in_cfg "$CH" timeout 45 sh -c "$PROBE; echo ended")"
+got="$(in_cfg "$CH" timeout 20 sh -c "$PROBE; echo ended")"
 [ "$got" = "1"$'\n'"ended" ] && ok "probe: a config that leaves a timer running does not hang it" \
   || bad "probe: a config that leaves a timer running does not hang it" "got '$got'"
+# A config that never finishes loading is ended by the probe's deadline, shortened here from 30 s.
+CS="$(mk_cfg '' 'await new Promise(() => setInterval(() => {}, 1000));')" || { echo "FAIL the stalled-config fixture was not built"; exit 1; }
+got="$(in_cfg "$CS" timeout 20 sh -c "${PROBE/30000/3000}; echo ended")"
+[ "$got" = ended ] && ok "probe: a config that never loads is ended by the deadline, with no value" \
+  || bad "probe: a config that never loads is ended by the deadline, with no value" "got '$got'"
 # Projects: the flag reaches only those that do not extend the root, and real vitest then refuses the
 # group (the armed control), so the probe answers 1 and validate:fast passes no flag.
 CP="$(mk_cfg 'maxWorkers: 4, projects: [{ extends: true, test: { name: "a" } }, { test: { name: "b" } }]')" \
