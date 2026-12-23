@@ -819,6 +819,47 @@ rc=0; out="$(FAKE_LIST_JUNK=1 fz)" || rc=$?
   && ok "go: make fuzz fails on listing output it does not recognise" || bad "go: make fuzz fails on listing output it does not recognise" "rc=$rc $out"
 rm -r "$FZ"
 
+# --- go: the factory's sealed gate holds back `make vuln` alone ---------------------------------
+# govulncheck fetches its database from vuln.go.dev, and the factory's sealed gate (FACTORY_GATE=1)
+# runs with no network. Ruling (software-factory#5346, option 3): skip that one network step there
+# and keep the vulnerability check everywhere else. validate_args sets the make arguments of the
+# `make validate` case below: under the flag `vuln` alone is held done (make -o) and a SKIP line
+# names it, so format, lint and the unit tests still run; without the flag the whole target runs,
+# and a VULN line says so, so every CI log shows the vulnerability check ran.
+validate_args() {
+  VALIDATE_ARGS=(validate)
+  if [ "${FACTORY_GATE:-}" = 1 ]; then
+    VALIDATE_ARGS=(-o vuln validate)
+    echo "SKIP go: make vuln — govulncheck fetches vuln.go.dev and FACTORY_GATE=1 (the factory's sealed gate) has no network; the rest of make validate runs"
+  else
+    echo "VULN go: make validate runs vuln (govulncheck ./...): FACTORY_GATE is not 1"
+  fi
+}
+# Both arms against the stamped go/Makefile.quality itself, its tools replaced by stubs that log
+# their calls, so this needs no toolchain and no network and runs everywhere (it sits before the
+# pinned-go branch below for that reason).
+VT="$(mktemp -d)"; mkdir "$VT/bin"
+for t in gofumpt goimports golangci-lint govulncheck go; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$VT" > "$VT/bin/$t"; chmod +x "$VT/bin/$t"
+done
+vrun() {
+  : > "$VT/calls"; validate_args
+  (cd "$VT" && PATH="$VT/bin:$PATH" make -s -f "$DIR/../go/Makefile.quality" "${VALIDATE_ARGS[@]}" 2>&1)
+}
+rc=0; out="$(FACTORY_GATE=1 vrun)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" = 0 ] && echo "$out" | grep -qF "SKIP go: make vuln — govulncheck fetches vuln.go.dev" \
+  && ! echo "$out" | grep -q '^VULN' && ! echo "$calls" | grep -q '^govulncheck' \
+  && echo "$calls" | grep -q '^gofumpt -l' && echo "$calls" | grep -q '^golangci-lint run' \
+  && echo "$calls" | grep -q '^go test' \
+  && ok "go: under FACTORY_GATE=1 make validate names and skips vuln alone" \
+  || bad "go: under FACTORY_GATE=1 make validate names and skips vuln alone" "rc=$rc out=$out calls=$calls"
+rc=0; out="$(FACTORY_GATE= vrun)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" = 0 ] && ! echo "$out" | grep -q '^SKIP' && echo "$out" | grep -qF "VULN go: make validate runs vuln" \
+  && echo "$calls" | grep -qx 'govulncheck ./...' \
+  && ok "go: without FACTORY_GATE make validate runs vuln" \
+  || bad "go: without FACTORY_GATE make validate runs vuln" "rc=$rc out=$out calls=$calls"
+rm -r "$VT"
+
 # the profile reads go.mod with the go command, so these cases need the pinned go (the CI job installs it)
 GOMISS="$(go_missing go)"
 if [ -n "$GOMISS" ]; then
@@ -1043,42 +1084,6 @@ rc=0; out="$(cd "$RF" && GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 go test ./a 
 [ "$rc" != 0 ] && echo "$out" | grep -q "make fuzz ran an ordinary test" \
   && ok "go: control — TestKeep fails when it runs" || bad "go: control — TestKeep fails when it runs" "rc=$rc $out"
 rm -r "$RF"
-
-# --- go: the factory's sealed gate holds back `make vuln` alone ---------------------------------
-# govulncheck fetches its database from vuln.go.dev, and the factory's sealed gate (FACTORY_GATE=1)
-# runs with no network. Ruling (software-factory#5346, option 3): skip that one network step there
-# and keep the vulnerability check everywhere else. validate_args sets the make arguments of the
-# `make validate` case below: under the flag `vuln` alone is held done (make -o) and a SKIP line
-# names it, so format, lint and the unit tests still run; without the flag the whole target runs.
-validate_args() {
-  VALIDATE_ARGS=(validate)
-  if [ "${FACTORY_GATE:-}" = 1 ]; then
-    VALIDATE_ARGS=(-o vuln validate)
-    echo "SKIP go: make vuln — govulncheck fetches vuln.go.dev and FACTORY_GATE=1 (the factory's sealed gate) has no network; the rest of make validate runs"
-  fi
-}
-# Both arms against the stamped go/Makefile.quality itself, its tools replaced by stubs that log
-# their calls, so this needs no toolchain and no network and runs everywhere.
-VT="$(mktemp -d)"; mkdir "$VT/bin"
-for t in gofumpt goimports golangci-lint govulncheck go; do
-  printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$VT" > "$VT/bin/$t"; chmod +x "$VT/bin/$t"
-done
-vrun() {
-  : > "$VT/calls"; validate_args
-  (cd "$VT" && PATH="$VT/bin:$PATH" make -s -f "$DIR/../go/Makefile.quality" "${VALIDATE_ARGS[@]}" 2>&1)
-}
-rc=0; out="$(FACTORY_GATE=1 vrun)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" = 0 ] && echo "$out" | grep -qF "SKIP go: make vuln — govulncheck fetches vuln.go.dev" \
-  && ! echo "$calls" | grep -q '^govulncheck' \
-  && echo "$calls" | grep -q '^gofumpt -l' && echo "$calls" | grep -q '^golangci-lint run' \
-  && echo "$calls" | grep -q '^go test' \
-  && ok "go: under FACTORY_GATE=1 make validate names and skips vuln alone" \
-  || bad "go: under FACTORY_GATE=1 make validate names and skips vuln alone" "rc=$rc out=$out calls=$calls"
-rc=0; out="$(FACTORY_GATE= vrun)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" = 0 ] && ! echo "$out" | grep -q '^SKIP' && echo "$calls" | grep -qx 'govulncheck ./...' \
-  && ok "go: without FACTORY_GATE make validate runs vuln" \
-  || bad "go: without FACTORY_GATE make validate runs vuln" "rc=$rc out=$out calls=$calls"
-rm -r "$VT"
 
 # --- go: `make validate` passes on a freshly stamped module, with the pinned tools ---
 # Heavy (compiles, lints, fetches the vulnerability database, but not under FACTORY_GATE=1: see
