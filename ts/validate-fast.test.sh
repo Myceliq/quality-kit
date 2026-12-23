@@ -78,8 +78,8 @@ EOF
 cat >"$T/bin/node" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in *'vitest/node'*) ;; *) exit 97 ;; esac
-[ "${FAKE_NODE_RC:-0}" = 0 ] || exit "$FAKE_NODE_RC"
 [ -z "${FAKE_NODE_NOISE:-}" ] || echo "$FAKE_NODE_NOISE"
+[ "${FAKE_NODE_RC:-0}" = 0 ] || exit "$FAKE_NODE_RC"
 echo "${FAKE_CONFIG_WORKERS-undefined}"
 EOF
 chmod +x "$T/bin/npm" "$T/bin/vitest" "$T/bin/node"
@@ -164,11 +164,14 @@ for p in "${PROFILES[@]}"; do
   [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] && has "$NOTE" \
     && ok "$p: a probe that cannot run falls back to 2 workers and says so" \
     || bad "$p: a probe that cannot run falls back to 2 workers and says so" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
-  # A config that logs and then fails leaves its log line where the value should be.
-  fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_CONFIG_WORKERS='loading config'
-  [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] && has "$NOTE" \
-    && ok "$p: a config's log line is not taken for a value" \
-    || bad "$p: a config's log line is not taken for a value" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  # A config that logs and then ends leaves its log line where the value should be: a failed probe
+  # is no answer whatever it printed, and neither is a line that is not a value.
+  for v in FAKE_NODE_NOISE=1:FAKE_NODE_RC=1 FAKE_CONFIG_WORKERS=loading:FAKE_NODE_RC=0; do
+    fixture R; edit_sum "$R"; run_fast "$R" "$FAST" "${v%:*}" "${v#*:}"
+    [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] && has "$NOTE" \
+      && ok "$p: a config's log line is not taken for a value ($v)" \
+      || bad "$p: a config's log line is not taken for a value ($v)" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  done
 
   fixture R; edit_sum "$R"; git -C "$R" add src/sum.ts; run_fast "$R" "$FAST"
   [ "$rc" = 0 ] && no_tc \

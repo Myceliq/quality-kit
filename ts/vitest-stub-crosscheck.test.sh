@@ -164,8 +164,8 @@ fi
 # VITEST_MAX_WORKERS is the box's own override of every config and flag, so each run unsets it.
 PROBE="$(python3 -c "
 import json, re, sys
-m = re.search(r\"node -e '[^']*' 2>/dev/null \\| tail -n 1\", json.load(open(sys.argv[1]))['validate:fast'])
-print(m.group(0) if m else '')" "$DIR/package-scripts.node.json")"
+m = re.search(r\"node -e '[^']*' 2>/dev/null\", json.load(open(sys.argv[1]))['validate:fast'])
+print(m.group(0) + ' | tail -n 1' if m else '')" "$DIR/package-scripts.node.json")"
 [ -n "$PROBE" ] || { echo "FAIL the maxWorkers probe was not found in package-scripts.node.json"; exit 1; }
 mk_cfg() { # $1=test-block JS, $2=optional JS run first (config-time output) → a dir with that vitest config, one test and the toolchain's node_modules (no git: a node_modules symlink is not ignored by `node_modules/`)
   local r; r="$(mktemp -d "$T/cfg.XXXXXX")" || return 1
@@ -221,10 +221,15 @@ import json, re, sys
 m = re.search(r'w=.*?esac;', json.load(open(sys.argv[1]))['validate:fast'])
 print(m.group(0) if m else '')" "$DIR/package-scripts.node.json")"
 [ -n "$STEP" ] || { echo "FAIL the worker step was not found in package-scripts.node.json"; exit 1; }
-want="validate:fast: could not read maxWorkers from vitest within 30 s, using 2"$'\n'"--maxWorkers=2"
-got="$(in_cfg "$CS" timeout 20 sh -c "${STEP/30000/3000} echo \"\$@\"")"
-[ "$got" = "$want" ] && ok "worker step: a config that never loads gets one line and 2 workers" \
-  || bad "worker step: a config that never loads gets one line and 2 workers" "got '$got'"
+note='validate:fast: could not read maxWorkers from vitest within 30 s, using 2'
+CN="$(mk_cfg '' 'console.log(1); await new Promise(() => setInterval(() => {}, 1000));')" || { echo "FAIL the logging stalled-config fixture was not built"; exit 1; }
+for c in "$CS:never loads" "$CN:logs 1 and never loads"; do
+  IFS=: read -r dir kind <<<"$c"
+  got="$(in_cfg "$dir" timeout 20 sh -c "{ ${STEP/30000/3000} } 2>err.txt; echo \"\$@\"")"
+  err="$(cat "$dir/err.txt")"
+  [ "$got" = --maxWorkers=2 ] && [ "$err" = "$note" ] && ok "worker step: a config that $kind gets one line on stderr and 2 workers" \
+    || bad "worker step: a config that $kind gets one line on stderr and 2 workers" "got '$got' stderr '$err'"
+done
 for c in "$C0:--maxWorkers=2:none" "$C8:--maxWorkers=2:8" "$C1::1"; do
   IFS=: read -r dir want kind <<<"$c"
   got="$(in_cfg "$dir" sh -c "$STEP echo \"\$@\"")"
