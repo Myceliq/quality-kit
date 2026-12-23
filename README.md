@@ -360,7 +360,8 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
     place.
   - The selected files run through `npm run test:unit`, with npm's environment and
     hooks. A failing selected run is reported as it is, never replaced by a rerun.
-  - What the selector leaves running is ended before the tests start.
+  - A helper process the selector leaves running is ended before the tests start,
+    unless it cleared the environment it was given.
   - It has the job's read-only token as `GH_TOKEN`, in a step of its own; the
     tests' step does not get that variable.
 - `deferValidate` — optional, opt-in, never generated, TS profiles. A list of

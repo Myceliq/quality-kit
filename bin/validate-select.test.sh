@@ -30,8 +30,11 @@ if [ "${1:-}" = ci ] || [ "${1:-}" = install ]; then
   [[ " $* " == *" --ignore-scripts "* ]] || [ ! -f scripts/postinstall.sh ] || bash scripts/postinstall.sh
   exit 0
 fi
-shell=sh
-[[ "${2:-}" != --script-shell=* ]] || { shell="${2#*=}"; set -- "$1" "${@:3}"; }
+shell=sh hooks=1
+while [[ "${2:-}" == --* ]]; do
+  case "$2" in --script-shell=*) shell="${2#*=}" ;; --ignore-scripts) hooks=0 ;; --silent) ;; *) echo "stub: unknown $2" >&2; exit 2 ;; esac
+  set -- "$1" "${@:3}"
+done
 [ "${1:-}" = run ] || { echo "stub $(basename "$0"): only 'run' is stubbed, got: $*" >&2; exit 2; }
 script="$2"; shift 2
 if_present=0
@@ -46,7 +49,7 @@ export PATH="$PWD/node_modules/.bin:$PATH"
 [ "$#" = 0 ] || body="$body $*" # npm quotes some characters, but not [ or ]
 hook() { python3 -c 'import json,sys; print(json.load(open("package.json")).get("scripts", {}).get(sys.argv[1], ""))' "$1"; }
 for s in "pre$script" "$script" "post$script"; do
-  if [ "$s" = "$script" ]; then b="$body"; else b="$(hook "$s")"; [ -n "$b" ] || continue; fi
+  if [ "$s" = "$script" ]; then b="$body"; else b="$(hook "$s")"; [ "$hooks" = 1 ] && [ -n "$b" ] || continue; fi
   npm_lifecycle_event="$s" "$shell" -c "$b"
 done
 EOF
@@ -90,12 +93,13 @@ mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|fail
   done
   cat > "$bin/vitest" <<EOF
 #!/usr/bin/env bash
+# lists the files it would collect and runs none, so it is no line of the log
+case "\$*" in "list --filesOnly"*) [ "$4" = noselected ] || printf '%s\n' "\${@:3}"; exit 0 ;; esac
 echo "vitest \$*" >> "$2"
 case "$4:\$*" in
   nofiles:*--changed*) echo 'No test files found, exiting with code 0' ;;
   failchanged:*--changed*) exit 1 ;;
   failfull:run) exit 1 ;;
-  noselected:*.test.ts*--passWithNoTests*) echo 'No test files found, exiting with code 0' ;;
   noselected:*.test.ts*) echo 'No test files found, exiting with code 1'; exit 1 ;;
   failphrase:*.test.ts*) echo 'a test printed: No test files found, exiting with code 1'; exit 1 ;;
   failselected:*.test.ts*) exit 1 ;;
@@ -818,7 +822,7 @@ expect_sel() { # expect_sel <name> <mode> <vitest lines> <summary text>
     check "$1" zero "$3"
   else bad "$1" "mode=[$MODE] summary=[$SUMMARY] select: $(cat "$TMP/select.out")"; fi
 }
-FULL="vitest run"; PASS=--passWithNoTests
+FULL="vitest run"
 
 if ! command -v node >/dev/null; then
   if [ -n "${KIT_SELFTEST_NO_TOOLCHAIN:-}" ]; then echo "SKIP the selector cases: no node on PATH and KIT_SELFTEST_NO_TOOLCHAIN opts out"
@@ -828,7 +832,7 @@ TWO='console.log("src/a.test.ts\nsrc/c.test.ts");'
 sel_tpl two "$TWO"
 for v in npm pnpm; do
   fixture "$v" two ok - src/a.ts; select_run "$v" pull_request
-  expect_sel "$v: the two files a selector prints are the two that run" selected "$FULL src/a.test.ts src/c.test.ts $PASS" "selected - 2 test file(s)"
+  expect_sel "$v: the two files a selector prints are the two that run" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2 test file(s)"
   if grep -q '^next build' "$LOG" && grep -q '^tsc' "$LOG"; then ok "$v: the rest of the validate chain still runs"
   else bad "$v: the rest of the validate chain still runs" "$(cat "$LOG")"; fi
 done
@@ -847,7 +851,7 @@ expect_sel "with no selector set, Validate runs as before" "" "$FULL --changed $
 fixture npm two ok - src/a.ts
 (cd "$W" && echo 'console.log("none");' > scripts/pick.mjs && gitc -c core.hooksPath=/dev/null commit -qam rewrite)
 select_run npm pull_request
-expect_sel "a selector rewritten by the change is ignored: the base's copy answers" selected "$FULL src/a.test.ts src/c.test.ts $PASS" "selected - 2"
+expect_sel "a selector rewritten by the change is ignored: the base's copy answers" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"
 
 sel_tpl imports 'import { file } from "./lib.mjs"; import { second } from "pkg"; import { ws } from "ws";
 import { execFileSync } from "node:child_process"; import { existsSync } from "node:fs";
@@ -860,11 +864,11 @@ fixture npm imports ok - src/a.ts src/head-only.ts
 (cd "$W" && echo 'export const ws = "head";' > packages/ws/index.mjs && gitc -c core.hooksPath=/dev/null commit -qam ws)
 select_run npm pull_request
 expect_sel "a selector imports a sibling, a package and the base's workspace package; it gets the shas, the token and the head as cwd" \
-  selected "$FULL src/a.test.ts src/c.test.ts $PASS" "selected - 2"
+  selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"
 
 sel_tpl brackets 'console.log("src/[id]/b.test.ts");'
 fixture npm brackets ok - src/a.ts; select_run npm pull_request
-expect_sel "a path with [ and ] is passed as it is, beside a file the pattern would match" selected "$FULL src/[id]/b.test.ts $PASS" "selected - 1"
+expect_sel "a path with [ and ] is passed as it is, beside a file the pattern would match" selected "$FULL src/[id]/b.test.ts" "selected - 1"
 
 sel_tpl none 'console.log("none");'
 fixture npm none ok - src/a.ts; select_run npm pull_request
@@ -881,7 +885,7 @@ del sys.modules["json"]
 import json
 PY
 select_run npm pull_request
-expect_sel "a json.py in the change is not imported by the select step" selected "$FULL src/a.test.ts src/c.test.ts $PASS" "selected - 2"
+expect_sel "a json.py in the change is not imported by the select step" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"
 
 all_case() { # all_case <test name> <template> <selector body> <reason> [unitSelection JSON]
   sel_tpl "$2" "$3" "${5-}"; fixture npm "$2" ok - src/a.ts; select_run npm pull_request
@@ -921,15 +925,15 @@ for mg in full select; do
   sel_tpl "mg$mg" "$TWO" "{\"selector\": \"scripts/pick.mjs\", \"mergeGroup\": \"$mg\"}"
   fixture npm "mg$mg" ok - src/a.ts; select_run npm merge_group
   if [ "$mg" = full ]; then expect_sel "merge_group with mergeGroup full runs the full suite" all "$FULL" "mergeGroup in .quality-kit.json is not"
-  else expect_sel "merge_group with mergeGroup select asks the selector" selected "$FULL src/a.test.ts src/c.test.ts $PASS" "selected - 2"; fi
+  else expect_sel "merge_group with mergeGroup select asks the selector" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"; fi
 done
 
 fixture npm two noselected - src/a.ts; select_run npm pull_request
-expect_sel "selected files Vitest does not collect run the full suite" selected "$FULL src/a.test.ts src/c.test.ts $PASS"$'\n'"$FULL" "all - Vitest collected none"
+expect_sel "selected files Vitest does not collect run the full suite" selected "$FULL src/a.test.ts src/c.test.ts"$'\n'"$FULL" "all - Vitest collected none"
 fixture npm two failselected - src/a.ts; select_run npm pull_request
-check "a failing selected run fails, with no second run" nonzero "$FULL src/a.test.ts src/c.test.ts $PASS"
+check "a failing selected run fails, with no second run" nonzero "$FULL src/a.test.ts src/c.test.ts"
 fixture npm two failphrase - src/a.ts; select_run npm pull_request
-check "a failing selected run that prints 'No test files found' still fails, with no second run" nonzero "$FULL src/a.test.ts src/c.test.ts $PASS"
+check "a failing selected run that prints 'No test files found' still fails, with no second run" nonzero "$FULL src/a.test.ts src/c.test.ts"
 
 # npm itself runs the script: its environment is there, and each hook runs once, without the paths.
 sel_tpl hooks "$TWO"
@@ -941,7 +945,7 @@ d["scripts"].update({"pretest:unit": "vitest pre", "posttest:unit": "vitest post
 json.dump(d, open("package.json", "w"))' && git add -A && gitc commit -q -m hooks)
   fixture "$v" hooks ok - src/a.ts; select_run "$v" pull_request
   expect_sel "$v: selected tests run in npm's script environment, between one pre and one post hook" selected \
-    "vitest pre"$'\n'"$FULL src/a.test.ts src/c.test.ts $PASS"$'\n'"vitest post" "selected - 2"
+    "vitest pre"$'\n'"$FULL src/a.test.ts src/c.test.ts"$'\n'"vitest post" "selected - 2"
 done
 
 # An install script may copy the change's own source into node_modules, with no manifest changed.
@@ -953,7 +957,7 @@ for v in npm pnpm; do
   fixture "$v" installed ok - src/a.ts
   (cd "$W" && echo 'export const second = "none";' > scripts/generated.js && gitc -c core.hooksPath=/dev/null commit -qam generated)
   select_run "$v" pull_request
-  expect_sel "$v: a package the change's install script wrote is not the one the selector imports" selected "$FULL src/c.test.ts $PASS" "selected - 1"
+  expect_sel "$v: a package the change's install script wrote is not the one the selector imports" selected "$FULL src/c.test.ts" "selected - 1"
 done
 fi
 

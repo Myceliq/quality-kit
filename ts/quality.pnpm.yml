@@ -265,7 +265,8 @@ jobs:
       # bin/unit-shell.sh hands Vitest each path as an argument of its own, which `npm run test:unit
       # -- <path>` does not for a Next.js src/[id]/. Vitest matches it as a substring, never as a
       # pattern, so a longer path that contains it runs too. A failing selected run is reported as
-      # is; the full suite follows only a run that passed and collected nothing.
+      # is. A test may print "No test files found" too, so the full suite follows only when Vitest,
+      # asked for the files it collects without running them, names none.
       - name: Validate with the selected unit tests
         if: steps.defer.outputs.defer != 'true' && steps.select.outputs.mode != ''
         env:
@@ -279,9 +280,11 @@ jobs:
             fi
             if [ "$UNIT_MODE" = selected ]; then
               rc=0
-              out="$(npm run --script-shell="$PWD/.quality-kit-src/bin/unit-shell.sh" test:unit 2>&1)" || rc=$?
+              shell="$PWD/.quality-kit-src/bin/unit-shell.sh"
+              out="$(npm run --script-shell="$shell" test:unit 2>&1)" || rc=$?
               printf '%s\n' "$out"
-              [ "$rc" = 0 ] && grep -q 'No test files found, exiting with code' <<<"$out" || return "$rc"
+              grep -q 'No test files found, exiting with code' <<<"$out" || return "$rc"
+              found="$(UNIT_FILES_ONLY=1 npm run --silent --ignore-scripts --script-shell="$shell" test:unit)" && [ -z "$found" ] || return "$rc"
               echo "Unit tests: all - Vitest collected none of the selected files" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
             npm run test:unit
