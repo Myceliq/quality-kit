@@ -338,23 +338,29 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   none set, nothing changes. `bin/unit-selector.sh` calls it from the repo's
   checkout as
   `node <base tree>/<selector> --suite unit --base <sha> --head <sha>`:
-  - The base tree is the **base commit's** whole tree with the installed
-    `node_modules`, so a change cannot rewrite the script that picks its tests,
-    and the selector may import its neighbours and packages. The pull request
-    that adds a selector therefore runs the full suite.
+  - The base tree is the **base commit's** whole tree with its own packages,
+    installed from its own lockfile, so a change cannot rewrite the script that
+    picks its tests, and the selector may import its neighbours and packages. The
+    pull request that adds a selector therefore runs the full suite. The extra
+    install costs about what the job's own does. It runs no install scripts: a
+    selector that needs what one builds fails, and the full suite runs.
   - It prints `all`, `none`, or one test file per line. `none` is the only answer
     that runs no unit tests. Vitest matches a path as a substring, not as a
     pattern: `src/[id]/a.test.ts` is safe, and a longer path that contains a
     printed one runs too.
   - The full suite runs, and the step summary says why, when it prints nothing,
     prints anything else, exits non-zero or takes over 120 s; when it does not
-    exist at the base commit; when Vitest collects none of the files; when the
+    exist at the base commit, or that commit's packages do not install; when
+    Vitest collects none of the files; when the
     change touches `.quality-kit.json`, a `package.json`, a lockfile, the package
     manager's own settings, or a `tsconfig*.json`, `vitest.config.*` or
     `vite.config.*` at any depth; and on merge-queue runs unless
     `unitSelection.mergeGroup` is `"select"` or absent. Every other file that
     `--changed` cannot follow (data, fixtures, snapshots) is the selector's to
     place.
+  - The selected files run through `npm run test:unit`, with npm's environment and
+    hooks. A failing selected run is reported as it is, never replaced by a rerun.
+  - What the selector leaves running is ended before the tests start.
   - It has the job's read-only token as `GH_TOKEN`, in a step of its own; the
     tests' step does not get that variable.
 - `deferValidate` — optional, opt-in, never generated, TS profiles. A list of

@@ -230,10 +230,10 @@ jobs:
         run: bash .quality-kit-src/bin/unit-selector.sh
 
       # The repo's `validate` chain with the selector's answer in place of `npm run test:unit`.
-      # `npm run test:unit -- <path>` would not do: npm leaves [ and ] unquoted for its shell, which
-      # then runs src/i/ in place of a Next.js src/[id]/. So the script's body runs here, with each
-      # path as an argument of its own. Vitest matches it as a substring, never as a pattern, so a
-      # longer path that contains it runs too.
+      # bin/unit-shell.sh hands Vitest each path as an argument of its own, which `npm run test:unit
+      # -- <path>` does not for a Next.js src/[id]/. Vitest matches it as a substring, never as a
+      # pattern, so a longer path that contains it runs too. A failing selected run is reported as
+      # is; the full suite follows only a run that passed and collected nothing.
       - name: Validate with the selected unit tests
         if: steps.defer.outputs.defer != 'true' && steps.select.outputs.mode != ''
         env:
@@ -247,13 +247,9 @@ jobs:
             fi
             if [ "$UNIT_MODE" = selected ]; then
               rc=0
-              mapfile -d '' -t files < "$UNIT_LIST"
-              body="$(python3 -c "import json; print(json.load(open('package.json'))['scripts']['test:unit'])")" || return 1
-              out="$(npm run pretest:unit --if-present 2>&1 \
-                && PATH="$PWD/node_modules/.bin:$PATH" sh -c "$body \"\$@\"" sh "${files[@]}" 2>&1 \
-                && npm run posttest:unit --if-present 2>&1)" || rc=$?
+              out="$(npm run --script-shell="$PWD/.quality-kit-src/bin/unit-shell.sh" test:unit 2>&1)" || rc=$?
               printf '%s\n' "$out"
-              grep -q 'No test files found, exiting with code' <<<"$out" || return "$rc"
+              [ "$rc" = 0 ] && grep -q 'No test files found, exiting with code' <<<"$out" || return "$rc"
               echo "Unit tests: all - Vitest collected none of the selected files" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
             npm run test:unit

@@ -47,8 +47,8 @@ unshallow=""
 [ -n "${BASE_SHA:-}" ] && git fetch --quiet --no-tags $unshallow origin "$BASE_SHA" \
   && git merge-base "$BASE_SHA" HEAD >/dev/null || all "no usable base commit"
 
-# The first decide which selector runs and which packages it loads, and those packages are the
-# head's. The configs reach every test, so Validate's rule for them holds with a selector too.
+# Which selector runs, and what reaches every test: Validate's rule for packages and configs holds
+# with a selector too.
 git diff --quiet --no-renames "$BASE_SHA" HEAD -- .quality-kit.json ':(glob)**/package.json' \
   ':(glob)**/package-lock.json' ':(glob)**/npm-shrinkwrap.json' ':(glob)**/pnpm-lock.yaml' \
   ':(glob)**/pnpm-workspace.yaml' ':(glob)**/.npmrc' ':(glob)**/.pnpmfile.*' \
@@ -62,12 +62,25 @@ work="$(mktemp -d "$RUNNER_TEMP/unit-selector.XXXXXX")" && work="$(cd "$work" &&
   && GIT_INDEX_FILE="$work/index" git checkout-index --all --prefix="$work/base/" \
   || all "the base commit could not be checked out"
 [ -f "$work/base/$selector" ] || all "$selector does not exist at the base commit"
-# Hard links, not one symlink: a workspace package's relative link then leads into the base tree.
-# ponytail: the root node_modules only; a selector that needs a nested one fails, and runs all.
-[ ! -d node_modules ] || cp -al node_modules "$work/base/" || all "node_modules could not be linked into the base tree"
+# The base's own packages: the checkout's node_modules may hold files an install script made from
+# the change's source. Scripts stay off, so a selector that needs what one builds fails, and runs all.
+case "$(bash "${BASH_SOURCE[0]%/*}/detect-manager.sh" "$work/base")" in
+  npm) install=(npm ci --ignore-scripts --prefer-offline --no-audit --no-fund) ;;
+  pnpm) install=(pnpm install --frozen-lockfile --ignore-scripts --prefer-offline) ;;
+  *) all "the base commit's package manager is not npm or pnpm alone" ;;
+esac
+(cd "$work/base" && exec env -u GH_TOKEN timeout -k 5 120 "${install[@]}") > "$work/install" 2>&1 \
+  || { tail -n 20 "$work/install"; all "the base commit's packages could not be installed"; }
 
-timeout -k 5 120 node "$work/base/$selector" --suite unit --base "$BASE_SHA" --head "$(git rev-parse HEAD)" > "$work/answer"
+UNIT_SELECTOR="$work" timeout -k 5 120 node "$work/base/$selector" --suite unit --base "$BASE_SHA" --head "$(git rev-parse HEAD)" > "$work/answer"
 rc=$?
+# A helper it detached has left its process group but keeps its environment; end it before the tests.
+for _ in 1 2 3 4 5; do
+  left="$(grep -lzxF "UNIT_SELECTOR=$work" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)"
+  [ -n "$left" ] || break
+  kill -9 $left 2>/dev/null
+  sleep 0.2
+done
 case "$rc" in
   0) ;;
   124) all "$selector did not answer within 120 s" ;;

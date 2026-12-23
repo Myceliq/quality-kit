@@ -251,13 +251,15 @@ got="$(in_cfg "$C0" sh -c "$PROBE")"
 
 # The stamped workflow's step for selected unit tests (#186), run as it is with real npm and vitest:
 # a Next.js [param] path runs that file, not the one its pattern would match (those two throw).
-CB="$(mk_cfg '')" && mkdir "$CB/src/[id]" "$CB/src/i" && cp "$CB/src/a.test.ts" "$CB/src/[id]/b.test.ts" \
+# The config throws unless npm's script environment is there.
+CB="$(mk_cfg '' 'if (process.env.npm_lifecycle_event !== "test:unit" || process.env.npm_package_name !== "sel") throw new Error("not run by npm");')" && mkdir "$CB/src/[id]" "$CB/src/i" && cp "$CB/src/a.test.ts" "$CB/src/[id]/b.test.ts" \
   && printf 'throw new Error("not selected");\n' | tee "$CB/src/i/b.test.ts" > "$CB/src/a.test.ts" \
-  && printf '{"private": true, "type": "module", "scripts": {"test:unit": "vitest run", "validate": "npm run test:unit"}}\n' > "$CB/package.json" \
+  && mkdir "$CB/.quality-kit-src" && ln -s "$DIR/../bin" "$CB/.quality-kit-src/bin" \
+  && printf '{"name": "sel", "private": true, "type": "module", "scripts": {"test:unit": "vitest run", "validate": "npm run test:unit"}}\n' > "$CB/package.json" \
   && printf 'src/[id]/b.test.ts\0' > "$CB/list" || { echo "FAIL the bracket fixture was not built"; exit 1; }
 for v in npm pnpm; do
   awk '/^      - name: /{on=/Validate with the selected unit tests$/; run=0} run && NF && !/^          /{exit} run{print substr($0, 11)} on && /^        run: \|$/{run=1}' "$DIR/quality.$v.yml" > "$CB/step.sh"
-  got="$(in_cfg "$CB" sh -c 'NO_COLOR=1 UNIT_MODE=selected UNIT_LIST=list GITHUB_STEP_SUMMARY=/dev/null bash -e step.sh; echo "exit=$?"')"
+  got="$(in_cfg "$CB" sh -c 'NO_COLOR=1 UNIT_MODE=selected UNIT_LIST="$PWD/list" GITHUB_STEP_SUMMARY=/dev/null bash -e step.sh; echo "exit=$?"')"
   [[ "$got" == *'Test Files  1 passed (1)'*exit=0 ]] && ok "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" \
     || bad "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" "got '$got'"
 done
