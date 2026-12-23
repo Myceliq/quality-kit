@@ -168,10 +168,11 @@ case "$jobs" in
     ;;
 esac
 
-# golangci-lint refuses to run beside another one (#211: one lock, $TMPDIR/golangci-lint.lock). A
-# suite that runs the real binary says so with a line that is exactly $EXCLUSIVE, and all of those
-# belong to lane 1. Every other suite gets a TMPDIR of its own in which that lock cannot be taken, so
-# a suite that lacks the line fails each time it runs the binary, not only when it meets another.
+# golangci-lint refuses to run beside another one (#211: one lock, $TMPDIR/golangci-lint.lock). Every
+# suite gets a TMPDIR of its own, so a run elsewhere on the machine cannot fail one here. A suite that
+# runs the real binary says so with a line that is exactly $EXCLUSIVE, and all of those belong to lane
+# 1: a linter uses every CPU, so one at a time. In any other suite's TMPDIR the lock cannot be taken,
+# so a suite that lacks the line fails each time it runs the binary.
 EXCLUSIVE='# selftest-lane: golangci-lint'
 work="$(mktemp -d)"
 trap 'rm -f "$found"; rm -r "$work" 2>/dev/null </dev/null || true' EXIT
@@ -180,14 +181,11 @@ for i in "${!suites[@]}"; do
 done
 run_suite() { # run_suite <index> — its whole output in $work/<index>.out, then its status in .rc
   local suite="${suites[$1]}" rc=0
-  if [ -e "$work/$1.exclusive" ]; then
-    { bash "$suite"; } >"$work/$1.out" 2>&1 </dev/null || rc=$?
-  else
-    mkdir -p "$work/$1.tmp/golangci-lint.lock"
-    { TMPDIR="$work/$1.tmp" bash "$suite"; } >"$work/$1.out" 2>&1 </dev/null || rc=$?
-    if [ "$rc" -ne 0 ] && grep -q 'parallel golangci-lint is running' "$work/$1.out"; then
-      echo "selftest: ${suite#./} runs the real golangci-lint without the line '$EXCLUSIVE'" >>"$work/$1.out"
-    fi
+  mkdir "$work/$1.tmp"
+  [ -e "$work/$1.exclusive" ] || mkdir "$work/$1.tmp/golangci-lint.lock"
+  { TMPDIR="$work/$1.tmp" bash "$suite"; } >"$work/$1.out" 2>&1 </dev/null || rc=$?
+  if [ "$rc" -ne 0 ] && [ ! -e "$work/$1.exclusive" ] && grep -q 'parallel golangci-lint is running' "$work/$1.out"; then
+    echo "selftest: ${suite#./} runs the real golangci-lint without the line '$EXCLUSIVE'" >>"$work/$1.out"
   fi
   # Renamed into place: the reader below must never see a status that is still empty.
   echo "$rc" >"$work/$1.rc.new"

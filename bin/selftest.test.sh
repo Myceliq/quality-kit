@@ -575,5 +575,15 @@ if [ "$rc" -eq 0 ] && grep -qx 'selftest: 1 case(s) passed, 0 failed in 1 suite(
 else
   bad "the same suite with the marker passes" "rc=$rc out=$out"
 fi
+# A run elsewhere on the machine holds the lock in the TMPDIR this runner was given.
+rm -f "$root/tmp/golangci-lint.lock"; mkdir "$root/tmp/golangci-lint.lock"
+rc=0; TMPDIR="$root/tmp" "$root/golangci-lint" >/dev/null || rc=$?
+[ "$rc" -eq 3 ] || bad "armed: the outer lock is taken" "rc=$rc"
+rc=0; out="$(cd "$root" && TMPDIR="$root/tmp" KIT_SELFTEST_JOBS=1 bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] && grep -qx 'selftest: 1 case(s) passed, 0 failed in 1 suite(s)' <<<"$out"; then
+  ok "a marked suite passes while a golangci-lint outside the run holds the lock"
+else
+  bad "a marked suite passes while a golangci-lint outside the run holds the lock" "rc=$rc out=$out"
+fi
 
 [ "$fail" -eq 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
