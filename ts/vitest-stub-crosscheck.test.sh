@@ -202,6 +202,24 @@ case "$got" in
   *'loading config'*1) ok "probe: a logging config's output reaches stdout ahead of the value without the tail" ;;
   *) bad "probe: a logging config's output reaches stdout ahead of the value without the tail" "got '$got'" ;;
 esac
+# Forced colours must not reach the value, and a handle the config leaves open must not keep the probe
+# alive: without its own exit the shell would wait for it for ever (`timeout` turns that into a FAIL).
+got="$(in_cfg "$C1" env FORCE_COLOR=1 sh -c "$PROBE")"
+[ "$got" = 1 ] && ok "probe: FORCE_COLOR leaves a configured 1 readable" || bad "probe: FORCE_COLOR leaves a configured 1 readable" "got '$got'"
+CH="$(mk_cfg 'maxWorkers: 1' 'setInterval(() => {}, 1000);')" || { echo "FAIL the open-handle fixture was not built"; exit 1; }
+got="$(in_cfg "$CH" timeout 45 sh -c "$PROBE; echo ended")"
+[ "$got" = "1"$'\n'"ended" ] && ok "probe: a config that leaves a timer running does not hang it" \
+  || bad "probe: a config that leaves a timer running does not hang it" "got '$got'"
+# Projects: the flag reaches only those that do not extend the root, and real vitest then refuses the
+# group (the armed control), so the probe answers 1 and validate:fast passes no flag.
+CP="$(mk_cfg 'maxWorkers: 4, projects: [{ extends: true, test: { name: "a" } }, { test: { name: "b" } }]')" \
+  || { echo "FAIL the projects fixture was not built"; exit 1; }
+case "$(in_cfg "$CP" sh -c '"$1" run --maxWorkers=2 2>&1 | grep "different .maxWorkers."' sh "$REAL")" in
+  *"have different 'maxWorkers'"*) ok "real vitest: --maxWorkers=2 breaks projects of mixed inheritance" ;;
+  *) bad "real vitest: --maxWorkers=2 breaks projects of mixed inheritance" "not refused" ;;
+esac
+got="$(in_cfg "$CP" sh -c "$PROBE")"
+[ "$got" = 1 ] && ok "probe: a config with projects gets no flag" || bad "probe: a config with projects gets no flag" "got '$got'"
 got="$(in_cfg "$C0" sh -c "$PROBE")"
 [ "$got" != 1 ] && ok "probe: a config with no maxWorkers is not 1" || bad "probe: a config with no maxWorkers is not 1" "got '$got'"
 
