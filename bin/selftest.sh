@@ -176,31 +176,7 @@ esac
 # lint failure: a case that expects one must check the finding, not only the status.
 EXCLUSIVE='# selftest-lane: golangci-lint'
 work="$(mktemp -d)"
-# Lanes and suites stay in this shell's process group, so Ctrl-C and a kill of the group reach them.
-# When this shell ends alone (SIGTERM to it, a reader that closed our stdout), it stops them before it
-# removes their files: no lane starts another suite, and each running suite gets SIGTERM, then SIGKILL
-# after 1 s. A suite runs while it has a .pid and no .rc. Its lane writes .rc right after reaping it,
-# and the system hands out every other PID before that one comes round again, so the PID is still the
-# suite's. What a suite started itself is not followed: a child that outlives its suite runs on.
-finish() {
-  local i n sig left sent=()
-  : >"$work/stop"
-  for ((n = 0; n < 15; n++)); do
-    left="$(jobs -pr)"
-    for i in "${!suites[@]}"; do
-      [ -f "$work/$i.pid" ] && [ ! -f "$work/$i.rc" ] || continue
-      sig=TERM
-      [ -z "${sent[i]:-}" ] || sig=0
-      [ "$n" -lt 10 ] || sig=KILL
-      if kill -"$sig" "$(<"$work/$i.pid")" 2>/dev/null; then left=1 sent[i]=1; fi
-    done
-    [ -n "$left" ] || break
-    sleep 0.1
-  done
-  rm -f "$found"
-  rm -r "$work" 2>/dev/null </dev/null || true
-}
-trap finish EXIT
+trap 'rm -f "$found"; rm -r "$work" 2>/dev/null </dev/null || true' EXIT
 for i in "${!suites[@]}"; do
   if grep -qxF -- "$EXCLUSIVE" "${suites[i]}"; then : >"$work/$i.exclusive"; fi
 done
@@ -210,9 +186,7 @@ run_suite() { # run_suite <index> — its whole output in $work/<index>.out, the
   [ -e "$work/$1.exclusive" ] || mkdir "$work/$1.tmp/golangci-lint.lock"
   # The reset: a lane is a background job, where bash ignores SIGINT and SIGQUIT, and bash 5.3 hands
   # that on to the suite, whose own programs could then not be interrupted.
-  (trap - INT QUIT; TMPDIR="$work/$1.tmp" exec bash "$suite") >"$work/$1.out" 2>&1 </dev/null &
-  echo "$!" >"$work/$1.pid"
-  wait "$!" || rc=$?
+  (trap - INT QUIT; TMPDIR="$work/$1.tmp" exec bash "$suite") >"$work/$1.out" 2>&1 </dev/null || rc=$?
   if [ "$rc" -ne 0 ] && [ ! -e "$work/$1.exclusive" ] && grep -q 'parallel golangci-lint is running' "$work/$1.out"; then
     echo "selftest: ${suite#./} runs the real golangci-lint without the line '$EXCLUSIVE'" >>"$work/$1.out"
   fi
@@ -220,14 +194,14 @@ run_suite() { # run_suite <index> — its whole output in $work/<index>.out, the
   echo "$rc" >"$work/$1.rc.new"
   mv "$work/$1.rc.new" "$work/$1.rc"
 }
-lane() { # lane <number>
+lane() { # lane <number> — prints the index of each suite it has finished
   local i
   for i in "${!suites[@]}"; do
     if [ -e "$work/$i.exclusive" ] && [ "$1" -ne 1 ]; then continue; fi
     # noclobber, not mkdir: uutils' mkdir (Ubuntu 26.04) can succeed for two lanes at once.
     (set -C; : >"$work/$i.claim") 2>/dev/null || continue
-    [ ! -e "$work/stop" ] || return 0
     run_suite "$i"
+    echo "$i"
   done
 }
 
@@ -249,12 +223,21 @@ report() { # report <index> — the suite's output, whole; no recorded status is
   if [ -f "$work/$1.rc" ]; then rc="$(<"$work/$1.rc")"; else echo "selftest: ${suites[$1]#./} never reported a result"; fi
   [ "$rc" = 0 ] || failed=$((failed + 1))
 }
-for ((n = 1; n <= jobs; n++)); do lane "$n" >/dev/null </dev/null & done
-# Reported in list order, each suite as soon as it and all before it are done. A suite without a
-# status when every lane has gone is reported as failed.
-for i in "${!suites[@]}"; do
-  until [ -f "$work/$i.rc" ] || [ -z "$(jobs -pr)" ]; do sleep 0.1; done
-  report "$i"
+# Reported in list order, each suite as soon as it and all before it are done. The read ends when
+# every lane has gone; a suite without a status by then is reported as failed.
+next=0
+while read -r _; do
+  while [ "$next" -lt "${#suites[@]}" ] && [ -f "$work/$next.rc" ]; do
+    report "$next"
+    next=$((next + 1))
+  done
+done < <(
+  for ((n = 1; n <= jobs; n++)); do lane "$n" & done
+  wait
+)
+while [ "$next" -lt "${#suites[@]}" ]; do
+  report "$next"
+  next=$((next + 1))
 done
 
 echo "selftest: ${#suites[@]} suite(s) ran, $failed failed"

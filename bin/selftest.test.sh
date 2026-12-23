@@ -565,37 +565,32 @@ else
   bad "a suite can interrupt its own programs" "rc=$rc out=$out"
 fi
 
-# --- a run that ends early leaves no suite behind ---
-# ended <root> TERM|PIPE|HOOK <command>... — starts the command as a process group of its own and, once
-# the suites b and c are up, ends it: SIGTERM to its PID alone; its stdout closed after one line; or
-# what hooks/stop-validate.sh does, SIGTERM to the group and SIGKILL as soon as the leader has gone.
-# Prints its status and what is left of b and c. Python resets SIGPIPE for the command (CI ignores it).
-ended() {
-  TMPDIR="$1/tmp" KIT_SELFTEST_JOBS="${JOBS:-3}" python3 - "$@" <<'PY'
+# --- the Stop hook's kill reaches every suite ---
+# What hooks/stop-validate.sh does to `make validate-fast`: SIGTERM to its process group, and SIGKILL
+# as soon as the leader has gone. b ignores SIGTERM. Prints which suites are left.
+root="$tmpbase/hook"
+mkroot "$root"
+for n in b c; do printf 'echo $$ > "%s.new"; mv "%s.new" "%s"; exec sleep 60\n' "$root/$n.pid" "$root/$n.pid" "$root/$n.pid" > "$root/$n.test.sh"; done
+{ echo "trap '' TERM"; cat "$root/b.test.sh"; } > "$root/b" && mv "$root/b" "$root/b.test.sh"
+printf 'validate:\n\t@bash bin/selftest.sh\n' > "$root/Makefile"
+out="$(KIT_SELFTEST_JOBS=2 python3 - "$root" <<'PY'
 import os, signal, subprocess, sys, time
-root, how, *cmd = sys.argv[1:]
+root = sys.argv[1]
 files = [f"{root}/{n}.pid" for n in "bc"]
-p = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+p = subprocess.Popen(["sh", "-c", "make validate; true"], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 end = time.time() + 20
 while not all(map(os.path.exists, files)) and time.time() < end:
     time.sleep(0.05)
-if how == "TERM":
-    p.terminate()
-elif how == "PIPE":
-    p.stdout.readline()
-    p.stdout.close()
-else:
-    os.killpg(p.pid, signal.SIGTERM)
 try:
-    rc = p.wait(15)
-except subprocess.TimeoutExpired:
-    rc = "never ended"
-if how == "HOOK":
+    os.killpg(p.pid, signal.SIGTERM)
     try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
+        p.wait(2)
+    except subprocess.TimeoutExpired:
         pass
-    time.sleep(0.5)
+    os.killpg(p.pid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+time.sleep(0.5)
 left = []
 for f in files:
     try:
@@ -605,33 +600,10 @@ for f in files:
         left.append(f[-5] + " never started")
     except ProcessLookupError:
         pass
-print("status", 128 - rc if isinstance(rc, int) and rc < 0 else rc, "left", *left)
+print("left", *left)
 PY
-}
-mkearly() { # mkearly <name> — sets root: a short suite and two long ones, of which b ignores SIGTERM
-  root="$tmpbase/early-$1"
-  mkroot "$root"
-  mkdir "$root/tmp"
-  printf 'for _ in $(seq 150); do [ ! -e "%s" ] || [ ! -e "%s" ] || break; sleep 0.1; done; seq 100000\n' "$root/b.pid" "$root/c.pid" > "$root/a.test.sh"
-  for n in b c; do printf 'echo $$ > "%s.new"; mv "%s.new" "%s"; exec sleep 60\n' "$root/$n.pid" "$root/$n.pid" "$root/$n.pid" > "$root/$n.test.sh"; done
-  { echo "trap '' TERM"; cat "$root/b.test.sh"; } > "$root/b" && mv "$root/b" "$root/b.test.sh"
-  printf 'validate:\n\t@bash bin/selftest.sh\n' > "$root/Makefile"
-}
-mkearly term
-# d waits for a lane: it must not get the one c leaves.
-rm "$root/a.test.sh"; printf 'touch "%s"\n' "$root/d.ran" > "$root/d.test.sh"
-out="$(JOBS=2 ended "$root" TERM bash bin/selftest.sh)"
-[ "$out" = "status 143 left" ] && [ -z "$(ls -A "$root/tmp")" ] && [ ! -e "$root/d.ran" ] \
-  && ok "SIGTERM to the runner alone ends its suites, starts no other and removes their files" \
-  || bad "SIGTERM to the runner alone ends its suites, starts no other and removes their files" "$out files=$(ls -A "$root/tmp" "$root"/d.ran 2>/dev/null)"
-mkearly pipe
-out="$(ended "$root" PIPE bash bin/selftest.sh)"
-[ "$out" = "status 141 left" ] && [ -z "$(ls -A "$root/tmp")" ] \
-  && ok "so does a reader that closes its stdout" \
-  || bad "so does a reader that closes its stdout" "$out files=$(ls -A "$root/tmp")"
-mkearly hook
-out="$(ended "$root" HOOK sh -c 'make validate; true')"
-[ "$out" = "status 143 left" ] && ok "the Stop hook's kill of the group reaches every suite" \
+)"
+[ "$out" = "left" ] && ok "the Stop hook's kill of the group reaches every suite" \
   || bad "the Stop hook's kill of the group reaches every suite" "$out"
 
 # --- suites that run the real golangci-lint share one lane (#211) ---
