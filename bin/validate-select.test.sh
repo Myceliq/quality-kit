@@ -84,7 +84,7 @@ change() { # change <path>: a JSON file gains a harmless key, anything else a li
   esac
 }
 
-mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|failchanged|failfull|noselected|passnone|failphrase|failselected>
+mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|failchanged|failfull|noselected|passnone|passnolist|failphrase|failnolist|failselected>
   local bin="$1/node_modules/.bin" t rc
   mkdir -p "$bin"
   for t in oxfmt oxlint tsc next; do
@@ -94,15 +94,19 @@ mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|fail
   cat > "$bin/vitest" <<EOF
 #!/usr/bin/env bash
 # lists the files it would collect and runs none, so it is no line of the log
-case "\$*" in "list --filesOnly"*) [ "$4" != passnone ] || echo 'loading config'; [[ "$4" == noselected || "$4" == passnone ]] || printf '%s\n' "\${@:3}"; exit 0 ;; esac
+case "\$*" in "list --filesOnly"*)
+  echo 'loading config'
+  case "$4" in *nolist) exit 1 ;; noselected | passnone) files='[]' ;; *) files='[{"file": "x"}]' ;; esac
+  out="\${@: -1}"; echo "\$files" > "\${out#--json=}"; exit 0 ;;
+esac
 echo "vitest \$*" >> "$2"
 case "$4:\$*" in
   nofiles:*--changed*) echo 'No test files found, exiting with code 0' ;;
   failchanged:*--changed*) exit 1 ;;
   failfull:run) exit 1 ;;
-  passnone:*.test.ts*) echo 'No test files found, exiting with code 0' ;;
+  passnone:*.test.ts* | passnolist:*.test.ts*) echo 'No test files found, exiting with code 0' ;;
   noselected:*.test.ts*) echo 'No test files found, exiting with code 1'; exit 1 ;;
-  failphrase:*.test.ts*) echo 'a test printed: No test files found, exiting with code 1'; exit 1 ;;
+  failphrase:*.test.ts* | failnolist:*.test.ts*) echo 'a test printed: No test files found, exiting with code 1'; exit 1 ;;
   failselected:*.test.ts*) exit 1 ;;
 esac
 exit 0
@@ -931,6 +935,10 @@ done
 
 fixture npm two noselected - src/a.ts; select_run npm pull_request
 expect_sel "selected files Vitest does not collect run the full suite" selected "$FULL src/a.test.ts src/c.test.ts"$'\n'"$FULL" "all - Vitest collected none"
+fixture npm two failnolist - src/a.ts; select_run npm pull_request
+check "without a file listing a failing selected run still fails, with no second run" nonzero "$FULL src/a.test.ts src/c.test.ts"
+fixture npm two passnolist - src/a.ts; select_run npm pull_request
+check "without a file listing a passing run that says nothing was found runs the full suite" zero "$FULL src/a.test.ts src/c.test.ts"$'\n'"$FULL"
 fixture npm two passnone - src/a.ts; select_run npm pull_request
 expect_sel "a selected run that passes with nothing collected runs the full suite, also when the config logs" selected "$FULL src/a.test.ts src/c.test.ts"$'\n'"$FULL" "all - Vitest collected none"
 fixture npm two failselected - src/a.ts; select_run npm pull_request

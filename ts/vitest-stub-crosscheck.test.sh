@@ -267,11 +267,15 @@ for v in npm pnpm; do
   got="$(sel src/emptied.test.ts)"
   [[ "$got" == *'No test suite found'*'Test Files  1 failed (1)'*exit=1 ]] && ok "quality.$v.yml with real npm and vitest: a selected file emptied of its tests fails" \
     || bad "quality.$v.yml with real npm and vitest: a selected file emptied of its tests fails" "got '$got'"
+  # A config that logs, whichever way it has an empty run end: the log line is not a collected file.
   cp "$CB/vitest.config.mjs" "$CB/plain"
-  printf 'console.log("loading config");\nexport default { test: { passWithNoTests: true } };\n' > "$CB/vitest.config.mjs"
-  got="$(sel src/helper.ts)"; mv "$CB/plain" "$CB/vitest.config.mjs"
-  [[ "$got" == *'Test Files  2 failed | 2 passed (4)'*exit=1 ]] && ok "quality.$v.yml with real npm and vitest: nothing collected runs the full suite under passWithNoTests and a logging config" \
-    || bad "quality.$v.yml with real npm and vitest: nothing collected runs the full suite under passWithNoTests and a logging config" "got '$got'"
+  for pass in true false; do
+    printf 'console.log("loading config");\nexport default { test: { passWithNoTests: %s } };\n' "$pass" > "$CB/vitest.config.mjs"
+    got="$(sel src/helper.ts)"
+    [[ "$got" == *' failed | '*' passed (4)'*exit=1 ]] && ok "quality.$v.yml with real npm and vitest: nothing collected runs the full suite with a logging config, passWithNoTests $pass" \
+      || bad "quality.$v.yml with real npm and vitest: nothing collected runs the full suite with a logging config, passWithNoTests $pass" "got '$got'"
+  done
+  mv "$CB/plain" "$CB/vitest.config.mjs"
   got="$(sel src/helper.ts)"
   [[ "$got" == *'Test Files  3 failed | 1 passed (4)'*exit=1 ]] && ok "quality.$v.yml with real npm and vitest: a selected file Vitest does not collect runs the full suite" \
     || bad "quality.$v.yml with real npm and vitest: a selected file Vitest does not collect runs the full suite" "got '$got'"

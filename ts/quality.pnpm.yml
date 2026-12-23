@@ -265,8 +265,9 @@ jobs:
       # bin/unit-shell.sh hands Vitest each path as an argument of its own, which `npm run test:unit
       # -- <path>` does not for a Next.js src/[id]/. Vitest matches it as a substring, never as a
       # pattern, so a longer path that contains it runs too. A failing selected run is reported as
-      # is. A test may print "No test files found" too, so after a failure the full suite follows
-      # only when Vitest, asked for the files it collects without running them, names none.
+      # is. A test may print "No test files found" too, so Vitest is then asked to write the files
+      # it collects to a JSON file, running none. The full suite follows when it names none; without
+      # an answer a failure stands and a pass is not trusted.
       - name: Validate with the selected unit tests
         if: steps.defer.outputs.defer != 'true' && steps.select.outputs.mode != ''
         env:
@@ -284,9 +285,13 @@ jobs:
               out="$(npm run --script-shell="$shell" test:unit 2>&1)" || rc=$?
               printf '%s\n' "$out"
               grep -q 'No test files found, exiting with code' <<<"$out" || return "$rc"
-              if [ "$rc" != 0 ]; then
-                found="$(UNIT_FILES_ONLY=1 npm run --silent --ignore-scripts --script-shell="$shell" test:unit)" && [ -z "$found" ] || return "$rc"
-              fi
+              : > "$UNIT_LIST.json"
+              UNIT_FILES_JSON="$UNIT_LIST.json" npm run --silent --ignore-scripts --script-shell="$shell" test:unit || true
+              case "$(python3 -I -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" "$UNIT_LIST.json" 2>/dev/null)" in
+                0) ;;
+                "") [ "$rc" = 0 ] || return "$rc" ;;
+                *) return "$rc" ;;
+              esac
               echo "Unit tests: all - Vitest collected none of the selected files" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
             npm run test:unit
