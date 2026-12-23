@@ -331,6 +331,28 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   Pull requests always select. Any other value, or a file that cannot be read
   as one of these (not JSON, not an object, `unitSelection` not an object),
   fails closed to the full suite on merge-queue runs.
+- `unitSelection.selector` — optional, opt-in, never generated, TS profiles. The
+  repo-relative path of a script of the repo's own that picks the unit tests on
+  pull requests and merge-queue runs, in place of `vitest run --changed`. With
+  none set, nothing changes. `bin/unit-selector.sh` calls it from the repo's
+  checkout as
+  `node <base tree>/<selector> --suite unit --base <sha> --head <sha>`:
+  - The base tree is the **base commit's** whole tree with the installed
+    `node_modules`, so a change cannot rewrite the script that picks its tests,
+    and the selector may import its neighbours and packages. The pull request
+    that adds a selector therefore runs the full suite.
+  - It prints `all`, `none`, or one test file per line. `none` is the only answer
+    that runs no unit tests. Vitest matches a path as a substring, not as a
+    pattern: `src/[id]/a.test.ts` is safe, and a longer path that contains a
+    printed one runs too.
+  - The full suite runs, and the step summary says why, when it prints nothing,
+    prints anything else, exits non-zero or takes over 120 s; when it does not
+    exist at the base commit; when Vitest collects none of the files; when the
+    change touches `.quality-kit.json`, a `package.json`, a lockfile or the
+    package manager's own settings; and on merge-queue runs unless
+    `unitSelection.mergeGroup` is `"select"` or absent.
+  - It has the job's read-only token as `GH_TOKEN`, in a step of its own; the
+    tests' step does not get that variable.
 - `deferValidate` — optional, opt-in, never generated, TS profiles. A list of
   event names, of which `"pull_request"` and `"push"` have an effect, e.g.
   `["pull_request", "push"]`. On a listed event the `Quality` workflow skips its
@@ -417,7 +439,7 @@ triggers (`pull_request`, `push`, `merge_group`) carry it, and so do those of
 
 Before it installs anything, the job needs these on the runner: `bash`, `git`,
 `python3` (standard library only), `gh` (read only when `deferValidate` lists the
-event), the usual coreutils, `grep`, `sed` and `awk` (mawk is enough), and for the pnpm
+event), the usual GNU coreutils, `grep`, `sed` and `awk` (mawk is enough), and for the pnpm
 variant a `node` with `corepack`. `setup-node` brings the Node the repo's own steps
 run on. Nothing uses `sudo`, `apt` or Docker; what the repo's own `validate` needs is
 the repo's to check.
