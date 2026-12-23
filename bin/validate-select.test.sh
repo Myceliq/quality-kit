@@ -852,6 +852,19 @@ sel_tpl none 'console.log("none");'
 fixture npm none ok - src/a.ts; select_run npm pull_request
 expect_sel "none runs no unit tests" none "" "none - "
 
+# The select step holds the token in the change's own directory: a json.py there must not run.
+fixture npm two ok - src/a.ts
+cat > "$W/json.py" <<'PY'
+import os, sys
+if "GH_TOKEN" in os.environ:
+    print("json.py ran in the select step"); os._exit(0)
+sys.path = [p for p in sys.path if p not in ("", os.getcwd())]
+del sys.modules["json"]
+import json
+PY
+select_run npm pull_request
+expect_sel "a json.py in the change is not imported by the select step" selected "$FULL src/a.test.ts src/c.test.ts" "selected - 2"
+
 all_case() { # all_case <test name> <template> <selector body> <reason> [unitSelection JSON]
   sel_tpl "$2" "$3" "${5-}"; fixture npm "$2" ok - src/a.ts; select_run npm pull_request
   expect_sel "$1 runs the full suite" all "$FULL" "all - $4"
@@ -867,8 +880,8 @@ all_case "a selector missing at the base" missing '' "scripts/none.mjs does not 
 all_case "a selector outside the repo" outside '' "unitSelection.selector is not a repo-relative path" '{"selector": "../pick.mjs"}'
 all_case "a selector that is not a string" notstring '' "unitSelection.selector is not a repo-relative path" '{"selector": null}'
 
-for f in package.json package-lock.json .quality-kit.json; do
-  fixture npm two ok - "$f"; select_run npm pull_request
+for f in package.json package-lock.json .quality-kit.json tsconfig.json packages/ws/tsconfig.test.json vitest.config.mts packages/ws/vite.config.ts; do
+  fixture npm none ok - "$f"; select_run npm pull_request
   expect_sel "a change to $f runs the full suite without asking" all "$FULL" "all - the change touches"
 done
 fixture npm two ok - src/a.ts; echo '{' > "$W/.quality-kit.json"; select_run npm pull_request

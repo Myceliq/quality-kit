@@ -249,12 +249,17 @@ got="$(in_cfg "$CP" sh -c "$PROBE")"
 got="$(in_cfg "$C0" sh -c "$PROBE")"
 [ "$got" != 1 ] && ok "probe: a config with no maxWorkers is not 1" || bad "probe: a config with no maxWorkers is not 1" "got '$got'"
 
-# The stamped workflow hands selected files to `npm run test:unit --` (#186): real npm and vitest
-# take a Next.js [param] path as it is, and leave the file its pattern would match alone.
-CB="$(mk_cfg '')" && mkdir "$CB/src/[id]" "$CB/src/i" && cp "$CB/src/a.test.ts" "$CB/src/[id]/b.test.ts" && cp "$CB/src/a.test.ts" "$CB/src/i/b.test.ts" \
-  && printf '{"private": true, "type": "module", "scripts": {"test:unit": "vitest run"}}\n' > "$CB/package.json" || { echo "FAIL the bracket fixture was not built"; exit 1; }
-got="$(in_cfg "$CB" env NO_COLOR=1 npm run test:unit -- 'src/[id]/b.test.ts')"
-[[ "$got" == *'src/[id]/b.test.ts'* && "$got" == *'Test Files  1 passed (1)'* ]] && ok "real npm and vitest: a selected [id] path runs that one file" \
-  || bad "real npm and vitest: a selected [id] path runs that one file" "got '$got'"
+# The stamped workflow's step for selected unit tests (#186), run as it is with real npm and vitest:
+# a Next.js [param] path runs that file, not the one its pattern would match (those two throw).
+CB="$(mk_cfg '')" && mkdir "$CB/src/[id]" "$CB/src/i" && cp "$CB/src/a.test.ts" "$CB/src/[id]/b.test.ts" \
+  && printf 'throw new Error("not selected");\n' | tee "$CB/src/i/b.test.ts" > "$CB/src/a.test.ts" \
+  && printf '{"private": true, "type": "module", "scripts": {"test:unit": "vitest run", "validate": "npm run test:unit"}}\n' > "$CB/package.json" \
+  && printf 'src/[id]/b.test.ts\0' > "$CB/list" || { echo "FAIL the bracket fixture was not built"; exit 1; }
+for v in npm pnpm; do
+  awk '/^      - name: /{on=/Validate with the selected unit tests$/} on && run{print substr($0, 11)} on && /^        run: \|$/{run=1} !on{run=0}' "$DIR/quality.$v.yml" | sed '/^#/d' > "$CB/step.sh"
+  got="$(in_cfg "$CB" env NO_COLOR=1 UNIT_MODE=selected UNIT_LIST=list GITHUB_STEP_SUMMARY=/dev/null bash -e step.sh)"
+  [[ "$got" == *'Test Files  1 passed (1)'* ]] && ok "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" \
+    || bad "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" "got '$got'"
+done
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

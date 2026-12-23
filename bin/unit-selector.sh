@@ -23,7 +23,8 @@ all() { decide all "all - $1"; }
 
 case "${EVENT_NAME:-}" in pull_request | merge_group) ;; *) exit 0 ;; esac
 
-setting="$(python3 -c '
+# -I: this directory is the change's own, and python would import a json.py lying in it.
+setting="$(python3 -I -c '
 import json, re
 try:
     unit = json.load(open(".quality-kit.json"))["unitSelection"]
@@ -46,11 +47,13 @@ unshallow=""
 [ -n "${BASE_SHA:-}" ] && git fetch --quiet --no-tags $unshallow origin "$BASE_SHA" \
   && git merge-base "$BASE_SHA" HEAD >/dev/null || all "no usable base commit"
 
-# These decide which selector runs and which packages it loads, and those packages are the head's.
+# The first decide which selector runs and which packages it loads, and those packages are the
+# head's. The configs reach every test, so Validate's rule for them holds with a selector too.
 git diff --quiet --no-renames "$BASE_SHA" HEAD -- .quality-kit.json ':(glob)**/package.json' \
   ':(glob)**/package-lock.json' ':(glob)**/npm-shrinkwrap.json' ':(glob)**/pnpm-lock.yaml' \
   ':(glob)**/pnpm-workspace.yaml' ':(glob)**/.npmrc' ':(glob)**/.pnpmfile.*' \
-  || all "the change touches .quality-kit.json or the installed packages"
+  ':(glob)**/tsconfig*.json' ':(glob)**/vitest.config.*' ':(glob)**/vite.config.*' \
+  || all "the change touches .quality-kit.json, the installed packages or a test or compiler config"
 
 # The whole tree, since a selector imports its neighbours; read-tree and checkout-index leave the
 # checkout's own index and worktree list alone. `pwd -P`: node compares its script by real path.
@@ -72,8 +75,8 @@ case "$rc" in
   *) all "$selector exited $rc" ;;
 esac
 
-# npm hands the paths to `sh -c` as one string, which Linux limits to 128 KiB.
-verdict="$(python3 - "$work/answer" "$work/list" 2> "$work/why" <<'PY'
+# The paths go on one command line; 100 kB is far below any Linux limit.
+verdict="$(python3 -I - "$work/answer" "$work/list" 2> "$work/why" <<'PY'
 import os, re, sys
 try:
     lines = [l for l in open(sys.argv[1], encoding="utf-8", newline="\n").read().split("\n") if l]

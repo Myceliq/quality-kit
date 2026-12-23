@@ -348,9 +348,12 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   - The full suite runs, and the step summary says why, when it prints nothing,
     prints anything else, exits non-zero or takes over 120 s; when it does not
     exist at the base commit; when Vitest collects none of the files; when the
-    change touches `.quality-kit.json`, a `package.json`, a lockfile or the
-    package manager's own settings; and on merge-queue runs unless
-    `unitSelection.mergeGroup` is `"select"` or absent.
+    change touches `.quality-kit.json`, a `package.json`, a lockfile, the package
+    manager's own settings, or a `tsconfig*.json`, `vitest.config.*` or
+    `vite.config.*` at any depth; and on merge-queue runs unless
+    `unitSelection.mergeGroup` is `"select"` or absent. Every other file that
+    `--changed` cannot follow (data, fixtures, snapshots) is the selector's to
+    place.
   - It has the job's read-only token as `GH_TOKEN`, in a step of its own; the
     tests' step does not get that variable.
 - `deferValidate` — optional, opt-in, never generated, TS profiles. A list of
@@ -387,7 +390,8 @@ recorded for the old project hooks under `[hooks.state]` is now unused.
   the kit's gates work on this runner, on every change before it merges. Use it
   when the queue's run makes the pull-request and push runs repeat work.
   Deferring `push` removes the only CI run of the full unit suite: pull requests
-  and merge-queue runs select tests with `--changed` unless
+  and merge-queue runs select tests, with `--changed` or with the repo's own
+  selector (which may answer that none are needed), unless
   `unitSelection.mergeGroup` is `"full"`. A repo that lists `push` should
   therefore set `unitSelection.mergeGroup` to `"full"`, which makes the queue's
   run the full-suite run, unless it accepts selected tests as its only CI run.
