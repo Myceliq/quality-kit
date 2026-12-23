@@ -6,6 +6,7 @@
 # Why:  the stamped config is the only thing the linter reads; a contract key that silently did
 #       nothing, or a rule that never fires, would leave the import boundary open.
 # Usage: bash bin/go-config.test.sh     (GOLANGCI_BIN overrides the binary for the armed control)
+# selftest-lane: golangci-lint
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 KIT="$(dirname "$DIR")"
