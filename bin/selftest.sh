@@ -176,16 +176,25 @@ esac
 # lint failure: a case that expects one must check the finding, not only the status.
 EXCLUSIVE='# selftest-lane: golangci-lint'
 work="$(mktemp -d)"
-# The lanes and suites are one process group, and a watcher in it reads a pipe only this shell holds
-# open. When this shell ends or closes the pipe, whatever ended it (Ctrl-C, SIGKILL, a reader that
-# closed our stdout), the watcher sends the group SIGTERM and 1 s later SIGKILL. An early end waits
-# for that, at most 3 s, before it takes the suites' files away.
+# Lanes and suites stay in this shell's process group, so Ctrl-C and a kill of the group reach them.
+# When this shell ends alone (SIGTERM to it, a reader that closed our stdout), it stops them before it
+# removes their files: no lane starts another suite, and each running suite gets SIGTERM, then SIGKILL
+# after 1 s. A suite runs while it has a .pid and no .rc; its lane writes .rc as soon as it has reaped
+# it, so the PID cannot have come round to another process. What a suite started itself is not
+# followed: a child that outlives its suite runs on.
 finish() {
-  local lanes i
-  lanes="$(jobs -p)"
-  exec 9>&-
-  for ((i = 0; i < 30; i++)); do
-    [ -n "$lanes" ] && kill -0 -- "-$lanes" 2>/dev/null || break
+  local i n sig left sent=()
+  : >"$work/stop"
+  for ((n = 0; n < 15; n++)); do
+    left="$(jobs -pr)"
+    for i in "${!suites[@]}"; do
+      [ -f "$work/$i.pid" ] && [ ! -f "$work/$i.rc" ] || continue
+      sig=TERM
+      [ -z "${sent[i]:-}" ] || sig=0
+      [ "$n" -lt 10 ] || sig=KILL
+      if kill -"$sig" "$(<"$work/$i.pid")" 2>/dev/null; then left=1 sent[i]=1; fi
+    done
+    [ -n "$left" ] || break
     sleep 0.1
   done
   rm -f "$found"
@@ -201,7 +210,9 @@ run_suite() { # run_suite <index> — its whole output in $work/<index>.out, the
   [ -e "$work/$1.exclusive" ] || mkdir "$work/$1.tmp/golangci-lint.lock"
   # The reset: a lane is a background job, where bash ignores SIGINT and SIGQUIT, and bash 5.3 hands
   # that on to the suite, whose own programs could then not be interrupted.
-  (trap - INT QUIT; TMPDIR="$work/$1.tmp" exec bash "$suite") >"$work/$1.out" 2>&1 </dev/null || rc=$?
+  (trap - INT QUIT; TMPDIR="$work/$1.tmp" exec bash "$suite") >"$work/$1.out" 2>&1 </dev/null &
+  echo "$!" >"$work/$1.pid"
+  wait "$!" || rc=$?
   if [ "$rc" -ne 0 ] && [ ! -e "$work/$1.exclusive" ] && grep -q 'parallel golangci-lint is running' "$work/$1.out"; then
     echo "selftest: ${suite#./} runs the real golangci-lint without the line '$EXCLUSIVE'" >>"$work/$1.out"
   fi
@@ -209,14 +220,14 @@ run_suite() { # run_suite <index> — its whole output in $work/<index>.out, the
   echo "$rc" >"$work/$1.rc.new"
   mv "$work/$1.rc.new" "$work/$1.rc"
 }
-lane() { # lane <number> — prints the index of each suite it has finished
+lane() { # lane <number>
   local i
   for i in "${!suites[@]}"; do
     if [ -e "$work/$i.exclusive" ] && [ "$1" -ne 1 ]; then continue; fi
     # noclobber, not mkdir: uutils' mkdir (Ubuntu 26.04) can succeed for two lanes at once.
     (set -C; : >"$work/$i.claim") 2>/dev/null || continue
+    [ ! -e "$work/stop" ] || return 0
     run_suite "$i"
-    echo "$i"
   done
 }
 
@@ -238,37 +249,12 @@ report() { # report <index> — the suite's output, whole; no recorded status is
   if [ -f "$work/$1.rc" ]; then rc="$(<"$work/$1.rc")"; else echo "selftest: ${suites[$1]#./} never reported a result"; fi
   [ "$rc" = 0 ] || failed=$((failed + 1))
 }
-mkfifo "$work/done" "$work/alive"
-exec 9<>"$work/alive"
-# `set -m` only around the start: it is what gives the lanes a process group of their own.
-set -m
-(
-  exec 8<"$work/alive" 9>&-
-  (trap '' TERM; read -r _ <&8 || true; kill -TERM 0; sleep 1; kill -KILL 0) >/dev/null 2>&1 &
-  watcher=$!
-  exec >"$work/done" 8<&- # after the watcher: this open waits for the reader below
-  pids=()
-  for ((n = 1; n <= jobs; n++)); do
-    lane "$n" &
-    pids+=("$!")
-  done
-  wait "${pids[@]}" || true
-  kill -KILL "$watcher"
-) </dev/null &
-set +m
-# Reported in list order, each suite as soon as it and all before it are done. The read ends when
-# every lane has gone; a suite without a status by then is reported as failed.
-next=0
-while read -r _; do
-  while [ "$next" -lt "${#suites[@]}" ] && [ -f "$work/$next.rc" ]; do
-    report "$next"
-    next=$((next + 1))
-  done
-done <"$work/done"
-wait || true
-while [ "$next" -lt "${#suites[@]}" ]; do
-  report "$next"
-  next=$((next + 1))
+for ((n = 1; n <= jobs; n++)); do lane "$n" >/dev/null </dev/null & done
+# Reported in list order, each suite as soon as it and all before it are done. A suite without a
+# status when every lane has gone is reported as failed.
+for i in "${!suites[@]}"; do
+  until [ -f "$work/$i.rc" ] || [ -z "$(jobs -pr)" ]; do sleep 0.1; done
+  report "$i"
 done
 
 echo "selftest: ${#suites[@]} suite(s) ran, $failed failed"
