@@ -184,8 +184,10 @@ echo "$out" | grep -q "suppression budget unmeasurable in gate" \
 # script, or the skip above would silently disarm the budget on the path that decides a
 # merge. Comment lines are stripped first — quality.npm.yml discusses the flag in prose
 # (the #22 note above the self-test step), and matching that would pass on the word while
-# missing a real assignment.
-for wf in "$KITROOT"/ts/quality.*.yml; do
+# missing a real assignment. The kit's own tests.yml is held to the same rule: its `test` job
+# runs bin/selftest.sh, and under FACTORY_GATE=1 bin/stamp.test.sh holds back `make vuln`, so
+# the flag there would silently drop the vulnerability check from the check that decides a merge.
+for wf in "$KITROOT"/ts/quality.*.yml "$KITROOT"/.github/workflows/tests.yml; do
   # Same filter for the detection and for the message. A `grep -n` over the raw file would
   # report the prose hit on line 57 as the offender while the real assignment sits
   # elsewhere — a diagnostic that points the reader away from the defect it just caught.
