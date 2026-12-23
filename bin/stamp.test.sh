@@ -1044,8 +1044,45 @@ rc=0; out="$(cd "$RF" && GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 go test ./a 
   && ok "go: control — TestKeep fails when it runs" || bad "go: control — TestKeep fails when it runs" "rc=$rc $out"
 rm -r "$RF"
 
+# --- go: the factory's sealed gate holds back `make vuln` alone ---------------------------------
+# govulncheck fetches its database from vuln.go.dev, and the factory's sealed gate (FACTORY_GATE=1)
+# runs with no network. Ruling (software-factory#5346, option 3): skip that one network step there
+# and keep the vulnerability check everywhere else. validate_args sets the make arguments of the
+# `make validate` case below: under the flag `vuln` alone is held done (make -o) and a SKIP line
+# names it, so format, lint and the unit tests still run; without the flag the whole target runs.
+validate_args() {
+  VALIDATE_ARGS=(validate)
+  if [ "${FACTORY_GATE:-}" = 1 ]; then
+    VALIDATE_ARGS=(-o vuln validate)
+    echo "SKIP go: make vuln — govulncheck fetches vuln.go.dev and FACTORY_GATE=1 (the factory's sealed gate) has no network; the rest of make validate runs"
+  fi
+}
+# Both arms against the stamped go/Makefile.quality itself, its tools replaced by stubs that log
+# their calls, so this needs no toolchain and no network and runs everywhere.
+VT="$(mktemp -d)"; mkdir "$VT/bin"
+for t in gofumpt goimports golangci-lint govulncheck go; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$VT" > "$VT/bin/$t"; chmod +x "$VT/bin/$t"
+done
+vrun() {
+  : > "$VT/calls"; validate_args
+  (cd "$VT" && PATH="$VT/bin:$PATH" make -s -f "$DIR/../go/Makefile.quality" "${VALIDATE_ARGS[@]}" 2>&1)
+}
+rc=0; out="$(FACTORY_GATE=1 vrun)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" = 0 ] && echo "$out" | grep -qF "SKIP go: make vuln — govulncheck fetches vuln.go.dev" \
+  && ! echo "$calls" | grep -q '^govulncheck' \
+  && echo "$calls" | grep -q '^gofumpt -l' && echo "$calls" | grep -q '^golangci-lint run' \
+  && echo "$calls" | grep -q '^go test' \
+  && ok "go: under FACTORY_GATE=1 make validate names and skips vuln alone" \
+  || bad "go: under FACTORY_GATE=1 make validate names and skips vuln alone" "rc=$rc out=$out calls=$calls"
+rc=0; out="$(FACTORY_GATE= vrun)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" = 0 ] && ! echo "$out" | grep -q '^SKIP' && echo "$calls" | grep -qx 'govulncheck ./...' \
+  && ok "go: without FACTORY_GATE make validate runs vuln" \
+  || bad "go: without FACTORY_GATE make validate runs vuln" "rc=$rc out=$out calls=$calls"
+rm -r "$VT"
+
 # --- go: `make validate` passes on a freshly stamped module, with the pinned tools ---
-# Heavy (compiles, lints, fetches the vulnerability database), so it runs under nice and only
+# Heavy (compiles, lints, fetches the vulnerability database, but not under FACTORY_GATE=1: see
+# validate_args above), so it runs under nice and only
 # with every pinned tool on PATH (golangci-lint may come from GOLANGCI_BIN, as in CI). Without
 # them it FAILs, or SKIPs under the explicit KIT_SELFTEST_NO_TOOLCHAIN opt-out (go/toolchain-test.sh).
 GOT="$(mktemp -d)"; mkdir -p "$GOT/bin"
@@ -1092,8 +1129,9 @@ GO
   [ "$rc" = 0 ] || bad "go: stamp the validate fixture" "rc=$rc $out"
   # -p 4 and a soft memory cap: shared-machine load caps, harmless on a CI runner.
   mk() { (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 make "$@" 2>&1); }
-  rc=0; out="$(mk validate)" || rc=$?
-  [ "$rc" = 0 ] && ok "go: make validate passes on a freshly stamped module" || bad "go: make validate passes on a freshly stamped module" "rc=$rc $out"
+  validate_args
+  rc=0; out="$(mk "${VALIDATE_ARGS[@]}")" || rc=$?
+  [ "$rc" = 0 ] && ok "go: make ${VALIDATE_ARGS[*]} passes on a freshly stamped module" || bad "go: make ${VALIDATE_ARGS[*]} passes on a freshly stamped module" "rc=$rc $out"
   rc=0; out="$(mk fuzz FUZZTIME=1s)" || rc=$?
   [ "$rc" = 0 ] && ok "go: make fuzz passes on a module with no Fuzz targets" || bad "go: make fuzz passes on a module with no Fuzz targets" "rc=$rc $out"
   # Armed: the same targets fail on a misformatted file and on a forbidden call.
