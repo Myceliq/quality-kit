@@ -826,38 +826,92 @@ rm -r "$FZ"
 # `make validate` case below: under the flag `vuln` alone is held done (make -o) and a SKIP line
 # names it, so format, lint and the unit tests still run; without the flag the whole target runs,
 # and a VULN line says so, so every CI log shows the vulnerability check ran.
+# `go test -race` needs cgo (CGO_ENABLED=1 and a C compiler), which a sealed gate may not have.
+# Under the flag AND with no cgo only, `test-unit` is held done as well and the case runs the same
+# tests without -race (UNIT_NORACE), naming the skip. Without the flag a missing cgo still fails, and
+# the stamped test-unit itself is unchanged: this is the kit's own stamp test only.
+cgo_ok() {
+  local cc
+  [ "$(go env CGO_ENABLED 2>/dev/null)" = 1 ] || return 1
+  cc="$(go env CC 2>/dev/null)"; cc="${cc%% *}"
+  [ -n "$cc" ] && command -v "$cc" >/dev/null 2>&1
+}
 validate_args() {
-  VALIDATE_ARGS=(validate)
+  VALIDATE_ARGS=(validate); UNIT_NORACE=
   if [ "${FACTORY_GATE:-}" = 1 ]; then
-    VALIDATE_ARGS=(-o vuln validate)
+    VALIDATE_ARGS=(-o vuln)
     echo "SKIP go: make vuln — govulncheck fetches vuln.go.dev and FACTORY_GATE=1 (the factory's sealed gate) has no network; the rest of make validate runs"
+    if ! cgo_ok; then
+      VALIDATE_ARGS+=(-o test-unit); UNIT_NORACE=1
+      echo "SKIP go: -race needs cgo and FACTORY_GATE=1 (the factory's sealed gate) has none; the tests still run; CI runs them with -race"
+    fi
+    VALIDATE_ARGS+=(validate)
   else
     echo "VULN go: make validate runs vuln (govulncheck ./...): FACTORY_GATE is not 1"
   fi
 }
+# run_validate_case <run>: the case itself. <run> runs a command in the module: `make` with
+# VALIDATE_ARGS, then, when test-unit was held back, what test-unit runs without -race.
+run_validate_case() {
+  "$1" make "${VALIDATE_ARGS[@]}" || return $?
+  [ -z "$UNIT_NORACE" ] || "$1" go test -shuffle=on -p "${GO_TEST_P:-4}" ./...
+}
 # Both arms against the stamped go/Makefile.quality itself, its tools replaced by stubs that log
 # their calls, so this needs no toolchain and no network and runs everywhere (it sits before the
 # pinned-go branch below for that reason).
+# The stub `go` answers `go env CGO_ENABLED` / `go env CC` from FAKE_CGO / FAKE_CC and refuses
+# -race without cgo the way the real one does; `cc` is a stub C compiler.
 VT="$(mktemp -d)"; mkdir "$VT/bin"
-for t in gofumpt goimports golangci-lint govulncheck go; do
+for t in gofumpt goimports golangci-lint govulncheck cc; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$VT" > "$VT/bin/$t"; chmod +x "$VT/bin/$t"
 done
+cat > "$VT/bin/go" <<GO
+#!/bin/sh
+case "\$1 \$2" in
+  "env CGO_ENABLED") echo "\${FAKE_CGO:-1}"; exit 0 ;;
+  "env CC") echo "\${FAKE_CC:-cc}"; exit 0 ;;
+esac
+echo "go \$*" >> "$VT/calls"
+case " \$* " in
+  *" -race "*) [ "\${FAKE_CGO:-1}" = 1 ] || { echo "go: -race requires cgo; enable cgo by setting CGO_ENABLED=1" >&2; exit 2; } ;;
+esac
+GO
+chmod +x "$VT/bin/go"
+printf 'include %s\n' "$DIR/../go/Makefile.quality" > "$VT/Makefile"
+vt() { (cd "$VT" && PATH="$VT/bin:$PATH" "$@" 2>&1); }
+# vrun <FACTORY_GATE> <FAKE_CGO> <FAKE_CC>: the case with the stubs
 vrun() {
-  : > "$VT/calls"; validate_args
-  (cd "$VT" && PATH="$VT/bin:$PATH" make -s -f "$DIR/../go/Makefile.quality" "${VALIDATE_ARGS[@]}" 2>&1)
+  : > "$VT/calls"
+  export FACTORY_GATE="$1" FAKE_CGO="$2" FAKE_CC="$3"
+  PATH="$VT/bin:$PATH" validate_args
+  run_validate_case vt
 }
-rc=0; out="$(FACTORY_GATE=1 vrun)" || rc=$?; calls="$(cat "$VT/calls")"
+rc=0; out="$(vrun 1 1 cc)" || rc=$?; calls="$(cat "$VT/calls")"
 [ "$rc" = 0 ] && echo "$out" | grep -qF "SKIP go: make vuln — govulncheck fetches vuln.go.dev" \
-  && ! echo "$out" | grep -q '^VULN' && ! echo "$calls" | grep -q '^govulncheck' \
+  && ! echo "$out" | grep -q '^VULN' && ! echo "$out" | grep -qF 'SKIP go: -race' && ! echo "$calls" | grep -q '^govulncheck' \
   && echo "$calls" | grep -q '^gofumpt -l' && echo "$calls" | grep -q '^golangci-lint run' \
-  && echo "$calls" | grep -q '^go test' \
-  && ok "go: under FACTORY_GATE=1 make validate names and skips vuln alone" \
-  || bad "go: under FACTORY_GATE=1 make validate names and skips vuln alone" "rc=$rc out=$out calls=$calls"
-rc=0; out="$(FACTORY_GATE= vrun)" || rc=$?; calls="$(cat "$VT/calls")"
+  && [ "$(echo "$calls" | grep '^go test')" = "go test -race -shuffle=on -p 4 ./..." ] \
+  && ok "go: under FACTORY_GATE=1 with cgo make validate skips vuln alone and runs -race" \
+  || bad "go: under FACTORY_GATE=1 with cgo make validate skips vuln alone and runs -race" "rc=$rc out=$out calls=$calls"
+rc=0; out="$(vrun "" 1 cc)" || rc=$?; calls="$(cat "$VT/calls")"
 [ "$rc" = 0 ] && ! echo "$out" | grep -q '^SKIP' && echo "$out" | grep -qF "VULN go: make validate runs vuln" \
-  && echo "$calls" | grep -qx 'govulncheck ./...' \
-  && ok "go: without FACTORY_GATE make validate runs vuln" \
-  || bad "go: without FACTORY_GATE make validate runs vuln" "rc=$rc out=$out calls=$calls"
+  && echo "$calls" | grep -qx 'govulncheck ./...' && echo "$calls" | grep -qx 'go test -race -shuffle=on -p 4 ./...' \
+  && ok "go: without FACTORY_GATE make validate runs vuln and -race" \
+  || bad "go: without FACTORY_GATE make validate runs vuln and -race" "rc=$rc out=$out calls=$calls"
+for cgo in "0 cc" "1 no-such-cc"; do
+  rc=0; out="$(vrun 1 $cgo)" || rc=$?; calls="$(cat "$VT/calls")"
+  [ "$rc" = 0 ] && echo "$out" | grep -qF "SKIP go: -race needs cgo and FACTORY_GATE=1" \
+    && ! echo "$calls" | grep -q -- '-race' && [ "$(echo "$calls" | grep '^go test')" = "go test -shuffle=on -p 4 ./..." ] \
+    && echo "$calls" | grep -q '^golangci-lint run' \
+    && ok "go: under FACTORY_GATE=1 without cgo ($cgo) the unit tests run without -race and the skip is named" \
+    || bad "go: under FACTORY_GATE=1 without cgo ($cgo) the unit tests run without -race and the skip is named" "rc=$rc out=$out calls=$calls"
+done
+rc=0; out="$(vrun "" 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
+[ "$rc" != 0 ] && ! echo "$out" | grep -qF 'SKIP go: -race' && echo "$out" | grep -qF -- '-race requires cgo' \
+  && echo "$calls" | grep -qx 'go test -race -shuffle=on -p 4 ./...' \
+  && ok "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" \
+  || bad "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" "rc=$rc out=$out calls=$calls"
+unset FACTORY_GATE FAKE_CGO FAKE_CC
 rm -r "$VT"
 
 # the profile reads go.mod with the go command, so these cases need the pinned go (the CI job installs it)
@@ -1134,9 +1188,11 @@ GO
   [ "$rc" = 0 ] || bad "go: stamp the validate fixture" "rc=$rc $out"
   # -p 4 and a soft memory cap: shared-machine load caps, harmless on a CI runner.
   mk() { (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 make "$@" 2>&1); }
-  validate_args
-  rc=0; out="$(mk "${VALIDATE_ARGS[@]}")" || rc=$?
-  [ "$rc" = 0 ] && ok "go: make ${VALIDATE_ARGS[*]} passes on a freshly stamped module" || bad "go: make ${VALIDATE_ARGS[*]} passes on a freshly stamped module" "rc=$rc $out"
+  PATH="$GOPATHS" validate_args
+  mkrun() { (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 "$@" 2>&1); }
+  label="go: make ${VALIDATE_ARGS[*]}${UNIT_NORACE:+ and go test without -race} passes on a freshly stamped module"
+  rc=0; out="$(run_validate_case mkrun)" || rc=$?
+  [ "$rc" = 0 ] && ok "$label" || bad "$label" "rc=$rc $out"
   rc=0; out="$(mk fuzz FUZZTIME=1s)" || rc=$?
   [ "$rc" = 0 ] && ok "go: make fuzz passes on a module with no Fuzz targets" || bad "go: make fuzz passes on a module with no Fuzz targets" "rc=$rc $out"
   # Armed: the same targets fail on a misformatted file and on a forbidden call.
