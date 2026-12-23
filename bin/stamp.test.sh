@@ -861,6 +861,7 @@ run_validate_case() {
 # pinned-go branch below for that reason).
 # The stub `go` answers `go env CGO_ENABLED` / `go env CC` from FAKE_CGO / FAKE_CC and refuses
 # -race without cgo the way the real one does; `cc` is a stub C compiler.
+gate_before="${FACTORY_GATE-unset}"
 VT="$(mktemp -d)"; mkdir "$VT/bin"
 for t in gofumpt goimports golangci-lint govulncheck cc; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$VT" > "$VT/bin/$t"; chmod +x "$VT/bin/$t"
@@ -911,7 +912,11 @@ rc=0; out="$(vrun "" 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
   && echo "$calls" | grep -qx 'go test -race -shuffle=on -p 4 ./...' \
   && ok "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" \
   || bad "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" "rc=$rc out=$out calls=$calls"
-unset FACTORY_GATE FAKE_CGO FAKE_CC
+# The arms set FACTORY_GATE only inside their own subshells: the real case below must still see the
+# caller's value (in a sealed gate, 1).
+[ "${FACTORY_GATE-unset}" = "$gate_before" ] \
+  && ok "go: the stub arms leave the suite's FACTORY_GATE as they found it" \
+  || bad "go: the stub arms leave the suite's FACTORY_GATE as they found it" "before=$gate_before after=${FACTORY_GATE-unset}"
 rm -r "$VT"
 
 # the profile reads go.mod with the go command, so these cases need the pinned go (the CI job installs it)
