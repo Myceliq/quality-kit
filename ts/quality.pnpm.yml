@@ -123,7 +123,8 @@ jobs:
       # Event, branch and sha arrive through GitHub's default environment, never as
       # expressions spliced into the script.
       # Deferring push removes the only CI run of the FULL unit suite: pull requests
-      # and merge-queue runs select tests with `--changed`. A repo that lists push
+      # and merge-queue runs select tests, with `--changed` or with the repo's own
+      # unitSelection.selector, which may answer none. A repo that lists push
       # should set unitSelection.mergeGroup to "full", so the queue's run is the
       # full-suite run, unless it accepts selected tests as its only CI run. Not
       # enforced: whether that trade is acceptable is the repo's call.
@@ -247,6 +248,57 @@ jobs:
         if: steps.defer.outputs.defer == 'true'
         run: echo "Validate deferred to the merge queue - Kit self-test and Validate skipped; deferValidate lists $GITHUB_EVENT_NAME, and a pull request into main has an active queue there, or a pushed commit's own merge-queue run passed; the queue's run runs both on every change before it merges" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # `.quality-kit.json` unitSelection.selector names a script of the repo's own that picks the
+      # unit tests. With none set this step writes no output and Validate below runs as always.
+      # The token is for the selector alone (it may ask whether the nightly full run was green),
+      # hence a step apart from the tests. bin/unit-selector.sh holds the rules.
+      - name: Select unit tests
+        id: select
+        if: steps.defer.outputs.defer != 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .quality-kit-src/bin/unit-selector.sh
+
+      # The repo's `validate` chain with the selector's answer in place of `npm run test:unit`.
+      # bin/unit-shell.sh hands Vitest each path as an argument of its own, which `npm run test:unit
+      # -- <path>` does not for a Next.js src/[id]/. Vitest matches it as a substring, never as a
+      # pattern, so a longer path that contains it runs too. A failing selected run is reported as
+      # is. A test may print "No test files found" too, so Vitest is then asked to write the files
+      # it collects to a JSON file, running none. The full suite follows when it names none; without
+      # an answer a failure stands and a pass is not trusted.
+      - name: Validate with the selected unit tests
+        if: steps.defer.outputs.defer != 'true' && steps.select.outputs.mode != ''
+        env:
+          UNIT_MODE: ${{ steps.select.outputs.mode }}
+          UNIT_LIST: ${{ steps.select.outputs.list }}
+        run: |
+          unit_tests() {
+            if [ "$UNIT_MODE" = none ]; then
+              echo "Validate: the selector answered none: running no unit tests"
+              return 0
+            fi
+            if [ "$UNIT_MODE" = selected ]; then
+              rc=0
+              shell="$PWD/.quality-kit-src/bin/unit-shell.sh"
+              out="$(npm run --script-shell="$shell" test:unit 2>&1)" || rc=$?
+              printf '%s\n' "$out"
+              grep -q 'No test files found, exiting with code' <<<"$out" || return "$rc"
+              : > "$UNIT_LIST.json"
+              UNIT_FILES_JSON="$UNIT_LIST.json" npm run --silent --ignore-scripts --script-shell="$shell" test:unit || true
+              case "$(python3 -I -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" "$UNIT_LIST.json" 2>/dev/null)" in
+                0) ;;
+                "") [ "$rc" = 0 ] || return "$rc" ;;
+                *) return "$rc" ;;
+              esac
+              echo "Unit tests: all - Vitest collected none of the selected files" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+            npm run test:unit
+          }
+          validate="$(python3 -c "import json; print(json.load(open('package.json'))['scripts']['validate'])")"
+          eval "${validate/npm run test:unit/unit_tests}"
+
       # A push to main runs the full `validate`. A pull request or merge-queue run
       # runs the repo's own `validate` chain, read from package.json so a profile
       # without `build` does not gain one, with only `npm run test:unit` swapped for
@@ -265,7 +317,7 @@ jobs:
       # The chain runs `npm run` in both variants because the stamped `validate`
       # script itself does.
       - name: Validate
-        if: steps.defer.outputs.defer != 'true'
+        if: steps.defer.outputs.defer != 'true' && steps.select.outputs.mode == ''
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
