@@ -267,6 +267,11 @@ for v in npm pnpm; do
   got="$(sel src/emptied.test.ts)"
   [[ "$got" == *'No test suite found'*'Test Files  1 failed (1)'*exit=1 ]] && ok "quality.$v.yml with real npm and vitest: a selected file emptied of its tests fails" \
     || bad "quality.$v.yml with real npm and vitest: a selected file emptied of its tests fails" "got '$got'"
+  cp "$CB/vitest.config.mjs" "$CB/plain"
+  printf 'console.log("loading config");\nexport default { test: { passWithNoTests: true } };\n' > "$CB/vitest.config.mjs"
+  got="$(sel src/helper.ts)"; mv "$CB/plain" "$CB/vitest.config.mjs"
+  [[ "$got" == *'Test Files  2 failed | 2 passed (4)'*exit=1 ]] && ok "quality.$v.yml with real npm and vitest: nothing collected runs the full suite under passWithNoTests and a logging config" \
+    || bad "quality.$v.yml with real npm and vitest: nothing collected runs the full suite under passWithNoTests and a logging config" "got '$got'"
   got="$(sel src/helper.ts)"
   [[ "$got" == *'Test Files  3 failed | 1 passed (4)'*exit=1 ]] && ok "quality.$v.yml with real npm and vitest: a selected file Vitest does not collect runs the full suite" \
     || bad "quality.$v.yml with real npm and vitest: a selected file Vitest does not collect runs the full suite" "got '$got'"
