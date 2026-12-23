@@ -544,11 +544,13 @@ done
 marker='# selftest-lane: golangci-lint'
 root="$tmpbase/lane"
 mkroot "$root"
-for n in a b c; do { echo "$marker"; alone "$root/lock"; } > "$root/$n.test.sh"; done
-meet "$root/d.up" "$root/e.up" > "$root/d.test.sh"
-meet "$root/e.up" "$root/d.up" > "$root/e.test.sh"
+# a, a marked suite, holds the lock until it has met d, an ordinary one.
+{ echo "$marker"; printf 'mkdir "%s" || { echo "FAIL not alone"; exit 1; }\n(' "$root/lock"
+  meet "$root/a.up" "$root/d.up"; printf ') || exit 1\nrmdir "%s"\n' "$root/lock"; } > "$root/a.test.sh"
+for n in b c; do { echo "$marker"; alone "$root/lock"; } > "$root/$n.test.sh"; done
+meet "$root/d.up" "$root/a.up" > "$root/d.test.sh"
 runner "$root" 4
-if [ "$rc" -eq 0 ] && grep -qx 'selftest: 5 case(s) passed, 0 failed in 5 suite(s)' <<<"$out"; then
+if [ "$rc" -eq 0 ] && grep -qx 'selftest: 4 case(s) passed, 0 failed in 4 suite(s)' <<<"$out"; then
   ok "marked suites run one after another while the others run beside them"
 else
   bad "marked suites run one after another while the others run beside them" "rc=$rc out=$out"

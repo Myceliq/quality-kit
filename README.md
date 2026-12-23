@@ -994,9 +994,10 @@ unless `KIT_SELFTEST_NO_TOOLCHAIN=1` (a stamped repo's Kit self-test) opts out.
 CPUs; `KIT_SELFTEST_JOBS` overrides the number, and `1` runs them one after
 another. A suite that runs the real golangci-lint carries the line
 `# selftest-lane: golangci-lint`: those suites run one at a time, because a
-linter uses every CPU. Without the line such a suite fails every time. Each
-suite has its own `TMPDIR`, so a golangci-lint running elsewhere on the machine
-does not fail one here.
+linter uses every CPU. In a suite without the line, golangci-lint cannot take
+its lock and always exits 3, so a case that expects a lint failure must check
+the finding, not only the exit status. Each suite has its own `TMPDIR`, so a
+golangci-lint running elsewhere on the machine does not fail one here.
 
 The installer's cache, `quality-kit-go-tools` under `$XDG_CACHE_HOME` (default
 `$HOME/.cache`), is **single-user by design**, and the installer checks that

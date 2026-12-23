@@ -2,9 +2,10 @@
 # What: check-drift.sh's cases for "a stamped repo must have a test file its runner collects".
 # Where: quality-kit/bin. Why: the rule reads vitest's and pytest's own collection settings, and
 #       every shape that would let an empty collection through must be a covered case here.
-# Its fixtures are stamped, so bin/selftest.sh must also select it (by these names) when one of the
-# files that write them is staged: stamp.sh, baseline-rules.sh, render-ruff.sh, ratchet.sh, ruff.toml,
-# Makefile.quality, engines.json, package-scripts.node.json.
+# Every case stamps a fixture and runs the gate on it, so bin/selftest.sh must select this suite, by
+# these names, when a file either of those uses is staged: stamp.sh, baseline-rules.sh, render-ruff.sh,
+# ratchet.sh, stop-validate.sh, count-suppressions.sh, ruff.toml, Makefile.quality, engines.json,
+# package-scripts.node.json, oxlint-react-rules.mjs, quality.npm.yml, VERSION.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=bin/check-drift-fixtures.sh

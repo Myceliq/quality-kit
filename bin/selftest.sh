@@ -172,7 +172,8 @@ esac
 # suite gets a TMPDIR of its own, so a run elsewhere on the machine cannot fail one here. A suite that
 # runs the real binary says so with a line that is exactly $EXCLUSIVE, and all of those belong to lane
 # 1: a linter uses every CPU, so one at a time. In any other suite's TMPDIR the lock cannot be taken,
-# so a suite that lacks the line fails each time it runs the binary.
+# so there the binary always exits 3. A suite that lacks the line fails on that unless it accepts any
+# lint failure: a case that expects one must check the finding, not only the status.
 EXCLUSIVE='# selftest-lane: golangci-lint'
 work="$(mktemp -d)"
 trap 'rm -f "$found"; rm -r "$work" 2>/dev/null </dev/null || true' EXIT
