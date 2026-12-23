@@ -752,6 +752,18 @@ stamp PR — most of them BLOCK a green stamp.
   whose vitest config resolves changed files against a base ref
   (`experimental.vcsProvider`) has tests to run after a commit, and they run.
   With uncommitted changes, zero collected tests still passes (a docs-only edit).
+- **`validate:fast` bounds Vitest to 2 workers (`--maxWorkers=2`), never raising a
+  lower configured limit.** The focused run is the one agents repeat, so an
+  unbounded pool sized from the CPU count multiplies across parallel sessions.
+  Vitest merges a CLI `--maxWorkers` over the config, so the script first asks
+  the project's own Vitest what `maxWorkers` it resolves to (`resolveConfig` from
+  `vitest/node`, which also folds in `VITEST_MAX_WORKERS`, a percentage and
+  `fileParallelism: false`) and omits the flag when that is 1. A probe that
+  cannot run, or takes over 30 s, falls back to the flag. A config with
+  `test.projects` never gets the flag, so its own limits stand: the flag reaches
+  only projects that do not extend the root, and Vitest refuses to run two
+  projects of one group with different limits. There is no `--minWorkers`: Vitest
+  4 (the kit's pin) rejects it as an unknown option and exits before running a test.
 - **Nothing may be committed under `.quality-kit-src/`, in any profile.** In the
   TypeScript profiles the stamped `quality.yml` checks the kit out there and the
   stamped lint and format configs ignore it, so a committed file would be checked
