@@ -179,9 +179,9 @@ work="$(mktemp -d)"
 # Lanes and suites stay in this shell's process group, so Ctrl-C and a kill of the group reach them.
 # When this shell ends alone (SIGTERM to it, a reader that closed our stdout), it stops them before it
 # removes their files: no lane starts another suite, and each running suite gets SIGTERM, then SIGKILL
-# after 1 s. A suite runs while it has a .pid and no .rc; its lane writes .rc as soon as it has reaped
-# it, so the PID cannot have come round to another process. What a suite started itself is not
-# followed: a child that outlives its suite runs on.
+# after 1 s. A suite runs while it has a .pid and no .rc. Its lane writes .rc right after reaping it,
+# and the system hands out every other PID before that one comes round again, so the PID is still the
+# suite's. What a suite started itself is not followed: a child that outlives its suite runs on.
 finish() {
   local i n sig left sent=()
   : >"$work/stop"
