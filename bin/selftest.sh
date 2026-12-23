@@ -153,7 +153,7 @@ if [ "$scoped" -eq 1 ]; then
   fi
 fi
 
-# Suites run a few at a time. Each lane walks the same list and claims a suite with mkdir, which only
+# Suites run a few at a time. Each lane walks the same list and claims a suite by creating its .claim file with noclobber, which only
 # one lane can win, so no `wait -n` is needed (macOS bash 3.2 has none). KIT_SELFTEST_JOBS sets the
 # number of lanes; 1 runs the suites one after another.
 jobs="${KIT_SELFTEST_JOBS:-}"
