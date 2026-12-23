@@ -215,6 +215,22 @@ CS="$(mk_cfg '' 'await new Promise(() => setInterval(() => {}, 1000));')" || { e
 got="$(in_cfg "$CS" timeout 20 sh -c "${PROBE/30000/3000}; echo ended")"
 [ "$got" = ended ] && ok "probe: a config that never loads is ended by the deadline, with no value" \
   || bad "probe: a config that never loads is ended by the deadline, with no value" "got '$got'"
+# The script's own step, probe to `esac`, with real vitest: what it says on stderr and the flag it picks.
+STEP="$(python3 -c "
+import json, re, sys
+m = re.search(r'w=.*?esac;', json.load(open(sys.argv[1]))['validate:fast'])
+print(m.group(0) if m else '')" "$DIR/package-scripts.node.json")"
+[ -n "$STEP" ] || { echo "FAIL the worker step was not found in package-scripts.node.json"; exit 1; }
+want="validate:fast: could not read maxWorkers from vitest within 30 s, using 2"$'\n'"--maxWorkers=2"
+got="$(in_cfg "$CS" timeout 20 sh -c "${STEP/30000/3000} echo \"\$@\"")"
+[ "$got" = "$want" ] && ok "worker step: a config that never loads gets one line and 2 workers" \
+  || bad "worker step: a config that never loads gets one line and 2 workers" "got '$got'"
+for c in "$C0:--maxWorkers=2:none" "$C8:--maxWorkers=2:8" "$C1::1"; do
+  IFS=: read -r dir want kind <<<"$c"
+  got="$(in_cfg "$dir" sh -c "$STEP echo \"\$@\"")"
+  [ "$got" = "$want" ] && ok "worker step: configured maxWorkers $kind is silent and passes '$want'" \
+    || bad "worker step: configured maxWorkers $kind is silent and passes '$want'" "got '$got'"
+done
 # Projects: the flag reaches only those that do not extend the root, and real vitest then refuses the
 # group (the armed control), so the probe answers 1 and validate:fast passes no flag.
 CP="$(mk_cfg 'maxWorkers: 4, projects: [{ extends: true, test: { name: "a" } }, { test: { name: "b" } }]')" \
