@@ -78,8 +78,8 @@ EOF
 cat >"$T/bin/node" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in *'vitest/node'*) ;; *) exit 97 ;; esac
-[ "${FAKE_NODE_RC:-0}" = 0 ] || exit "$FAKE_NODE_RC"
 [ -z "${FAKE_NODE_NOISE:-}" ] || echo "$FAKE_NODE_NOISE"
+[ "${FAKE_NODE_RC:-0}" = 0 ] || exit "$FAKE_NODE_RC"
 echo "${FAKE_CONFIG_WORKERS-undefined}"
 EOF
 chmod +x "$T/bin/npm" "$T/bin/vitest" "$T/bin/node"
@@ -118,6 +118,7 @@ commit_sum() { # $1=repo → tags the fixture commit `base`, then COMMITS an edi
     || { echo "FAIL fixture repo: the committed edit was not built"; exit 1; }
 }
 has()   { printf '%s\n' "$out" | grep -qF -- "$1"; }
+NOTE='validate:fast: could not read maxWorkers from vitest within 30 s, using 2'
 no_tc() { ! printf '%s\n' "$out" | grep -qi 'no tests collected'; }
 
 for p in "${PROFILES[@]}"; do
@@ -151,18 +152,26 @@ for p in "${PROFILES[@]}"; do
   for w in 1 2 8 undefined 0; do
     want='run --changed --maxWorkers=2'; [ "$w" != 1 ] || want='run --changed'
     fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_CONFIG_WORKERS="$w"
-    [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = "$want" ] \
-      && ok "$p: a config resolving to maxWorkers $w runs vitest as '$want'" \
-      || bad "$p: a config resolving to maxWorkers $w runs vitest as '$want'" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+    [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = "$want" ] && ! has "$NOTE" \
+      && ok "$p: a config resolving to maxWorkers $w runs vitest as '$want', without the note" \
+      || bad "$p: a config resolving to maxWorkers $w runs vitest as '$want', without the note" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
   done
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_CONFIG_WORKERS=1 FAKE_NODE_NOISE='loading config'
   [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed' ] \
     && ok "$p: a config that logs while loading still resolves to its maxWorkers 1" \
     || bad "$p: a config that logs while loading still resolves to its maxWorkers 1" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
   fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_NODE_RC=1
-  [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
-    && ok "$p: a probe that cannot run falls back to 2 workers" \
-    || bad "$p: a probe that cannot run falls back to 2 workers" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] && has "$NOTE" \
+    && ok "$p: a probe that cannot run falls back to 2 workers and says so" \
+    || bad "$p: a probe that cannot run falls back to 2 workers and says so" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  # A config that logs and then ends leaves its log line where the value should be: a failed probe
+  # is no answer whatever it printed, and neither is a line that is not a value.
+  for v in FAKE_NODE_NOISE=1:FAKE_NODE_RC=1 FAKE_CONFIG_WORKERS=loading:FAKE_NODE_RC=0; do
+    fixture R; edit_sum "$R"; run_fast "$R" "$FAST" "${v%:*}" "${v#*:}"
+    [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] && has "$NOTE" \
+      && ok "$p: a config's log line is not taken for a value ($v)" \
+      || bad "$p: a config's log line is not taken for a value ($v)" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
+  done
 
   fixture R; edit_sum "$R"; git -C "$R" add src/sum.ts; run_fast "$R" "$FAST"
   [ "$rc" = 0 ] && no_tc \

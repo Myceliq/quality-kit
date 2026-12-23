@@ -759,7 +759,8 @@ stamp PR — most of them BLOCK a green stamp.
   the project's own Vitest what `maxWorkers` it resolves to (`resolveConfig` from
   `vitest/node`, which also folds in `VITEST_MAX_WORKERS`, a percentage and
   `fileParallelism: false`) and omits the flag when that is 1. A probe that
-  cannot run, or takes over 30 s, falls back to the flag. A config with
+  cannot run, or takes over 30 s, falls back to the flag and says so in one line
+  on stderr; otherwise the script says nothing about it. A config with
   `test.projects` never gets the flag, so its own limits stand: the flag reaches
   only projects that do not extend the root, and Vitest refuses to run two
   projects of one group with different limits. There is no `--minWorkers`: Vitest
