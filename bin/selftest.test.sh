@@ -443,7 +443,7 @@ fi
 # meet A B: a suite body that passes only while the suite that touches B is running beside it.
 meet() { printf 'touch "%s"; for _ in $(seq 100); do [ -e "%s" ] && { echo "PASS met"; exit 0; }; sleep 0.1; done; echo "FAIL met nobody"; exit 1\n' "$1" "$2"; }
 # alone LOCK: a suite body that fails when another suite holding LOCK runs at the same time.
-alone() { printf 'mkdir "%s" || { echo "FAIL not alone"; exit 1; }; sleep 0.3; rmdir "%s"; echo "PASS alone"\n' "$1" "$1"; }
+alone() { printf '(set -C; : >"%s") || { echo "FAIL not alone"; exit 1; }; sleep 0.3; rm "%s"; echo "PASS alone"\n' "$1" "$1"; }
 runner() { # runner <root> <jobs> — sets rc and out
   rc=0; out="$(cd "$1" && KIT_SELFTEST_JOBS="$2" bash bin/selftest.sh 2>&1)" || rc=$?
 }
@@ -540,13 +540,38 @@ for n in 1 2; do
   fi
 done
 
+# uutils' mkdir can tell two callers at once that each made the directory; this one always does.
+root="$tmpbase/claim"
+mkroot "$root"
+mkdir "$root/stub"
+printf '#!/bin/sh\n"%s" "$@" 2>/dev/null\nexit 0\n' "$(command -v mkdir)" > "$root/stub/mkdir"
+chmod +x "$root/stub/mkdir"
+for n in a b c; do printf 'echo ran >> "%s"; sleep 0.3; echo "PASS %s"\n' "$root/$n.ran" "$n" > "$root/$n.test.sh"; done
+PATH="$root/stub:$PATH" runner "$root" 4
+if [ "$rc" -eq 0 ] && [ "$(cat "$root"/*.ran | wc -l)" -eq 3 ]; then
+  ok "each suite runs once when mkdir succeeds for every caller"
+else
+  bad "each suite runs once when mkdir succeeds for every caller" "rc=$rc runs=$(cat "$root"/*.ran | wc -l) out=$out"
+fi
+
+root="$tmpbase/sigint"
+mkroot "$root"
+# bash cannot trap a signal that was ignored when it started.
+printf '%s\n' "trap 'echo \"PASS int\"; exit 0' INT" 'kill -INT $$' 'echo "FAIL SIGINT is ignored"; exit 1' > "$root/a.test.sh"
+runner "$root" 4
+if [ "$rc" -eq 0 ] && grep -qx 'PASS int' <<<"$out"; then
+  ok "a suite can interrupt its own programs"
+else
+  bad "a suite can interrupt its own programs" "rc=$rc out=$out"
+fi
+
 # --- suites that run the real golangci-lint share one lane (#211) ---
 marker='# selftest-lane: golangci-lint'
 root="$tmpbase/lane"
 mkroot "$root"
 # a, a marked suite, holds the lock until it has met d, an ordinary one.
-{ echo "$marker"; printf 'mkdir "%s" || { echo "FAIL not alone"; exit 1; }\n(' "$root/lock"
-  meet "$root/a.up" "$root/d.up"; printf ') || exit 1\nrmdir "%s"\n' "$root/lock"; } > "$root/a.test.sh"
+{ echo "$marker"; printf '(set -C; : >"%s") || { echo "FAIL not alone"; exit 1; }\n(' "$root/lock"
+  meet "$root/a.up" "$root/d.up"; printf ') || exit 1\nrm "%s"\n' "$root/lock"; } > "$root/a.test.sh"
 for n in b c; do { echo "$marker"; alone "$root/lock"; } > "$root/$n.test.sh"; done
 meet "$root/d.up" "$root/a.up" > "$root/d.test.sh"
 runner "$root" 4

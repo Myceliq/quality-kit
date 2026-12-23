@@ -184,7 +184,9 @@ run_suite() { # run_suite <index> — its whole output in $work/<index>.out, the
   local suite="${suites[$1]}" rc=0
   mkdir "$work/$1.tmp"
   [ -e "$work/$1.exclusive" ] || mkdir "$work/$1.tmp/golangci-lint.lock"
-  { TMPDIR="$work/$1.tmp" bash "$suite"; } >"$work/$1.out" 2>&1 </dev/null || rc=$?
+  # The reset: a lane is a background job, where bash ignores SIGINT and SIGQUIT, and bash 5.3 hands
+  # that on to the suite, whose own programs could then not be interrupted.
+  (trap - INT QUIT; TMPDIR="$work/$1.tmp" exec bash "$suite") >"$work/$1.out" 2>&1 </dev/null || rc=$?
   if [ "$rc" -ne 0 ] && [ ! -e "$work/$1.exclusive" ] && grep -q 'parallel golangci-lint is running' "$work/$1.out"; then
     echo "selftest: ${suite#./} runs the real golangci-lint without the line '$EXCLUSIVE'" >>"$work/$1.out"
   fi
@@ -196,7 +198,8 @@ lane() { # lane <number> — prints the index of each suite it has finished
   local i
   for i in "${!suites[@]}"; do
     if [ -e "$work/$i.exclusive" ] && [ "$1" -ne 1 ]; then continue; fi
-    mkdir "$work/$i.claim" 2>/dev/null || continue
+    # noclobber, not mkdir: uutils' mkdir (Ubuntu 26.04) can succeed for two lanes at once.
+    (set -C; : >"$work/$i.claim") 2>/dev/null || continue
     run_suite "$i"
     echo "$i"
   done
