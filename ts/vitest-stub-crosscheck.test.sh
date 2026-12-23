@@ -256,9 +256,9 @@ CB="$(mk_cfg '')" && mkdir "$CB/src/[id]" "$CB/src/i" && cp "$CB/src/a.test.ts" 
   && printf '{"private": true, "type": "module", "scripts": {"test:unit": "vitest run", "validate": "npm run test:unit"}}\n' > "$CB/package.json" \
   && printf 'src/[id]/b.test.ts\0' > "$CB/list" || { echo "FAIL the bracket fixture was not built"; exit 1; }
 for v in npm pnpm; do
-  awk '/^      - name: /{on=/Validate with the selected unit tests$/} on && run{print substr($0, 11)} on && /^        run: \|$/{run=1} !on{run=0}' "$DIR/quality.$v.yml" | sed '/^#/d' > "$CB/step.sh"
-  got="$(in_cfg "$CB" env NO_COLOR=1 UNIT_MODE=selected UNIT_LIST=list GITHUB_STEP_SUMMARY=/dev/null bash -e step.sh)"
-  [[ "$got" == *'Test Files  1 passed (1)'* ]] && ok "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" \
+  awk '/^      - name: /{on=/Validate with the selected unit tests$/; run=0} run && NF && !/^          /{exit} run{print substr($0, 11)} on && /^        run: \|$/{run=1}' "$DIR/quality.$v.yml" > "$CB/step.sh"
+  got="$(in_cfg "$CB" sh -c 'NO_COLOR=1 UNIT_MODE=selected UNIT_LIST=list GITHUB_STEP_SUMMARY=/dev/null bash -e step.sh; echo "exit=$?"')"
+  [[ "$got" == *'Test Files  1 passed (1)'*exit=0 ]] && ok "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" \
     || bad "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" "got '$got'"
 done
 
