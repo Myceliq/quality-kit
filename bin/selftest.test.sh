@@ -566,51 +566,96 @@ else
 fi
 
 # --- a run that ends early stops its lanes and suites, then removes their files ---
-gone() { # gone <pid file>... — every process named there has ended within 5 s
-  local p _
+gone() { # gone <pid file>... — each file names processes, and all of them have ended within 5 s
+  local p f _
+  for f in "$@"; do [ -s "$f" ] || return 1; done
   for _ in $(seq 50); do
     for p in $(cat "$@"); do ! kill -0 "$p" 2>/dev/null || { sleep 0.1; continue 2; }; done
     return 0
   done
   return 1
 }
-long() { printf '%secho $$ > "%s.new"; sleep 60 & echo $! >> "%s.new"; mv "%s.new" "%s"; wait; sleep 60\n' "$2" "$1" "$1" "$1" "$1"; }
-for how in TERM INT "TERM, which a suite ignores" "a closed stdout"; do
-  root="$tmpbase/early-${how%%[ ,]*}-${#how}"
-  mkroot "$root"
-  mkdir "$root/tmp"
-  long "$root/b.pid" "$(case "$how" in *ignores) echo "trap '' TERM; " ;; esac)" > "$root/b.test.sh"
-  long "$root/c.pid" "" > "$root/c.test.sh"
-  want="${how%%,*}"
-  if [ "$how" = "a closed stdout" ]; then
-    # More than a pipe holds, printed once b and c are up.
-    printf 'until [ -e "%s" ] && [ -e "%s" ]; do sleep 0.1; done; seq 100000\n' "$root/b.pid" "$root/c.pid" > "$root/a.test.sh"
-    want=PIPE
-    rc=0; (cd "$root" && TMPDIR="$root/tmp" KIT_SELFTEST_JOBS=3 bash bin/selftest.sh 2>/dev/null | head -n 1 >/dev/null; exit "${PIPESTATUS[0]}") || rc=$?
-  else
-    # python3 starts it: a background job of this shell would have SIGINT ignored.
-    rc=0; (cd "$root" && TMPDIR="$root/tmp" KIT_SELFTEST_JOBS=2 python3 - "$want" "$root" <<'PY'
+long() { # long <pid file> <first command> — a suite body that runs for two minutes, with a child
+  printf '%s\necho $$ > "%s.new"; sleep 60 & echo $! >> "%s.new"; mv "%s.new" "%s"; wait; sleep 60\n' "$2" "$1" "$1" "$1" "$1"
+}
+# ended <root> <signal> <command>... — runs it as a process group of its own, sends it the signal once
+# b and c are up, and prints its status. "KILL-group" does what hooks/stop-validate.sh does: SIGTERM
+# to the group, then SIGKILL as soon as its leader has gone. Python starts it, because a background
+# job of this shell would have SIGINT ignored; it also gives up when b and c do not come up.
+ended() {
+  python3 - "$@" <<'PY'
 import os, signal, subprocess, sys, time
-p = subprocess.Popen(["bash", "bin/selftest.sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-while not all(os.path.exists(f"{sys.argv[2]}/{n}.pid") for n in "bc") and p.poll() is None:
+root, how, *cmd = sys.argv[1:]
+p = subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+end = time.time() + 20
+while not all(os.path.exists(f"{root}/{n}.pid") for n in "bc") and p.poll() is None and time.time() < end:
     time.sleep(0.05)
-p.send_signal(getattr(signal, "SIG" + sys.argv[1]))
+if how == "KILL-group":
+    os.killpg(p.pid, signal.SIGTERM)
+else:
+    p.send_signal(getattr(signal, "SIG" + how))
 try:
     rc = p.wait(15)
 except subprocess.TimeoutExpired:
-    p.kill()
-    rc = -99
-sys.exit(128 - rc if rc < 0 else rc)
+    rc = "never ended"
+if how == "KILL-group" or rc == "never ended":
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+print(128 - rc if isinstance(rc, int) and rc < 0 else rc)
 PY
-    ) || rc=$?
-  fi
-  if [ "$rc" -eq $((128 + $(kill -l "$want"))) ] && gone "$root/b.pid" "$root/c.pid" && [ -z "$(ls -A "$root/tmp")" ]; then
-    ok "a run ended by $how leaves no suite, child or file behind"
+}
+early() { # early <case> <expected status> <status> <root> [files are left]
+  if [ "$3" = "$2" ] && gone "$4/b.pid" "$4/c.pid" && { [ "$#" -gt 4 ] || [ -z "$(ls -A "$4/tmp")" ]; }; then
+    ok "$1"
   else
-    bad "a run ended by $how leaves no suite, child or file behind" "rc=$rc left=$(ps -o pid=,args= -p "$(cat "$root/b.pid" "$root/c.pid" | paste -sd, -)" 2>&1) files=$(ls -A "$root/tmp")"
-    kill -9 $(cat "$root/b.pid" "$root/c.pid") 2>/dev/null || true
+    bad "$1" "status=$3 pids=$(cat "$4"/[bc].pid 2>&1 | paste -sd' ' -) files=$(ls -A "$4/tmp")"
+    kill -9 $(cat "$4"/[bc].pid 2>/dev/null) 2>/dev/null || true
   fi
-done
+}
+mkearly() { # mkearly <name> [first command of b] — sets root: a runner with two long suites
+  root="$tmpbase/early-$1"
+  mkroot "$root"
+  mkdir "$root/tmp"
+  long "$root/b.pid" "${2:-}" > "$root/b.test.sh"
+  long "$root/c.pid" "" > "$root/c.test.sh"
+  printf 'validate:\n\t@bash bin/selftest.sh\n' > "$root/Makefile"
+}
+export KIT_SELFTEST_JOBS=3
+mkearly term
+early "SIGTERM to a run ends its suites and their children, then removes their files" 143 \
+  "$(TMPDIR="$root/tmp" ended "$root" TERM bash bin/selftest.sh)" "$root"
+mkearly int
+early "so does SIGINT" 130 "$(TMPDIR="$root/tmp" ended "$root" INT bash bin/selftest.sh)" "$root"
+mkearly deaf "trap '' TERM"
+early "a suite that ignores SIGTERM is killed" 143 \
+  "$(TMPDIR="$root/tmp" ended "$root" TERM bash bin/selftest.sh)" "$root"
+mkearly kill "trap '' TERM"
+early "suites do not outlive a runner that is killed outright" 137 \
+  "$(TMPDIR="$root/tmp" ended "$root" KILL bash bin/selftest.sh)" "$root" left
+mkearly hook "trap '' TERM"
+early "nor the Stop hook's kill of make and the runner" 143 \
+  "$(TMPDIR="$root/tmp" ended "$root" KILL-group sh -c 'make validate')" "$root" left
+
+# More than a pipe holds, printed once b and c are up. The status is 141, or 1 where SIGPIPE is ignored.
+mkearly pipe
+printf 'for _ in $(seq 200); do [ ! -e "%s" ] || [ ! -e "%s" ] || break; sleep 0.1; done; seq 100000\n' "$root/b.pid" "$root/c.pid" > "$root/a.test.sh"
+rc=0; (cd "$root" && TMPDIR="$root/tmp" timeout -k 5 40 bash bin/selftest.sh 2>/dev/null | head -n 1 >/dev/null; exit "${PIPESTATUS[0]}") || rc=$?
+case "$rc" in 1) rc=141 ;; esac
+early "so does a reader that closes the run's stdout" 141 "$rc" "$root"
+
+# The narrowest moment: SIGTERM right after the lanes were started, before the runner's next command.
+mkearly launch
+printf '%s\n' 'unset BASH_ENV' "trap 'if [ \"\$BASH_COMMAND\" = \"set +m\" ]; then echo \$! > \"$root/lanes.pid\"; kill -TERM \$\$; fi' DEBUG" > "$root/env"
+rc=0; (cd "$root" && TMPDIR="$root/tmp" BASH_ENV="$root/env" timeout -k 5 40 bash bin/selftest.sh >/dev/null 2>&1) || rc=$?
+if [ "$rc" -eq 143 ] && gone "$root/lanes.pid" && [ -z "$(ls -A "$root/tmp")" ]; then
+  ok "SIGTERM while the lanes are being started leaves none behind"
+else
+  bad "SIGTERM while the lanes are being started leaves none behind" "rc=$rc files=$(ls -A "$root/tmp")"
+  kill -9 $(cat "$root/lanes.pid") 2>/dev/null || true
+fi
+unset KIT_SELFTEST_JOBS
 
 # --- suites that run the real golangci-lint share one lane (#211) ---
 marker='# selftest-lane: golangci-lint'

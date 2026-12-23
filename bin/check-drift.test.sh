@@ -8,10 +8,17 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$DIR/check-drift-fixtures.sh"
 
 # A fixture that could not be made whole must end the suite that asked for it, not hand it a path.
-for step in git mktemp mv cp; do
-  rc=0; out="$(STEP="$step" bash -c 'set -euo pipefail; . "$1"
-    eval "$STEP() { command $STEP \"\$@\" || true; return 1; }"
+# Each row fails one call of one command: mktemp's 1st makes the builder's directory, its 3rd the
+# copy's (the 2nd is stamp_quiet's log). "none" fails nothing and must reach the case.
+for step in "none 0" "git 1" "mktemp 1" "mktemp 3" "mv 1" "cp 1"; do
+  rc=0; out="$(CMD="${step% *}" NTH="${step#* }" bash -c 'set -euo pipefail; . "$1"
+    calls="$(mktemp)"
+    [ "$CMD" = none ] || eval "$CMD() { command $CMD \"\$@\" || return; echo >>\"\$calls\"; [ \"\$(grep -c \"\" \"\$calls\")\" -ne \$NTH ]; }"
     R="$(fresh)"; echo "the case ran on $R"' _ "$DIR/check-drift-fixtures.sh" 2>&1)" || rc=$?
+  if [ "$step" = "none 0" ]; then
+    [ "$rc" = 0 ] && grep -q 'the case ran' <<<"$out" || bad "armed: a whole fixture reaches the case" "rc=$rc $out"
+    continue
+  fi
   [ "$rc" != 0 ] && ! grep -q 'the case ran' <<<"$out" \
     && ok "a fixture whose $step fails ends the suite" || bad "a fixture whose $step fails ends the suite" "rc=$rc $out"
 done

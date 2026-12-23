@@ -176,23 +176,19 @@ esac
 # lint failure: a case that expects one must check the finding, not only the status.
 EXCLUSIVE='# selftest-lane: golangci-lint'
 work="$(mktemp -d)"
-lanes=""
-# A run that ends early (Ctrl-C, SIGTERM, a reader that closed our stdout) stops what it started before
-# it takes their files away. $lanes is the process group of every lane and suite. SIGKILL follows
-# after 1 s, so a suite that ignores SIGTERM cannot hold the runner; hooks/stop-validate.sh kills the
-# runner itself 2 s after its SIGTERM.
+# The lanes and suites are one process group, and a watcher in it reads a pipe only this shell holds
+# open. When this shell ends or closes the pipe, whatever ended it (Ctrl-C, SIGKILL, a reader that
+# closed our stdout), the watcher sends the group SIGTERM and 1 s later SIGKILL. An early end waits
+# for that, at most 3 s, before it takes the suites' files away.
 finish() {
-  local sig i
+  local lanes i
+  lanes="$(jobs -p)"
+  exec 9>&-
+  for ((i = 0; i < 30; i++)); do
+    [ -n "$lanes" ] && kill -0 -- "-$lanes" 2>/dev/null || break
+    sleep 0.1
+  done
   rm -f "$found"
-  if [ -n "$lanes" ]; then
-    for sig in TERM KILL; do
-      kill -"$sig" -- "-$lanes" 2>/dev/null || break
-      for ((i = 0; i < 10; i++)); do
-        kill -0 -- "-$lanes" 2>/dev/null || break
-        sleep 0.1
-      done
-    done
-  fi
   rm -r "$work" 2>/dev/null </dev/null || true
 }
 trap finish EXIT
@@ -242,14 +238,23 @@ report() { # report <index> — the suite's output, whole; no recorded status is
   if [ -f "$work/$1.rc" ]; then rc="$(<"$work/$1.rc")"; else echo "selftest: ${suites[$1]#./} never reported a result"; fi
   [ "$rc" = 0 ] || failed=$((failed + 1))
 }
-# `set -m` only around the start: it gives the lanes a process group of their own, for finish.
-mkfifo "$work/done"
+mkfifo "$work/done" "$work/alive"
+exec 9<>"$work/alive"
+# `set -m` only around the start: it is what gives the lanes a process group of their own.
 set -m
 (
-  for ((n = 1; n <= jobs; n++)); do lane "$n" & done
-  wait
-) >"$work/done" </dev/null &
-lanes=$!
+  exec 8<"$work/alive" 9>&-
+  (trap '' TERM; read -r _ <&8 || true; kill -TERM 0; sleep 1; kill -KILL 0) >/dev/null 2>&1 &
+  watcher=$!
+  exec >"$work/done" 8<&- # after the watcher: this open waits for the reader below
+  pids=()
+  for ((n = 1; n <= jobs; n++)); do
+    lane "$n" &
+    pids+=("$!")
+  done
+  wait "${pids[@]}" || true
+  kill -KILL "$watcher"
+) </dev/null &
 set +m
 # Reported in list order, each suite as soon as it and all before it are done. The read ends when
 # every lane has gone; a suite without a status by then is reported as failed.
@@ -260,8 +265,7 @@ while read -r _; do
     next=$((next + 1))
   done
 done <"$work/done"
-wait "$lanes" || true
-lanes=""
+wait || true
 while [ "$next" -lt "${#suites[@]}" ]; do
   report "$next"
   next=$((next + 1))
