@@ -1209,9 +1209,9 @@ GO
   rc=0; out="$(bash "$S" "$V" --profile go 2>&1)" || rc=$?
   [ "$rc" = 0 ] || bad "go: stamp the validate fixture" "rc=$rc $out"
   # -p 4 and a soft memory cap: shared-machine load caps, harmless on a CI runner.
-  mk() { (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 make "$@" 2>&1); }
-  PATH="$GOPATHS" validate_args "$V"
   mkrun() { (cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 "$@" 2>&1); }
+  mk() { mkrun make "$@"; }
+  PATH="$GOPATHS" validate_args "$V"
   label="go: make ${VALIDATE_ARGS[*]}${UNIT_NORACE:+ and go test without -race} passes on a freshly stamped module"
   rc=0; out="$(run_validate_case mkrun)" || rc=$?
   [ "$rc" = 0 ] && ok "$label" || bad "$label" "rc=$rc $out"
