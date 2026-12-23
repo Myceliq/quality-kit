@@ -2,6 +2,7 @@
 # What: behavior tests for stamp.sh. Where: quality-kit/bin.
 # Why:  the stamper is the fleet's write path — idempotency and merge
 #       correctness decide whether re-stamps are safe PRs or repo damage.
+# selftest-lane: golangci-lint
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 S="$DIR/stamp.sh"

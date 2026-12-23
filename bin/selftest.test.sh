@@ -439,4 +439,221 @@ else
   bad "no staged list means a full run with no selection line" "rc=$rc out=$out"
 fi
 
+# --- suites run a few at a time (KIT_SELFTEST_JOBS) ---
+# meet A B: a suite body that passes only while the suite that touches B is running beside it.
+meet() { printf 'touch "%s"; for _ in $(seq 100); do [ -e "%s" ] && { echo "PASS met"; exit 0; }; sleep 0.1; done; echo "FAIL met nobody"; exit 1\n' "$1" "$2"; }
+# alone LOCK: a suite body that fails when another suite holding LOCK runs at the same time.
+alone() { printf '(set -C; : >"%s") || { echo "FAIL not alone"; exit 1; }; sleep 0.3; rm "%s"; echo "PASS alone"\n' "$1" "$1"; }
+runner() { # runner <root> <jobs> — sets rc and out
+  rc=0; out="$(cd "$1" && KIT_SELFTEST_JOBS="$2" bash bin/selftest.sh 2>&1)" || rc=$?
+}
+
+root="$tmpbase/jobs-two"
+mkroot "$root"
+meet "$root/a.up" "$root/b.up" > "$root/a.test.sh"
+meet "$root/b.up" "$root/a.up" > "$root/b.test.sh"
+runner "$root" 2
+if [ "$rc" -eq 0 ] && grep -qx 'selftest: 2 case(s) passed, 0 failed in 2 suite(s)' <<<"$out"; then
+  ok "two lanes run two suites at the same time"
+else
+  bad "two lanes run two suites at the same time" "rc=$rc out=$out"
+fi
+
+root="$tmpbase/jobs-one"
+mkroot "$root"
+for n in a b c; do alone "$root/lock" > "$root/$n.test.sh"; done
+runner "$root" 1
+if [ "$rc" -eq 0 ] && grep -qx 'selftest: 3 case(s) passed, 0 failed in 3 suite(s)' <<<"$out"; then
+  ok "KIT_SELFTEST_JOBS=1 runs one suite at a time"
+else
+  bad "KIT_SELFTEST_JOBS=1 runs one suite at a time" "rc=$rc out=$out"
+fi
+
+for n in 0 -1 two 08; do
+  runner "$root" "$n"
+  if [ "$rc" -ne 0 ] && grep -qF "KIT_SELFTEST_JOBS must be a positive whole number, got '$n'" <<<"$out" && ! grep -q '^===' <<<"$out"; then
+    ok "KIT_SELFTEST_JOBS=$n is refused"
+  else
+    bad "KIT_SELFTEST_JOBS=$n is refused" "rc=$rc out=$out"
+  fi
+done
+
+# The first suite finishes last and the others print while it runs, one of them failing: the report
+# must still be each suite's output whole, in list order, exactly as one lane prints it.
+root="$tmpbase/jobs-order"
+mkroot "$root"
+printf 'echo "a one"; sleep 1; echo "PASS a"\n' > "$root/a.test.sh"
+printf 'echo "b one"; sleep 0.2; echo "FAIL b"; exit 1\n' > "$root/b.test.sh"
+printf 'echo "c one"; sleep 0.3; echo "PASS c"\n' > "$root/c.test.sh"
+printf 'echo "PASS d"\n' > "$root/d.test.sh"
+runner "$root" 1; serial="$out"
+runner "$root" 3
+want='=== a.test.sh ===
+a one
+PASS a
+=== b.test.sh ===
+b one
+FAIL b
+=== c.test.sh ===
+c one
+PASS c
+=== d.test.sh ===
+PASS d
+selftest: 4 suite(s) ran, 1 failed
+selftest: 3 case(s) passed, 1 failed in 4 suite(s)'
+if [ "$rc" -eq 1 ] && [ "$out" = "$want" ]; then
+  ok "a suite failing in the middle fails the run, and the report is whole and in list order"
+else
+  bad "a suite failing in the middle fails the run, and the report is whole and in list order" "rc=$rc out=$out"
+fi
+[ "$serial" = "$out" ] && ok "one lane and three lanes print the same report" || bad "one lane and three lanes print the same report" "serial=$serial"
+
+root="$tmpbase/jobs-killed"
+mkroot "$root"
+printf 'echo "PASS a"\n' > "$root/a.test.sh"
+printf 'echo "PASS b"; kill -KILL $$\n' > "$root/b.test.sh"
+printf 'echo "PASS c"\n' > "$root/c.test.sh"
+runner "$root" 2
+if [ "$rc" -eq 1 ] && grep -qx 'selftest: 3 suite(s) ran, 1 failed' <<<"$out" \
+   && grep -qx 'selftest: 3 case(s) passed, 0 failed in 3 suite(s)' <<<"$out"; then
+  ok "a suite killed by a signal fails the run"
+else
+  bad "a suite killed by a signal fails the run" "rc=$rc out=$out"
+fi
+
+# A suite that takes its lane down with it: neither it nor, with one lane, any suite after it has a
+# status. Each is still in the report, as failed: suites reported == suites discovered.
+root="$tmpbase/jobs-lost"
+mkroot "$root"
+printf 'echo "PASS a"\n' > "$root/a.test.sh"
+printf 'echo "PASS b"; kill -KILL $PPID\n' > "$root/b.test.sh"
+printf 'echo "PASS c"\n' > "$root/c.test.sh"
+for n in 1 2; do
+  runner "$root" "$n"
+  lost="$(grep -c 'never reported a result$' <<<"$out" || true)"
+  if [ "$rc" -eq 1 ] && [ "$(grep -c '^=== ' <<<"$out")" -eq 3 ] \
+     && grep -qx 'selftest: b.test.sh never reported a result' <<<"$out" \
+     && [ "$lost" -eq "$((3 - n))" ] && grep -qx "selftest: 3 suite(s) ran, $lost failed" <<<"$out"; then
+    ok "a suite that never reports is reported as failed (lanes: $n)"
+  else
+    bad "a suite that never reports is reported as failed (lanes: $n)" "rc=$rc out=$out"
+  fi
+done
+
+# uutils' mkdir can tell two callers at once that each made the directory; this one always does.
+root="$tmpbase/claim"
+mkroot "$root"
+mkdir "$root/stub"
+printf '#!/bin/sh\n"%s" "$@" 2>/dev/null\nexit 0\n' "$(command -v mkdir)" > "$root/stub/mkdir"
+chmod +x "$root/stub/mkdir"
+for n in a b c; do printf 'echo ran >> "%s"; sleep 0.3; echo "PASS %s"\n' "$root/$n.ran" "$n" > "$root/$n.test.sh"; done
+PATH="$root/stub:$PATH" runner "$root" 4
+if [ "$rc" -eq 0 ] && [ "$(cat "$root"/*.ran | wc -l)" -eq 3 ]; then
+  ok "each suite runs once when mkdir succeeds for every caller"
+else
+  bad "each suite runs once when mkdir succeeds for every caller" "rc=$rc runs=$(cat "$root"/*.ran | wc -l) out=$out"
+fi
+
+root="$tmpbase/sigint"
+mkroot "$root"
+# bash cannot trap a signal that was ignored when it started.
+printf '%s\n' "trap 'echo \"PASS int\"; exit 0' INT" 'kill -INT $$' 'echo "FAIL SIGINT is ignored"; exit 1' > "$root/a.test.sh"
+runner "$root" 4
+if [ "$rc" -eq 0 ] && grep -qx 'PASS int' <<<"$out"; then
+  ok "a suite can interrupt its own programs"
+else
+  bad "a suite can interrupt its own programs" "rc=$rc out=$out"
+fi
+
+# --- the Stop hook's kill reaches every suite ---
+# What hooks/stop-validate.sh does to `make validate-fast`: SIGTERM to its process group, and SIGKILL
+# as soon as the leader has gone. b ignores SIGTERM. Prints the leader's
+# status and which suites are left.
+root="$tmpbase/hook"
+mkroot "$root"
+for n in b c; do printf 'echo $$ > "%s.new"; mv "%s.new" "%s"; exec sleep 60\n' "$root/$n.pid" "$root/$n.pid" "$root/$n.pid" > "$root/$n.test.sh"; done
+{ echo "trap '' TERM"; cat "$root/b.test.sh"; } > "$root/b" && mv "$root/b" "$root/b.test.sh"
+printf 'validate:\n\t@bash bin/selftest.sh\n' > "$root/Makefile"
+out="$(KIT_SELFTEST_JOBS=2 python3 - "$root" <<'PY'
+import os, signal, subprocess, sys, time
+root = sys.argv[1]
+files = [f"{root}/{n}.pid" for n in "bc"]
+p = subprocess.Popen(["sh", "-c", "make validate; true"], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+end = time.time() + 20
+while not all(map(os.path.exists, files)) and time.time() < end:
+    time.sleep(0.05)
+rc = "none, the group was gone"
+try:
+    os.killpg(p.pid, signal.SIGTERM)
+    try:
+        rc = p.wait(2)
+    except subprocess.TimeoutExpired:
+        rc = "none in 2 s"
+    os.killpg(p.pid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+time.sleep(0.5)
+left = []
+for f in files:
+    try:
+        os.kill(int(open(f).read()), signal.SIGKILL)
+        left.append(f[-5])
+    except FileNotFoundError:
+        left.append(f[-5] + " never started")
+    except ProcessLookupError:
+        pass
+print("status", 128 - rc if isinstance(rc, int) and rc < 0 else rc, "left", *left)
+PY
+)"
+[ "$out" = "status 143 left" ] && ok "the Stop hook's kill of the group reaches every suite" \
+  || bad "the Stop hook's kill of the group reaches every suite" "$out"
+
+# --- suites that run the real golangci-lint share one lane (#211) ---
+marker='# selftest-lane: golangci-lint'
+root="$tmpbase/lane"
+mkroot "$root"
+# a, a marked suite, holds the lock until it has met d, an ordinary one.
+{ echo "$marker"; printf '(set -C; : >"%s") || { echo "FAIL not alone"; exit 1; }\n(' "$root/lock"
+  meet "$root/a.up" "$root/d.up"; printf ') || exit 1\nrm "%s"\n' "$root/lock"; } > "$root/a.test.sh"
+for n in b c; do { echo "$marker"; alone "$root/lock"; } > "$root/$n.test.sh"; done
+meet "$root/d.up" "$root/a.up" > "$root/d.test.sh"
+runner "$root" 4
+if [ "$rc" -eq 0 ] && grep -qx 'selftest: 4 case(s) passed, 0 failed in 4 suite(s)' <<<"$out"; then
+  ok "marked suites run one after another while the others run beside them"
+else
+  bad "marked suites run one after another while the others run beside them" "rc=$rc out=$out"
+fi
+
+# The stub takes the lock where the real one does; go/golangci-rules.test.sh holds the pinned binary
+# to that path. The two arms differ only in the marker line.
+root="$tmpbase/unmarked"
+mkroot "$root"
+printf '%s\n' '#!/bin/sh' '(: >"${TMPDIR:-/tmp}/golangci-lint.lock") 2>/dev/null || { echo "Error: parallel golangci-lint is running"; exit 3; }' > "$root/golangci-lint"
+chmod +x "$root/golangci-lint"
+mkdir "$root/tmp"
+printf '"%s/golangci-lint" && echo "PASS linted"\n' "$root" > "$root/lint.test.sh"
+rc=0; out="$(cd "$root" && TMPDIR="$root/tmp" KIT_SELFTEST_JOBS=1 bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 1 ] && grep -qxF "selftest: lint.test.sh runs the real golangci-lint without the line '$marker'" <<<"$out"; then
+  ok "a suite that runs golangci-lint without the marker fails even on its own, and is told why"
+else
+  bad "a suite that runs golangci-lint without the marker fails even on its own, and is told why" "rc=$rc out=$out"
+fi
+{ echo "$marker"; cat "$root/lint.test.sh"; } > "$root/marked"; mv "$root/marked" "$root/lint.test.sh"
+rc=0; out="$(cd "$root" && TMPDIR="$root/tmp" KIT_SELFTEST_JOBS=1 bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] && grep -qx 'selftest: 1 case(s) passed, 0 failed in 1 suite(s)' <<<"$out"; then
+  ok "the same suite with the marker passes"
+else
+  bad "the same suite with the marker passes" "rc=$rc out=$out"
+fi
+# A run elsewhere on the machine holds the lock in the TMPDIR this runner was given.
+rm -f "$root/tmp/golangci-lint.lock"; mkdir "$root/tmp/golangci-lint.lock"
+rc=0; TMPDIR="$root/tmp" "$root/golangci-lint" >/dev/null || rc=$?
+[ "$rc" -eq 3 ] || bad "armed: the outer lock is taken" "rc=$rc"
+rc=0; out="$(cd "$root" && TMPDIR="$root/tmp" KIT_SELFTEST_JOBS=1 bash bin/selftest.sh 2>&1)" || rc=$?
+if [ "$rc" -eq 0 ] && grep -qx 'selftest: 1 case(s) passed, 0 failed in 1 suite(s)' <<<"$out"; then
+  ok "a marked suite passes while a golangci-lint outside the run holds the lock"
+else
+  bad "a marked suite passes while a golangci-lint outside the run holds the lock" "rc=$rc out=$out"
+fi
+
 [ "$fail" -eq 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

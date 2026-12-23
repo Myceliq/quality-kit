@@ -16,6 +16,7 @@
 # Exit:  0 all PASS, or a SKIP when golangci-lint or the pinned go is missing and
 #        KIT_SELFTEST_NO_TOOLCHAIN is set; 1 any FAIL, a missing tool without that opt-out
 #        included (go/toolchain-test.sh); 2 golangci-lint is not the pin.
+# selftest-lane: golangci-lint
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=go/PINS
@@ -301,6 +302,14 @@ got="$(GL="$TMP/stub-badjson" check_dir "$A/forbidigo-ok")"
 grep -q '^correct.go raised \[error\], want nothing: cannot parse golangci-lint JSON for ' <<<"$got" \
   && ok "arm: unparseable golangci-lint JSON fails a correct.go" \
   || bad "arm: unparseable golangci-lint JSON fails a correct.go" "check reported: ${got//$'\n'/ }"
+
+# bin/selftest.sh catches a suite that runs golangci-lint outside its lane by making the lock file's
+# path a directory. That holds only while the pinned binary locks exactly this path.
+mkdir -p "$TMP/locked/golangci-lint.lock"
+got="$(TMPDIR="$TMP/locked" lint "$A/forbidigo-ok")"
+grep -q '^error|golangci-lint exited 3: .*parallel golangci-lint is running' <<<"$got" \
+  && ok "arm: golangci-lint refuses when \$TMPDIR/golangci-lint.lock cannot be taken" \
+  || bad "arm: golangci-lint refuses when \$TMPDIR/golangci-lint.lock cannot be taken" "lint reported: ${got//$'\n'/ }"
 
 # The cross-check, on copies of the config and fixtures: each way a rule could go unproved
 # must be named.

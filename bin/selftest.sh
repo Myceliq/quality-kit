@@ -153,26 +153,91 @@ if [ "$scoped" -eq 1 ]; then
   fi
 fi
 
+# Suites run a few at a time. Each lane walks the same list and claims a suite by creating its .claim
+# file with noclobber, which only one lane can win, so no `wait -n` is needed (macOS bash 3.2 has
+# none). KIT_SELFTEST_JOBS sets the number of lanes; 1 runs the suites one after another.
+jobs="${KIT_SELFTEST_JOBS:-}"
+if [ -z "$jobs" ]; then
+  jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+  [ "$jobs" -le 4 ] || jobs=4
+fi
+case "$jobs" in
+  0* | *[!0-9]*)
+    echo "selftest: KIT_SELFTEST_JOBS must be a positive whole number, got '$jobs'" >&2
+    exit 1
+    ;;
+esac
+
+# golangci-lint refuses to run beside another one (#211: one lock, $TMPDIR/golangci-lint.lock). Every
+# suite gets a TMPDIR of its own, so a run elsewhere on the machine cannot fail one here. A suite that
+# runs the real binary says so with a line that is exactly $EXCLUSIVE, and all of those belong to lane
+# 1: a linter uses every CPU, so one at a time. In any other suite's TMPDIR the lock cannot be taken,
+# so there the binary always exits 3. A suite that lacks the line fails on that unless it accepts any
+# lint failure: a case that expects one must check the finding, not only the status.
+EXCLUSIVE='# selftest-lane: golangci-lint'
+work="$(mktemp -d)"
+trap 'rm -f "$found"; rm -r "$work" 2>/dev/null </dev/null || true' EXIT
+for i in "${!suites[@]}"; do
+  if grep -qxF -- "$EXCLUSIVE" "${suites[i]}"; then : >"$work/$i.exclusive"; fi
+done
+run_suite() { # run_suite <index> — its whole output in $work/<index>.out, then its status in .rc
+  local suite="${suites[$1]}" rc=0
+  mkdir "$work/$1.tmp"
+  [ -e "$work/$1.exclusive" ] || mkdir "$work/$1.tmp/golangci-lint.lock"
+  # The reset: a lane is a background job, where bash ignores SIGINT and SIGQUIT, and bash 5.3 hands
+  # that on to the suite, whose own programs could then not be interrupted.
+  (trap - INT QUIT; TMPDIR="$work/$1.tmp" exec bash "$suite") >"$work/$1.out" 2>&1 </dev/null || rc=$?
+  if [ "$rc" -ne 0 ] && [ ! -e "$work/$1.exclusive" ] && grep -q 'parallel golangci-lint is running' "$work/$1.out"; then
+    echo "selftest: ${suite#./} runs the real golangci-lint without the line '$EXCLUSIVE'" >>"$work/$1.out"
+  fi
+  # Renamed into place: the reader below must never see a status that is still empty.
+  echo "$rc" >"$work/$1.rc.new"
+  mv "$work/$1.rc.new" "$work/$1.rc"
+}
+lane() { # lane <number> — prints the index of each suite it has finished
+  local i
+  for i in "${!suites[@]}"; do
+    if [ -e "$work/$i.exclusive" ] && [ "$1" -ne 1 ]; then continue; fi
+    # noclobber, not mkdir: uutils' mkdir (Ubuntu 26.04) can succeed for two lanes at once.
+    (set -C; : >"$work/$i.claim") 2>/dev/null || continue
+    run_suite "$i"
+    echo "$i"
+  done
+}
+
 # COUNTED, not flagged. `fail=1` made the summary say "1 failed" whether one suite failed or nine
 # — and that line is the one a reader scans to size the damage before opening the log.
 failed=0
 passed_cases=0
 failed_cases=0
-for suite in "${suites[@]}"; do
-  rel="${suite#./}"
-  echo "=== $rel ==="
-  suite_out="$(mktemp)"
-  if bash "$suite" >"$suite_out" 2>&1; then
-    :
-  else
-    failed=$((failed + 1))
+report() { # report <index> — the suite's output, whole; no recorded status is a failure
+  local rc="" case_count
+  echo "=== ${suites[$1]#./} ==="
+  if [ -f "$work/$1.out" ]; then
+    cat "$work/$1.out"
+    case_count="$(grep -c '^PASS ' "$work/$1.out" || true)"
+    passed_cases=$((passed_cases + case_count))
+    case_count="$(grep -c '^FAIL ' "$work/$1.out" || true)"
+    failed_cases=$((failed_cases + case_count))
   fi
-  cat "$suite_out"
-  case_count="$(grep -c '^PASS ' "$suite_out" || true)"
-  passed_cases=$((passed_cases + case_count))
-  case_count="$(grep -c '^FAIL ' "$suite_out" || true)"
-  failed_cases=$((failed_cases + case_count))
-  rm -f "$suite_out"
+  if [ -f "$work/$1.rc" ]; then rc="$(<"$work/$1.rc")"; else echo "selftest: ${suites[$1]#./} never reported a result"; fi
+  [ "$rc" = 0 ] || failed=$((failed + 1))
+}
+# Reported in list order, each suite as soon as it and all before it are done. The read ends when
+# every lane has gone; a suite without a status by then is reported as failed.
+next=0
+while read -r _; do
+  while [ "$next" -lt "${#suites[@]}" ] && [ -f "$work/$next.rc" ]; do
+    report "$next"
+    next=$((next + 1))
+  done
+done < <(
+  for ((n = 1; n <= jobs; n++)); do lane "$n" & done
+  wait
+)
+while [ "$next" -lt "${#suites[@]}" ]; do
+  report "$next"
+  next=$((next + 1))
 done
 
 echo "selftest: ${#suites[@]} suite(s) ran, $failed failed"
