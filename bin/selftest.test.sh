@@ -565,6 +565,53 @@ else
   bad "a suite can interrupt its own programs" "rc=$rc out=$out"
 fi
 
+# --- a run that ends early stops its lanes and suites, then removes their files ---
+gone() { # gone <pid file>... — every process named there has ended within 5 s
+  local p _
+  for _ in $(seq 50); do
+    for p in $(cat "$@"); do ! kill -0 "$p" 2>/dev/null || { sleep 0.1; continue 2; }; done
+    return 0
+  done
+  return 1
+}
+long() { printf '%secho $$ > "%s.new"; sleep 60 & echo $! >> "%s.new"; mv "%s.new" "%s"; wait; sleep 60\n' "$2" "$1" "$1" "$1" "$1"; }
+for how in TERM INT "TERM, which a suite ignores" "a closed stdout"; do
+  root="$tmpbase/early-${how%%[ ,]*}-${#how}"
+  mkroot "$root"
+  mkdir "$root/tmp"
+  long "$root/b.pid" "$(case "$how" in *ignores) echo "trap '' TERM; " ;; esac)" > "$root/b.test.sh"
+  long "$root/c.pid" "" > "$root/c.test.sh"
+  want="${how%%,*}"
+  if [ "$how" = "a closed stdout" ]; then
+    # More than a pipe holds, printed once b and c are up.
+    printf 'until [ -e "%s" ] && [ -e "%s" ]; do sleep 0.1; done; seq 100000\n' "$root/b.pid" "$root/c.pid" > "$root/a.test.sh"
+    want=PIPE
+    rc=0; (cd "$root" && TMPDIR="$root/tmp" KIT_SELFTEST_JOBS=3 bash bin/selftest.sh 2>/dev/null | head -n 1 >/dev/null; exit "${PIPESTATUS[0]}") || rc=$?
+  else
+    # python3 starts it: a background job of this shell would have SIGINT ignored.
+    rc=0; (cd "$root" && TMPDIR="$root/tmp" KIT_SELFTEST_JOBS=2 python3 - "$want" "$root" <<'PY'
+import os, signal, subprocess, sys, time
+p = subprocess.Popen(["bash", "bin/selftest.sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+while not all(os.path.exists(f"{sys.argv[2]}/{n}.pid") for n in "bc") and p.poll() is None:
+    time.sleep(0.05)
+p.send_signal(getattr(signal, "SIG" + sys.argv[1]))
+try:
+    rc = p.wait(15)
+except subprocess.TimeoutExpired:
+    p.kill()
+    rc = -99
+sys.exit(128 - rc if rc < 0 else rc)
+PY
+    ) || rc=$?
+  fi
+  if [ "$rc" -eq $((128 + $(kill -l "$want"))) ] && gone "$root/b.pid" "$root/c.pid" && [ -z "$(ls -A "$root/tmp")" ]; then
+    ok "a run ended by $how leaves no suite, child or file behind"
+  else
+    bad "a run ended by $how leaves no suite, child or file behind" "rc=$rc left=$(ps -o pid=,args= -p "$(cat "$root/b.pid" "$root/c.pid" | paste -sd, -)" 2>&1) files=$(ls -A "$root/tmp")"
+    kill -9 $(cat "$root/b.pid" "$root/c.pid") 2>/dev/null || true
+  fi
+done
+
 # --- suites that run the real golangci-lint share one lane (#211) ---
 marker='# selftest-lane: golangci-lint'
 root="$tmpbase/lane"

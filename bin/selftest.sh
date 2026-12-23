@@ -153,9 +153,9 @@ if [ "$scoped" -eq 1 ]; then
   fi
 fi
 
-# Suites run a few at a time. Each lane walks the same list and claims a suite by creating its .claim file with noclobber, which only
-# one lane can win, so no `wait -n` is needed (macOS bash 3.2 has none). KIT_SELFTEST_JOBS sets the
-# number of lanes; 1 runs the suites one after another.
+# Suites run a few at a time. Each lane walks the same list and claims a suite by creating its .claim
+# file with noclobber, which only one lane can win, so no `wait -n` is needed (macOS bash 3.2 has
+# none). KIT_SELFTEST_JOBS sets the number of lanes; 1 runs the suites one after another.
 jobs="${KIT_SELFTEST_JOBS:-}"
 if [ -z "$jobs" ]; then
   jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
@@ -176,7 +176,26 @@ esac
 # lint failure: a case that expects one must check the finding, not only the status.
 EXCLUSIVE='# selftest-lane: golangci-lint'
 work="$(mktemp -d)"
-trap 'rm -f "$found"; rm -r "$work" 2>/dev/null </dev/null || true' EXIT
+lanes=""
+# A run that ends early (Ctrl-C, SIGTERM, a reader that closed our stdout) stops what it started before
+# it takes their files away. $lanes is the process group of every lane and suite. SIGKILL follows
+# after 1 s, so a suite that ignores SIGTERM cannot hold the runner; hooks/stop-validate.sh kills the
+# runner itself 2 s after its SIGTERM.
+finish() {
+  local sig i
+  rm -f "$found"
+  if [ -n "$lanes" ]; then
+    for sig in TERM KILL; do
+      kill -"$sig" -- "-$lanes" 2>/dev/null || break
+      for ((i = 0; i < 10; i++)); do
+        kill -0 -- "-$lanes" 2>/dev/null || break
+        sleep 0.1
+      done
+    done
+  fi
+  rm -r "$work" 2>/dev/null </dev/null || true
+}
+trap finish EXIT
 for i in "${!suites[@]}"; do
   if grep -qxF -- "$EXCLUSIVE" "${suites[i]}"; then : >"$work/$i.exclusive"; fi
 done
@@ -223,6 +242,15 @@ report() { # report <index> — the suite's output, whole; no recorded status is
   if [ -f "$work/$1.rc" ]; then rc="$(<"$work/$1.rc")"; else echo "selftest: ${suites[$1]#./} never reported a result"; fi
   [ "$rc" = 0 ] || failed=$((failed + 1))
 }
+# `set -m` only around the start: it gives the lanes a process group of their own, for finish.
+mkfifo "$work/done"
+set -m
+(
+  for ((n = 1; n <= jobs; n++)); do lane "$n" & done
+  wait
+) >"$work/done" </dev/null &
+lanes=$!
+set +m
 # Reported in list order, each suite as soon as it and all before it are done. The read ends when
 # every lane has gone; a suite without a status by then is reported as failed.
 next=0
@@ -231,10 +259,9 @@ while read -r _; do
     report "$next"
     next=$((next + 1))
   done
-done < <(
-  for ((n = 1; n <= jobs; n++)); do lane "$n" & done
-  wait
-)
+done <"$work/done"
+wait "$lanes" || true
+lanes=""
 while [ "$next" -lt "${#suites[@]}" ]; do
   report "$next"
   next=$((next + 1))

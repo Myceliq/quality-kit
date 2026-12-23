@@ -7,6 +7,15 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=bin/check-drift-fixtures.sh
 . "$DIR/check-drift-fixtures.sh"
 
+# A fixture that could not be made whole must end the suite that asked for it, not hand it a path.
+for step in git mktemp mv cp; do
+  rc=0; out="$(STEP="$step" bash -c 'set -euo pipefail; . "$1"
+    eval "$STEP() { command $STEP \"\$@\" || true; return 1; }"
+    R="$(fresh)"; echo "the case ran on $R"' _ "$DIR/check-drift-fixtures.sh" 2>&1)" || rc=$?
+  [ "$rc" != 0 ] && ! grep -q 'the case ran' <<<"$out" \
+    && ok "a fixture whose $step fails ends the suite" || bad "a fixture whose $step fails ends the suite" "rc=$rc $out"
+done
+
 R="$(make_fresh)"
 run "$R" >/dev/null && ok "freshly stamped repo is clean" || bad "freshly stamped repo is clean" "$(run "$R")"
 
@@ -303,13 +312,13 @@ make_fresh_pnpm() { # like fresh(), on pnpm. $1 = locked next version, $2 = lock
                # $3 = extra package.json keys (the no-lockfile case needs a
                # declared packageManager, the only thing that still identifies
                # the repo as pnpm once its lockfile is gone).
-  local r nv="${1:-16.3.1}" lv="${2:-9.0}" extra="${3:-}"; r="$(mktemp -d)"
+  local r nv="${1:-16.3.1}" lv="${2:-9.0}" extra="${3:-}"; r="$(mktemp -d)" || return
   (cd "$r" && git init -q && git config core.hooksPath /dev/null \
     && printf '{"name":"fix",%s"dependencies":{"next":"^%s"},"scripts":{"build":"true"}}' "$extra" "$nv" > package.json \
     && pnpm_lock "$nv" "$lv" > pnpm-lock.yaml \
     && printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > smoke.test.ts \
     && printf 'export default { test: { maxWorkers: 2 } };\n' > vitest.config.ts \
-    && printf '{}' > tsconfig.json && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m init)
+    && printf '{}' > tsconfig.json && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m init) || return
   stamp_quiet "$r" || return
   echo "$r"
 }
@@ -1058,11 +1067,12 @@ nogo_path() {
 . "$KITROOT/go/PINS"
 make_fresh_go() { # stamped go-profile fixture: a module on the pinned toolchain, one package, no
              # test file (`go test` passes on none, so the profile does not require one)
-  local r; r="$(mktemp -d)"; mkdir -p "$r/p"
-  printf 'module example.com/gofix\n\ngo %s\n\ntoolchain go%s\n' "${GO_VERSION%.*}" "$GO_VERSION" > "$r/go.mod"
-  printf '// Package p is a fixture.\npackage p\n' > "$r/p/p.go"
-  (cd "$r" && git init -q && git config core.hooksPath /dev/null && git add -A \
-    && git -c user.name=ci -c user.email=ci@example.com commit -q -m init)
+  local r; r="$(mktemp -d)" || return
+  (cd "$r" && mkdir p \
+    && printf 'module example.com/gofix\n\ngo %s\n\ntoolchain go%s\n' "${GO_VERSION%.*}" "$GO_VERSION" > go.mod \
+    && printf '// Package p is a fixture.\npackage p\n' > p/p.go \
+    && git init -q && git config core.hooksPath /dev/null && git add -A \
+    && git -c user.name=ci -c user.email=ci@example.com commit -q -m init) || return
   stamp_quiet "$r" go || return
   echo "$r"
 }
