@@ -95,19 +95,26 @@ if ! declare -F codex_verdict >/dev/null; then
   exit 1
 fi
 
-check() {
+check() { # check <name> <verdict> <review> [fault: shell code run first, in the verdict's own shell]
   local name="$1" expected="$2" review="$3" got
-  got="$(printf '%s' "$review" | codex_verdict)"
+  got="$(eval "${4:-}"; printf '%s' "$review" | codex_verdict)"
   [ "$got" = "$expected" ] && ok "$name" || bad "$name" "expected '$expected', got '$got'"
 }
 
 # --- findings block ---------------------------------------------------------
 check "bracketed finding blocks" block \
   '- [P2] Wait after SIGKILL so timed-out children are reaped'
-check "a finding at the top of a long review blocks" block \
-  "[P1] auth bypass"$'\n'"$(seq 1 40000)"
 check "bolded marker still blocks" block \
   '- **[P1]** auth bypass in the session check'
+# Made-up cases (#226): no commit is known to have passed this way.
+check "a finding at the top of a long review blocks" block \
+  "[P1] auth bypass"$'\n'"$(seq 1 40000)"
+# A file size limit of 0, not only a bad TMPDIR: bash falls back from that to /tmp.
+check "a finding at the end of a long review blocks when no temporary file can be written" block \
+  "$(seq 1 40000)"$'\n'"[P1] auth bypass" 'exec 2>/dev/null; trap "" XFSZ; ulimit -f 0; TMPDIR=/nonexistent'
+check "a review that grep cannot search is not approved" drift 'LGTM' 'exec 2>/dev/null; grep() { return 2; }'
+check "a review that awk cannot read is not approved" drift \
+  'LGTM apart from the [P1] below' 'exec 2>/dev/null; awk() { return 2; }'
 
 # --- the approval-ordering bypasses -----------------------------------------
 # Both of these committed. The LGTM check ran first, unanchored and
