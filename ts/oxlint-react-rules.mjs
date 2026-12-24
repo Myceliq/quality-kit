@@ -169,8 +169,10 @@ const fromModule = (source) => {
   return source.value === "react" ? ["*"] : [];
 };
 
-// A name whose value the file does not show is taken at its word: `React`, `useEffect`.
-const byName = (name) => (name === "React" ? "*" : name);
+// A name whose value the file does not show is taken at its word: `React`, `useEffect`, and
+// `React.useEffect` where the file assigns that member.
+const byName = (name) =>
+  name === "React" ? "*" : name.replace(/^React\./u, "");
 
 // What a name is where the file does not declare it.
 const fromOutside = (name) => [byName(name), UNKNOWN];
@@ -211,7 +213,12 @@ const valuesOf = (node, names) => {
     }
     case "MemberExpression": {
       const key = keyName(node.property, node.computed);
-      return member(valuesOf(node.object, names), key);
+      return [
+        ...member(valuesOf(node.object, names), key),
+        ...(node.object.type === "Identifier"
+          ? names({ member: true, name: `${node.object.name}.${key}` })
+          : []),
+      ];
     }
     case "ImportExpression": {
       return fromModule(node.source);
@@ -233,6 +240,13 @@ const patternBindings = (pattern, value) => {
   switch (pattern?.type) {
     case "Identifier": {
       return [[pattern.name, value]];
+    }
+    case "MemberExpression": {
+      // `React.useEffect = useEffect` is kept under the name "React.useEffect".
+      const key = keyName(pattern.property, pattern.computed);
+      return pattern.object.type === "Identifier" && key !== UNKNOWN
+        ? [[`${pattern.object.name}.${key}`, value]]
+        : [];
     }
     case "AssignmentPattern": {
       return patternBindings(pattern.left, (names) => [
@@ -278,6 +292,9 @@ const solve = (context, bindings) => {
   const names = new Map(bindings.map(([name]) => [name, new Set()]));
   const lookup = (id) => {
     const known = names.get(id.name);
+    if (id.member) {
+      return [...(known ?? [])];
+    }
     if (!known) {
       return fromOutside(id.name);
     }
@@ -337,8 +354,9 @@ const exportedValues = (node, names) => {
 // exports it may be ("*" for react itself). It is a may-analysis that ignores order and scope: a
 // name is a hook if any binding or assignment of it in the file may be one, or if it is the
 // global one there, so another meaning elsewhere never hides a call. The lookup by name stays beside it, so it can only add reports.
-// ponytail: one file, and values that pass through a call, an object or an array are not
-// followed; that needs a program-wide data-flow analysis, not a lint rule.
+// ponytail: one file, and values that pass through a call, an object literal or an array
+// are not followed, and a member only from `Name.key = value`; more needs a program-wide
+// data-flow analysis, not a lint rule.
 const onReact = (context, check) => {
   const bindings = [];
   const uses = [];
@@ -546,6 +564,13 @@ const rules = {
             node,
             "react19-no-forwardref",
             "React 19's use() replaces useContext()"
+          );
+        } else if (names.has("*")) {
+          report(
+            context,
+            node,
+            "react19-no-forwardref",
+            "Exporting the whole of react from a repo file hides forwardRef and useContext from this rule in every file that imports it; import from react where it is used."
           );
         }
       });

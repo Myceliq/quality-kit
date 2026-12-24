@@ -44,7 +44,7 @@ def decl():
     n = pick(NAMES)
     return pick(
         [f"var {n} = {value()};"] * 2
-        + [f"{n} = {value()};", f"var {{ {pick(HOOKS)}: {n} }} = {value()};"]
+        + [f"{n} = {value()};", f"{n}.{pick(HOOKS)} = {value()};", f"var {{ {pick(HOOKS)}: {n} }} = {value()};"]
         + [f"var {{ {n} }} = {value()};", f"var {{ ...{n} }} = {value()};"]
         + [f"function {n}() {{}}", f"var {n};", f"var {{ x: {n} = {value()} }} = {value()};"]
     )
