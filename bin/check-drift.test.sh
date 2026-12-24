@@ -19,7 +19,7 @@ for step in "none 0" "git 1" "mktemp 1" "mktemp 3" "mv 1" "cp 1"; do
     [ "$rc" = 0 ] && grep -q 'the case ran' <<<"$out" || bad "armed: a whole fixture reaches the case" "rc=$rc $out"
     continue
   fi
-  [ "$rc" != 0 ] && ! grep -q 'the case ran' <<<"$out" \
+  [ "$rc" != 0 ] && [ "$(grep -c 'the case ran' <<<"$out")" = 0 ] \
     && ok "a fixture whose $step fails ends the suite" || bad "a fixture whose $step fails ends the suite" "rc=$rc $out"
 done
 
@@ -130,7 +130,7 @@ grep -q "suppression budget unmeasurable in gate" <<<"$out" \
   && ok "#35 gate skip is named" || bad "#35 gate skip is named" "$out"
 grep -q "committed files under .quality-kit-src/ unmeasurable in gate" <<<"$out" \
   && ok "#35 the .quality-kit-src skip is named" || bad "#35 the .quality-kit-src skip is named" "$out"
-grep -q "internal gate error" <<<"$out" \
+[ "$(grep -c "internal gate error" <<<"$out")" != 0 ] \
   && bad "#35 gate skip must clear the CalledProcessError" "$out" \
   || ok "#35 gate skip clears the CalledProcessError"
 
@@ -141,7 +141,7 @@ grep -q "internal gate error" <<<"$out" \
   && ok "#35 no-flag: a git-less tree still reds" || bad "#35 no-flag: a git-less tree still reds" "$out"
 grep -q "DRIFT: git ls-files failed" <<<"$out" \
   && ok "#35 no-flag: .quality-kit-src that git cannot list is drift" || bad "#35 no-flag: .quality-kit-src that git cannot list is drift" "$out"
-grep -q "suppression budget unmeasurable in gate" <<<"$out" \
+[ "$(grep -c "suppression budget unmeasurable in gate" <<<"$out")" != 0 ] \
   && bad "#35 skip must not fire without the flag" "$out" \
   || ok "#35 skip does not fire without the flag"
 
@@ -296,7 +296,7 @@ cp "$KITROOT/ts/oxlint.config.vite.ts" "$R/oxlint.config.ts"
 python3 -c "
 import json; p='$R/package.json'; d=json.load(open(p)); d['scripts']=json.load(open('$KITROOT/ts/package-scripts.vite.json')); json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-grep -q "is below" <<<"$out" && bad "the floor does not apply off the nextjs profile" "$out" || ok "the floor does not apply off the nextjs profile"
+[ "$(grep -c "is below" <<<"$out")" != 0 ] && bad "the floor does not apply off the nextjs profile" "$out" || ok "the floor does not apply off the nextjs profile"
 
 # --- I3b: the same floor, read out of a pnpm lockfile (#7) --------------------
 # The floor check exists because the LOCKFILE is what CI installs, so under pnpm
@@ -444,7 +444,7 @@ while IFS=';' read -r rng want; do
   out="$(run "$R" || true)"
   case "$want" in
     clean)
-      grep -q "engines.node" <<<"$out" \
+      [ "$(grep -c "engines.node" <<<"$out")" != 0 ] \
         && bad "engines.node '$rng' accepted" "$out" || ok "engines.node '$rng' accepted" ;;
     below)
       grep -q "DRIFT.*engines.node.*below the 22.12.0" <<<"$out" \
@@ -527,7 +527,7 @@ python3 -c "
 import json; p='$R/package.json'; d=json.load(open(p)); d['engines']='node >=22.12.0'; json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
 grep -q "DRIFT.*declares no engines.node" <<<"$out" && ok "non-object engines fails closed" || bad "non-object engines fails closed" "$out"
-grep -q "internal gate error" <<<"$out" && bad "non-object engines must not crash the gate" "$out" || ok "non-object engines does not crash the gate"
+[ "$(grep -c "internal gate error" <<<"$out")" != 0 ] && bad "non-object engines must not crash the gate" "$out" || ok "non-object engines does not crash the gate"
 
 # the floor is a TS-toolchain rule, not a nextjs one: every ts profile installs
 # ts/pins.json, so the node profile inherits it too
@@ -541,7 +541,7 @@ grep -q "DRIFT.*engines.node.*below" <<<"$out" && ok "the Node floor applies on 
 # so a Node floor there would be meaningless noise.
 printf '{"name":"p","engines":{"node":">=20"}}' > "$PYR/package.json"
 out="$(run "$PYR" || true)"
-grep -q "engines.node" <<<"$out" && bad "the Node floor does not apply on the python profile" "$out" || ok "the Node floor does not apply on the python profile"
+[ "$(grep -c "engines.node" <<<"$out")" != 0 ] && bad "the Node floor does not apply on the python profile" "$out" || ok "the Node floor does not apply on the python profile"
 rm -f "$PYR/package.json"
 
 # --- overrides schema (static, no toolchain needed) ---
@@ -653,7 +653,7 @@ $errout"; }
 # drift_has <out> <needle>... — some DRIFT: line contains every needle
 drift_has() { local l; l="$(echo "$1" | grep '^DRIFT:' || true)"; shift
   for n in "$@"; do l="$(echo "$l" | grep -F -- "$n" || true)"; done; [ -n "$l" ]; }
-no_line() { ! grep -qF -- "$1" <<<"$out"; }
+no_line() { [ "$(grep -cF -- "$1" <<<"$out")" = 0 ]; }
 chk() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n" "rc=$rc $out"; fi; }
 add_scripts() { python3 -c "
 import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['scripts'].update(json.loads(sys.argv[2])); json.dump(d,open(p,'w'))" "$1/package.json" "$2"; }
@@ -856,7 +856,7 @@ W="$(fresh)"; stub_oxlint "$W" "func-style func-style"
 qk_mut "$W" "d['ruleOverrides']['burnDown']={'func-style':2}"
 (cd "$W" && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m stamped)
 rc=0; out="$(ratchet "$W")" || rc=$?
-[ "$rc" = 0 ] && ! grep -q "working tree is dirty" <<<"$out" \
+[ "$rc" = 0 ] && [ "$(grep -c "working tree is dirty" <<<"$out")" = 0 ] \
   && ok "a clean tree gives the ratchet no dirty-tree warning" || bad "a clean tree gives the ratchet no dirty-tree warning" "rc=$rc $out"
 touch "$W/work file.ts"
 rc=0; out="$(ratchet "$W")" || rc=$?
@@ -871,7 +871,7 @@ chk "at-ceiling rule prints no locations" no_line ':4 func-style'
 qk_mut "$W" "d['ruleOverrides']['burnDown']={'func-style':1}"
 rc=0; out="$(QK_RATCHET_BASE=HEAD ratchet "$W")" || rc=$?
 [ "$rc" = 1 ] && grep -A1 'DRIFT: burn-down regressed: func-style 2 > recorded 1' <<<"$out" | grep -qxF '  work file.ts:2:4 func-style' \
-  && ! grep -q 'smoke.test.ts:1:4' <<<"$out" \
+  && [ "$(grep -c 'smoke.test.ts:1:4' <<<"$out")" = 0 ] \
   && ok "regression names the changed file directly below its DRIFT line" || bad "regression names the changed file directly below its DRIFT line" "$out"
 
 stub_oxlint "$W" "$(printf 'func-style %.0s' {1..24})"
@@ -999,8 +999,8 @@ if command -v uvx >/dev/null 2>&1; then
   # must not appear — note the fix's OWN message legitimately contains the
   # bare word "complete" ("must not be read as 'all burn-down complete'"), so
   # this checks the specific broken phrasing, not a bare substring.
-  grep -q "burn-down complete for" <<<"$out" && bad "crash must not read as burn-down complete" "$out" || ok "crash not read as burn-down complete"
-  grep -q "remove the entry" <<<"$out" && bad "crash must not demand removing the ledger entry" "$out" || ok "crash does not demand removing the entry"
+  [ "$(grep -c "burn-down complete for" <<<"$out")" != 0 ] && bad "crash must not read as burn-down complete" "$out" || ok "crash not read as burn-down complete"
+  [ "$(grep -c "remove the entry" <<<"$out")" != 0 ] && bad "crash must not demand removing the ledger entry" "$out" || ok "crash does not demand removing the entry"
 
   # FIX (CodeRabbit): malformed ruleOverrides (a string, not a dict) must not
   # traceback under --ratchet either — the ratchet's own BURN extraction now
@@ -1011,7 +1011,7 @@ if command -v uvx >/dev/null 2>&1; then
   qk_mut "$Q" "d['ruleOverrides']='nope'"
   out="$(ratchet "$Q" || true)"
   grep -q "DRIFT.*ruleOverrides" <<<"$out" && ok "malformed ruleOverrides caught under --ratchet" || bad "malformed ruleOverrides caught under --ratchet" "$out"
-  grep -q "Traceback" <<<"$out" && bad "malformed ruleOverrides under --ratchet must not traceback" "$out" || ok "malformed ruleOverrides under --ratchet does not traceback"
+  [ "$(grep -c "Traceback" <<<"$out")" != 0 ] && bad "malformed ruleOverrides under --ratchet must not traceback" "$out" || ok "malformed ruleOverrides under --ratchet does not traceback"
 
   # FIX (CodeRabbit follow-up): a malformed NESTED burnDown (non-dict) must also
   # be coerced — otherwise it builds a garbage --select and surfaces a
@@ -1022,8 +1022,8 @@ if command -v uvx >/dev/null 2>&1; then
   bash "$DIR/render-ruff.sh" "$Q" > "$Q/ruff.toml"
   out="$(ratchet "$Q" || true)"
   grep -q "DRIFT.*burnDown.*both be objects" <<<"$out" && ok "malformed nested burnDown caught under --ratchet" || bad "malformed nested burnDown caught under --ratchet" "$out"
-  grep -q "Traceback" <<<"$out" && bad "malformed nested burnDown under --ratchet must not traceback" "$out" || ok "malformed nested burnDown under --ratchet does not traceback"
-  grep -q "linter failed to run" <<<"$out" && bad "malformed nested burnDown must not surface a misleading linter-failed DRIFT" "$out" || ok "malformed nested burnDown gives no misleading linter-failed message"
+  [ "$(grep -c "Traceback" <<<"$out")" != 0 ] && bad "malformed nested burnDown under --ratchet must not traceback" "$out" || ok "malformed nested burnDown under --ratchet does not traceback"
+  [ "$(grep -c "linter failed to run" <<<"$out")" != 0 ] && bad "malformed nested burnDown must not surface a misleading linter-failed DRIFT" "$out" || ok "malformed nested burnDown gives no misleading linter-failed message"
 else
   echo "SKIP python ratchet (no uvx available)"
 fi
@@ -1033,7 +1033,7 @@ fi
 # runs the gate on $R and wants exactly that output and exit 66.
 expect_marker() { local out rc=0; out="$(run "$R")" || rc=$?
   [ "$rc" = 66 ] && [ "$out" = "$2" ] && ok "$1" || bad "$1" "rc=$rc $out"
-  grep -qE "Traceback|KeyError|JSONDecodeError" <<<"$out" && bad "$1: no traceback" "$out" || ok "$1: no traceback"; }
+  [ "$(grep -cE "Traceback|KeyError|JSONDecodeError" <<<"$out")" != 0 ] && bad "$1: no traceback" "$out" || ok "$1: no traceback"; }
 for k in profile version runner; do
   R="$(fresh)"; qk_mut "$R" "del d['$k']"
   expect_marker "marker without $k caught" "DRIFT: .quality-kit.json missing key '$k' — run quality-kit/bin/stamp.sh"
@@ -1048,7 +1048,7 @@ R="$(fresh)"; echo '{' > "$R/.quality-kit.json"
 expect_marker "invalid JSON marker caught" "DRIFT: .quality-kit.json is not valid JSON — run quality-kit/bin/stamp.sh"
 R="$(fresh)"; rm "$R/.quality-kit.json"
 expect_marker "missing marker caught" "DRIFT: missing .quality-kit.json — run quality-kit/bin/stamp.sh"
-R="$(fresh)"; out="$(run "$R")" && ! grep -q '^DRIFT:' <<<"$out" \
+R="$(fresh)"; out="$(run "$R")" && [ "$(grep -c '^DRIFT:' <<<"$out")" = 0 ] \
   && ok "fresh marker with all keys is clean" || bad "fresh marker with all keys is clean" "$out"
 
 # --- the go profile: a generated .golangci.yml and the pinned toolchain line ---
@@ -1088,7 +1088,7 @@ fresh_go() { copy_of make_fresh_go "$@"; }
 go_drift() { gate "$2"; if [ "$rc" != 0 ] && drift_has "$out" "$3"; then ok "$1"; else bad "$1" "rc=$rc $out"; fi; }
 
 R="$(make_fresh_go)"; gate "$R"
-chk "go: a freshly stamped module is clean" eval '[ "$rc" = 0 ] && ! grep -q "^DRIFT:" <<<"$out"'
+chk "go: a freshly stamped module is clean" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 rc=0; out="$(KIT_DIR="$KITROOT" bash "$CD" "$R" --ratchet 2>&1)" || rc=$?
 chk "go: --ratchet is clean on a fresh module" eval '[ "$rc" = 0 ]'
 
@@ -1132,7 +1132,7 @@ printf 'module example.com/sub\n\ngo 1.27\n' > "$R/sub/go.mod"
 go_drift "go: an ignored, untracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
 # go's ./... skips testdata and directories starting with . or _, so a go.mod there splits nothing off
 R="$(fresh_go)"; for d in testdata/m _tools/m .cache/m; do mkdir -p "$R/$d"; printf 'module example.com/x\n' > "$R/$d/go.mod"; done
-gate "$R"; chk "go: a go.mod under testdata, _tools or .cache is not a second module root" eval '[ "$rc" = 0 ] && ! grep -q "^DRIFT:" <<<"$out"'
+gate "$R"; chk "go: a go.mod under testdata, _tools or .cache is not a second module root" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 R="$(fresh_go)"; sed -i 's|^module .*|module example.com/renamed|' "$R/go.mod"
 go_drift "go: a contract module that is not go.mod's is drift" "$R" "refused by go-config.py"
 # the root makefile is exactly Makefile: make runs GNUmakefile, else makefile, else Makefile, and on a
@@ -1154,16 +1154,16 @@ rc=0; out="$(QUOTING_STYLE=c KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
 [ "$rc" != 0 ] && drift_has "$out" "rename or remove GNUmakefile" && ok "go: a GNUmakefile is drift under QUOTING_STYLE=c" || bad "go: a GNUmakefile is drift under QUOTING_STYLE=c" "rc=$rc $out"
 R="$(fresh_go)"; : > "$R/notes
 makefile"
-gate "$R"; chk "go: a file named notes<newline>makefile is not a makefile" eval '[ "$rc" = 0 ] && ! grep -q "^DRIFT:" <<<"$out"'
+gate "$R"; chk "go: a file named notes<newline>makefile is not a makefile" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 # a symlinked repo root is followed
 R="$(fresh_go)"; printf 'all: ;\n' > "$R/GNUmakefile"; L="$(mktemp -d)/link"; ln -s "$R" "$L"
 go_drift "go: a stray GNUmakefile in a symlinked repo root is drift" "$L" "rename or remove GNUmakefile"
 # a checkout directory named makefile is not an entry of the root
 R="$(fresh_go)"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
-gate "$P/makefile"; chk "go: a repo checked out in a directory named makefile is clean" eval '[ "$rc" = 0 ] && ! grep -q "^DRIFT:" <<<"$out"'
+gate "$P/makefile"; chk "go: a repo checked out in a directory named makefile is clean" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 # the root Makefile is the kit's: an edit there is only the root Makefile's own drift
 R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"
-gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift" eval '[ "$rc" != 0 ] && drift_has "$out" "Makefile diverges from kit" && ! grep -q "spelled exactly" <<<"$out"'
+gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift" eval '[ "$rc" != 0 ] && drift_has "$out" "Makefile diverges from kit" && [ "$(grep -c "spelled exactly" <<<"$out")" = 0 ]'
 R="$(fresh_go)"; printf 'include Makefile-quality\n' > "$R/Makefile"
 go_drift "go: a near-miss include in the Makefile is drift" "$R" "Makefile diverges from kit"
 # each way a repo-owned root Makefile could run something other than the kit's recipes
@@ -1197,7 +1197,7 @@ go_drift "go: a contract system with no directory is drift" "$R" "system internl
 R="$(fresh_go)"; mkdir -p "$R/internal/store"; printf '// Package store is a fixture.\npackage store\n' > "$R/internal/store/s.go"
 printf '{"module": "example.com/gofix", "systems": {"internal/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
 (cd "$R" && python3 -I "$KITROOT/bin/go-config.py" "$KITROOT" "$R" > .golangci.yml)
-gate "$R"; chk "go: a contract system whose directory exists is clean" eval '[ "$rc" = 0 ] && ! grep -q "^DRIFT:" <<<"$out"'
+gate "$R"; chk "go: a contract system whose directory exists is clean" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 
 # golangci-lint reads .golangci.json, .toml and .yaml before .golangci.yml: any one of them
 # replaces the generated config for a bare run.
@@ -1213,7 +1213,7 @@ go_drift "go: the kit's TS workflow beside profile go is drift" "$R" "quality.ym
 # a repo-owned workflow at the same path, wiring the drift check and make validate, is the repo's own
 R="$(fresh_go)"; mkdir -p "$R/.github/workflows"
 printf 'name: quality\non: [pull_request]\njobs:\n  quality:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash kit/bin/check-drift.sh .\n      - run: make validate\n' > "$R/.github/workflows/quality.yml"
-gate "$R"; chk "go: a repo-owned .github/workflows/quality.yml is clean" eval '[ "$rc" = 0 ] && ! grep -q "^DRIFT:" <<<"$out"'
+gate "$R"; chk "go: a repo-owned .github/workflows/quality.yml is clean" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 R="$(fresh_go)"; qk_mut "$R" "d['ruleOverrides']['burnDown']['forbidigo'] = 3"
 go_drift "go: a burn-down entry is drift (no ledger on go)" "$R" "go profile"
 R="$(fresh_go)"; qk_mut "$R" "d['profile'] = 'python'"

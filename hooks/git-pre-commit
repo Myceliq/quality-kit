@@ -53,7 +53,7 @@ verdict_if() {
 
 # Classify a Codex review into a gate decision. Reads the review on stdin, echoes
 # one of: block | drift | lgtm | clean. Split out from the gate below so it can be
-# exercised directly — see hooks/git-pre-commit.test.sh. Every bug this function
+# exercised directly — see hooks/git-pre-commit.test.sh. Most bugs this function
 # encodes was a commit that passed while the hook printed success.
 codex_verdict() {
   local out; out="$(cat)"

@@ -169,8 +169,8 @@ PY
 # report LABEL OUT — PASS LABEL when OUT holds no problem for it, else one FAIL per problem.
 report() {
   local hits l detail
+  if [ "$(grep -cF "$1|" <<<"$2")" = 0 ]; then ok "$1"; return; fi
   hits="$(grep -F "$1|" <<<"$2" || true)"
-  if [ -z "$hits" ]; then ok "$1"; return; fi
   while IFS='|' read -r l detail; do bad "$l" "$detail"; done <<<"$hits"
 }
 
@@ -371,7 +371,7 @@ PY
     }
     LEDGER="a ledgered react/react-compiler is left out and the config loads"
     rc=0; got="$(ledger_load "$KITROOT/ts/oxlint.config.nextjs.ts" "$TMP/ledger")" || rc=$?
-    if [ "$rc" = 0 ] && ! grep -qF '"react/react-compiler"' <<<"$got"; then ok "$LEDGER"
+    if [ "$rc" = 0 ] && [ "$(grep -cF '"react/react-compiler"' <<<"$got")" = 0 ]; then ok "$LEDGER"
     else bad "$LEDGER" "rc=$rc: $(head -c 400 <<<"$got")"; fi
     sed -e 's/^ *\.filter((r) => r !== removed)$//' -e 's/^ *\.filter((\[r\]) => r !== removed)$//' \
       "$KITROOT/ts/oxlint.config.nextjs.ts" >"$TMP/unfiltered.ts"
@@ -404,7 +404,7 @@ PY
         echo "bad|fixture: $id $kind $num|oxlint did not lint the file with $rule alone (rc=$rc): ${out//$'\n'/ }"
       elif [ "$kind" = incorrect ] && { [ "$rc" = 0 ] || ! grep -qF -- "$rule" <<<"$out"; }; then
         echo "bad|fixture: $id $kind $num|want a non-zero exit with a $rule diagnostic, got rc=$rc: ${out//$'\n'/ }"
-      elif [ "$kind" = correct ] && { [ "$rc" != 0 ] || grep -qF -- "$rule" <<<"$out"; }; then
+      elif [ "$kind" = correct ] && { [ "$rc" != 0 ] || [ "$(grep -cF -- "$rule" <<<"$out")" != 0 ]; }; then
         echo "bad|fixture: $id $kind $num|want a zero exit with no $rule diagnostic, got rc=$rc: ${out//$'\n'/ }"
       else
         echo "ok|fixture: $id $kind $num"
@@ -440,7 +440,7 @@ PY
         echo "bad|$label|oxlint did not lint the file with the rule alone (rc=$rc): ${out//$'\n'/ }"
       elif [ "$want" = flagged ] && { [ "$rc" = 0 ] || ! grep -qF "quality-kit/rerender-lazy-state-init" <<<"$out"; }; then
         echo "bad|$label|want a non-zero exit with the rule, got rc=$rc: ${out//$'\n'/ }"
-      elif [ "$want" = clean ] && { [ "$rc" != 0 ] || grep -qF "quality-kit/rerender-lazy-state-init" <<<"$out"; }; then
+      elif [ "$want" = clean ] && { [ "$rc" != 0 ] || [ "$(grep -cF "quality-kit/rerender-lazy-state-init" <<<"$out")" != 0 ]; }; then
         echo "bad|$label|want a zero exit with no rule diagnostic, got rc=$rc: ${out//$'\n'/ }"
       else
         echo "ok|$label"
@@ -474,11 +474,11 @@ CASES
   python3 "$TMP/examples.py" "$RULES" "$W/fx-agent" js-flatmap-filter >"$W/fx-agent.list"
   got="$(export AI_AGENT=1 CLAUDECODE=1 CLAUDE_CODE=1 CODEX_SANDBOX=1 CODEX_THREAD_ID=1 GEMINI_CLI=1 CURSOR_AGENT=1
     fixtures "$W/fx-agent.list")"
-  if [ -n "$got" ] && ! grep -qv '^ok|' <<<"$got"; then ok "$AGENT"; else bad "$AGENT" "${got//$'\n'/ }"; fi
+  if [ -n "$got" ] && [ "$(grep -cv '^ok|' <<<"$got")" = 0 ]; then ok "$AGENT"; else bad "$AGENT" "${got//$'\n'/ }"; fi
 
   mkdir -p "$TMP/.pi/agent/bin"
   got="$(PATH="$TMP/.pi/agent/bin:$PATH" fixtures "$W/fx-agent.list")"
-  if [ -n "$got" ] && ! grep -qv '^ok|' <<<"$got"; then ok "fixture lint with Pi path"; else bad "fixture lint with Pi path" "${got//$'\n'/ }"; fi
+  if [ -n "$got" ] && [ "$(grep -cv '^ok|' <<<"$got")" = 0 ]; then ok "fixture lint with Pi path"; else bad "fixture lint with Pi path" "${got//$'\n'/ }"; fi
 
   # fixture_arm LABEL PY — on a fresh copy, PY rewrites `text`, the copy of
   # best-practices/js-flatmap-filter.md, given its extracted examples `ex`; the

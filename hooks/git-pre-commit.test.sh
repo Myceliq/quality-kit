@@ -77,8 +77,9 @@ rc=0; (cd "$S" && GIT_INDEX_FILE="$ALT_INDEX" bash "$HOOK" 2>/dev/null) || rc=$?
 
 # --- Verdict parsing --------------------------------------------------------
 #
-# Every case below is a commit that DID pass while the hook printed a success
-# message, or a real Codex review captured from this repo. The gate is the last
+# Most cases below are commits that DID pass while the hook printed a success
+# message, or real Codex reviews captured from this repo; the ones marked
+# "made-up" are faults found by reading the code. The gate is the last
 # automated check before a commit lands, and its failure mode is silence — it
 # prints "✓ No issues flagged" whether it evaluated the review or merely failed
 # to understand it. These assert the difference.

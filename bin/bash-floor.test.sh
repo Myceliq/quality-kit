@@ -94,9 +94,13 @@ fi
 # (c) No file with pipefail pipes echo or printf into `grep -q` (#226). grep -q leaves at its first
 # match; if the writer is not done, it fails with "Broken pipe" and pipefail turns the match into a
 # failure, so a negated check passes. Use a here-string: grep -q … <<<"$out".
+# Nor does one read `! grep … <<<"$out"` as a pass: when bash cannot write a long here-string to its
+# temporary file, grep never runs, and that passes too. Use [ "$(grep -c … <<<"$out")" = 0 ], where
+# no count is no pass. `if !`, `elif !` and `|| !` are left alone: they lead to the failing branch.
 # ponytail: reads single lines; a pipe wrapped over two lines is not seen. None is written that way.
-pipe='|'
-pipe_re='^[[:space:]]*([^#[:space:]].*)?\b(echo|printf)\b.*[^|]\|[[:space:]]*[ef]?grep[[:space:]]+([^|]*[[:space:]])?-([a-zA-Z]*q|-quiet|-silent)'
+pipe='|' here='<<<'
+pipe_re='\b(echo|printf)\b.*[^|]\|[[:space:]]*[ef]?grep[[:space:]]+([^|]*[[:space:]])?-([a-zA-Z]*q|-quiet|-silent)'
+pipe_re="^[[:space:]]*([^#[:space:]].*)?($pipe_re|(&&|[{(])[[:space:]]*![[:space:]]+grep[[:space:]].*<<<)"
 pipe_uses() { # pipe_uses <dir>: <path>:<line>:<text> of each use
   (cd "$1" && find . \( -name .git -o -name node_modules \) -prune -o \
     -type f \( -name '*.sh' -o -name git-pre-commit \) -exec grep -lZ pipefail {} + \
@@ -109,7 +113,8 @@ pipe_exempt=(
 )
 P="$T/pipe"
 mkdir -p "$P"
-printf '%s\n' 'set -o pipefail' "! echo \"\$out\" $pipe grep -q bad" "echo x |$pipe grep -q x f" >"$P/planted.sh"
+printf '%s\n' 'set -o pipefail' "! echo \"\$out\" $pipe grep -q bad" "echo x |$pipe grep -q x f" \
+  "[ 1 ] && ! grep -q bad $here\"\$out\"" "if ! grep -q x $here\"\$out\"; then bad; fi" >"$P/planted.sh"
 printf '%s\n' "echo \"\$out\" $pipe grep -q x" >"$P/no-option.sh"
 planted="$(pipe_uses "$P")"
 exempted=0 refused=""
@@ -119,14 +124,14 @@ while IFS= read -r use; do
   done
   [ -z "$use" ] || refused+=$'\n'"$use"
 done <<<"$(pipe_uses "$ROOT")"
-if [ "$planted" != "./planted.sh:2:! echo \"\$out\" $pipe grep -q bad" ]; then
-  bad "no file with pipefail pipes echo or printf into grep -q" "the planted use was not the one found: $planted"
+if [ "$planted" != "./planted.sh:2:! echo \"\$out\" $pipe grep -q bad"$'\n'"./planted.sh:4:[ 1 ] && ! grep -q bad $here\"\$out\"" ]; then
+  bad "no file with pipefail pipes echo or printf into grep -q or negates a here-string search" "want the two planted uses, got: $planted"
 elif [ -n "$refused" ]; then
-  bad "no file with pipefail pipes echo or printf into grep -q" "use a here-string:$refused"
+  bad "no file with pipefail pipes echo or printf into grep -q or negates a here-string search" "use a here-string, and count to show an absence:$refused"
 elif [ "$exempted" -ne "${#pipe_exempt[@]}" ]; then
-  bad "no file with pipefail pipes echo or printf into grep -q" "$exempted uses match the ${#pipe_exempt[@]} exempt entries"
+  bad "no file with pipefail pipes echo or printf into grep -q or negates a here-string search" "$exempted uses match the ${#pipe_exempt[@]} exempt entries"
 else
-  ok "no file with pipefail pipes echo or printf into grep -q"
+  ok "no file with pipefail pipes echo or printf into grep -q or negates a here-string search"
 fi
 
 echo "bash-floor: done, $fail failed"

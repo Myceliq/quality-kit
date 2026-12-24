@@ -540,7 +540,7 @@ grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z[[:space:]]+preflight_missing[[:sp
 # ...and it must NOT masquerade as an unreviewed commit. The reviewer ran here, so
 # filing this as a GATE_SKIPPED would put a "never reviewed" row in the log for a
 # commit that WAS reviewed — exactly what that log is counted for.
-if grep -q "GATE_SKIPPED reason=preflight_missing" <<<"$HOOK_OUT"; then
+if [ "$(grep -c "GATE_SKIPPED reason=preflight_missing" <<<"$HOOK_OUT")" != 0 ]; then
   bad "a preflight skip is not filed as a review skip" "it emitted GATE_SKIPPED reason=preflight_missing"
 else
   ok "a preflight skip is not filed as a review skip"

@@ -328,7 +328,7 @@ grep -q "dropped" <<<"$(grep "no-console" <<<"$out")" \
 grep -qF "seeded ruleOverrides.burnDown with 1 rules" <<<"$out" \
   && ok "the seed summary counts the recorded rules" || bad "the seed summary counts the recorded rules" "$out"
 rc=0; dout="$(ratchet "$T")" || rc=$?
-[ "$rc" = 0 ] && ! grep -qE "burn-down (complete|regressed)" <<<"$dout" \
+[ "$rc" = 0 ] && [ "$(grep -cE "burn-down (complete|regressed)" <<<"$dout")" = 0 ] \
   && ok "a freshly seeded ledger is ratchet-clean on day one" || bad "a freshly seeded ledger is ratchet-clean on day one" "rc=$rc $dout"
 
 # negative control: the single-pass numbers under the SAME fixture go red both ways
@@ -939,13 +939,13 @@ vrun() {
 gotest() { echo "$calls" | grep '^go test' | grep -v ' after$'; }
 rc=0; out="$(vrun 1 1 cc)" || rc=$?; calls="$(cat "$VT/calls")"
 [ "$rc" = 0 ] && grep -qF "SKIP go: make vuln — govulncheck fetches vuln.go.dev" <<<"$out" \
-  && ! grep -q '^VULN' <<<"$out" && ! grep -qF 'SKIP go: -race' <<<"$out" && ! grep -q '^govulncheck' <<<"$calls" \
+  && [ "$(grep -c '^VULN' <<<"$out")" = 0 ] && [ "$(grep -cF 'SKIP go: -race' <<<"$out")" = 0 ] && [ "$(grep -c '^govulncheck' <<<"$calls")" = 0 ] \
   && grep -q '^gofumpt -l' <<<"$calls" && grep -q '^golangci-lint run' <<<"$calls" \
   && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
   && ok "go: under FACTORY_GATE=1 with cgo make validate skips vuln alone and runs -race" \
   || bad "go: under FACTORY_GATE=1 with cgo make validate skips vuln alone and runs -race" "rc=$rc out=$out calls=$calls"
 rc=0; out="$(vrun "" 1 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" = 0 ] && ! grep -q '^SKIP' <<<"$out" && grep -qF "VULN go: make validate runs vuln" <<<"$out" \
+[ "$rc" = 0 ] && [ "$(grep -c '^SKIP' <<<"$out")" = 0 ] && grep -qF "VULN go: make validate runs vuln" <<<"$out" \
   && grep -qx 'govulncheck ./...' <<<"$calls" && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
   && ok "go: without FACTORY_GATE make validate runs vuln and -race" \
   || bad "go: without FACTORY_GATE make validate runs vuln and -race" "rc=$rc out=$out calls=$calls"
@@ -958,11 +958,11 @@ for cgo in "0 cc" "1 no-such-cc"; do
     || bad "go: under FACTORY_GATE=1 without cgo ($cgo) the stamped test-unit runs with only -race dropped, and nothing after the case" "rc=$rc out=$out calls=$calls"
 done
 rc=0; out="$(FAKE_ENV_FAIL=1 vrun 1 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" != 0 ] && ! grep -qF 'SKIP go: -race' <<<"$out" && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
+[ "$rc" != 0 ] && [ "$(grep -cF 'SKIP go: -race' <<<"$out")" = 0 ] && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
   && ok "go: under FACTORY_GATE=1 a failed cgo probe keeps -race (no skip)" \
   || bad "go: under FACTORY_GATE=1 a failed cgo probe keeps -race (no skip)" "rc=$rc out=$out calls=$calls"
 rc=0; out="$(vrun "" 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" != 0 ] && ! grep -qF 'SKIP go: -race' <<<"$out" && grep -qF -- '-race requires cgo' <<<"$out" \
+[ "$rc" != 0 ] && [ "$(grep -cF 'SKIP go: -race' <<<"$out")" = 0 ] && grep -qF -- '-race requires cgo' <<<"$out" \
   && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
   && ok "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" \
   || bad "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" "rc=$rc out=$out calls=$calls"
@@ -1055,9 +1055,9 @@ done
 # the stamped AGENTS.md describes this profile's pipeline, not the npm one
 am="$(sed -n '/<!-- quality-kit:begin -->/,/<!-- quality-kit:end -->/p' "$GOR/AGENTS.md")"
 grep -qF 'make validate' <<<"$am" && grep -qF 'govulncheck' <<<"$am" && grep -qF 'go-contract.json' <<<"$am" \
-  && ! grep -qiF 'npm run' <<<"$am" && ! grep -qF 'typecheck' <<<"$am" && ! grep -qF 'merge-queue' <<<"$am" \
+  && [ "$(grep -ciF 'npm run' <<<"$am")" = 0 ] && [ "$(grep -cF 'typecheck' <<<"$am")" = 0 ] && [ "$(grep -cF 'merge-queue' <<<"$am")" = 0 ] \
   && ok "go: the stamped AGENTS.md block describes the go pipeline" || bad "go: the stamped AGENTS.md block describes the go pipeline" "$am"
-grep -q 'toolchain not ready\|burn-down' <<<"$out" \
+[ "$(grep -c 'toolchain not ready\|burn-down' <<<"$out")" != 0 ] \
   && bad "go: no burn-down seeding (the go profile keeps no ledger)" "$out" || ok "go: no burn-down seeding (the go profile keeps no ledger)"
 
 # A second stamp leaves an edited contract alone and regenerates .golangci.yml from it.
@@ -1223,7 +1223,7 @@ fz_target a a FuzzA $'\nfunc TestKeep(t *testing.T) { t.Fatal("make fuzz ran an 
 fz_target b b FuzzB
 printf 'package c\n' > "$RF/c/c.go"
 rc=0; out="$(cd "$RF" && FUZZ_MARKS="$RF/marks" GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 make fuzz FUZZTIME=1x 2>&1)" || rc=$?
-[ "$rc" = 0 ] && [ -e "$RF/marks/FuzzA" ] && [ -e "$RF/marks/FuzzB" ] && ! grep -q "TestKeep" <<<"$out" \
+[ "$rc" = 0 ] && [ -e "$RF/marks/FuzzA" ] && [ -e "$RF/marks/FuzzB" ] && [ "$(grep -c "TestKeep" <<<"$out")" = 0 ] \
   && ok "go: make fuzz runs every Fuzz target of every package with the real go" \
   || bad "go: make fuzz runs every Fuzz target of every package with the real go" "rc=$rc marks=[$(ls "$RF/marks" | tr '\n' ' ')] $out"
 # the control: the same module's ordinary tests do run TestKeep, so its Fatal is live
@@ -1304,7 +1304,7 @@ GO
   # reports the forbidden call.
   printf 'version: "2"\nlinters:\n  default: none\n  enable: [ineffassign]\n' > "$V/.golangci.yaml"
   rc=0; out="$(cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 golangci-lint run ./... 2>&1)" || rc=$?
-  [ "$rc" = 0 ] && ! grep -q 'forbidigo' <<<"$out" \
+  [ "$rc" = 0 ] && [ "$(grep -c 'forbidigo' <<<"$out")" = 0 ] \
     && ok "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" || bad "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" "rc=$rc $out"
   rc=0; out="$(mk lint)" || rc=$?
   [ "$rc" != 0 ] && grep -q 'forbidigo' <<<"$out" \

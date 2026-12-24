@@ -44,7 +44,7 @@ if [ -n "$leaked" ]; then
 else
   set +e; out=$(env PATH="$T/nojs" bash "$DIR/validate-fast.test.sh" 2>&1); rc=$?; set -e
   [ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = 'ALL PASS' ] \
-    && ! grep -q '^SKIP' <<<"$out" \
+    && [ "$(grep -c '^SKIP' <<<"$out")" = 0 ] \
     && ok "validate-fast suite runs without a JS toolchain" \
     || bad "validate-fast suite runs without a JS toolchain" "rc=$rc out=$out"
 fi

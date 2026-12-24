@@ -867,7 +867,7 @@ EOF
 )"
 printf 'module example.com/cg\n\ngo 1.27\n\nrequire (\n' > "$R/go.mod"
 rc=0; out="$(LOC_PATHS='*.go' bash "$LB" "$R" 2>&1)" || rc=$?
-[ "$rc" = 1 ] && grep -q "cannot tell cgo files from pure Go — go list" <<<"$out" && ! grep -q "tracked source lines" <<<"$out" \
+[ "$rc" = 1 ] && grep -q "cannot tell cgo files from pure Go — go list" <<<"$out" && [ "$(grep -c "tracked source lines" <<<"$out")" = 0 ] \
   && ok "go cgo: go list failing fails the budget closed" || bad "go cgo: go list failing fails the budget closed" "rc=$rc out=$out"
 fi
 # no go on PATH in the go profile: fails closed too, never counting every file as pure Go (needs no go)
@@ -878,7 +878,7 @@ package p
 EOF
 )"
 rc=0; out="$(PATH="$NG" LOC_PATHS='*.go' "$NG/bash" "$LB" "$R" 2>&1)" || rc=$?
-[ "$rc" = 1 ] && grep -q "go is not on PATH" <<<"$out" && ! grep -q "tracked source lines" <<<"$out" \
+[ "$rc" = 1 ] && grep -q "go is not on PATH" <<<"$out" && [ "$(grep -c "tracked source lines" <<<"$out")" = 0 ] \
   && ok "go cgo: no go on PATH fails the budget closed" || bad "go cgo: no go on PATH fails the budget closed" "rc=$rc out=$out"
 # outside the go profile a .go file is counted as pure Go, with no go needed
 R="$(mkrepo)"; printf 'package p\n// a comment\n' > "$R/a.go"; git -C "$R" add -A
@@ -898,7 +898,7 @@ git -C "$R" add -A
 rm -r "$R/.git"   # what the gate's snapshot looks like: content, no history
 rc=0; out="$(LOC_PATHS='*.py' FACTORY_GATE=1 bash "$LB" "$R" 2>&1)" || rc=$?
 [ "$rc" = 0 ] && grep -q "unmeasurable in gate" <<<"$out" \
-  && ! grep -q "tracked source lines" <<<"$out" \
+  && [ "$(grep -c "tracked source lines" <<<"$out")" = 0 ] \
   && ok "FACTORY_GATE skips before measuring, and prints no summary line" \
   || bad "FACTORY_GATE skip" "rc=$rc out=$out"
 

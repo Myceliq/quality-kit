@@ -156,11 +156,11 @@ for config in '{' 'null' '[]' '42' '"scalar"' \
   '{"runner":"secret-marker"}' '{"runner":""}' '{"runner":" "}' '{"runner":"npm\n"}'; do
   case_no=$((case_no + 1))
   config_stop "$config" '{}'
-  [ "$rc" = 2 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'config' <<<"$err" && ! grep -q 'secret-marker' <<<"$err" \
+  [ "$rc" = 2 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'config' <<<"$err" && [ "$(grep -c 'secret-marker' <<<"$err")" = 0 ] \
     && ok "invalid runner config blocks: case $case_no" || bad "invalid runner config blocks: case $case_no" "rc=$rc err=$err"
 done
 config_stop '' '{}' invalid-utf8
-[ "$rc" = 2 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'config' <<<"$err" && ! grep -q 'secret-marker' <<<"$err" \
+[ "$rc" = 2 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'config' <<<"$err" && [ "$(grep -c 'secret-marker' <<<"$err")" = 0 ] \
   && ok 'invalid UTF-8 config loading blocks without leaking' || bad 'invalid UTF-8 config loading blocks without leaking' "rc=$rc err=$err"
 for config in '{}' '{"runner":"npm"}' '{"runner":"make"}'; do
   config_stop "$config" '{}'
@@ -177,7 +177,7 @@ config_stop '{"runner":"npm"}' '{"stop_hook_active":true}'
   && ok 'npm runner failure active-stop releases' || bad 'npm runner failure active-stop releases' "rc=$rc err=$err"
 unset RUNNER_EXIT
 config_stop '{"runner":"secret-marker"}' '{"stop_hook_active":true}'
-[ "$rc" = 0 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'releasing stop' <<<"$err" && ! grep -q 'secret-marker' <<<"$err" \
+[ "$rc" = 0 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'releasing stop' <<<"$err" && [ "$(grep -c 'secret-marker' <<<"$err")" = 0 ] \
   && ok 'invalid config active-stop releases explicitly' || bad 'invalid config active-stop releases explicitly' "rc=$rc err=$err"
 
 # Keep these pathname fixtures outside the legacy suite's cleanup directory for inspection.
