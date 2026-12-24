@@ -22,7 +22,7 @@ refused() {
     out="$(unset GO_TEST_P; make -s -n -f "$ROOT/go/Makefile.quality" test-unit "GO_TEST_P=$value" 2>&1)" || rc=$?
   fi
   [ "$rc" != 0 ] \
-    && grep -qF "GO_TEST_P must be one positive integer, the go test -p count; got '$value'" <<<"$out" \
+    && grep -qF "GO_TEST_P must be one positive integer with no leading zero, the go test -p count; got '$value'" <<<"$out" \
     && ! grep -q 'go test -race' <<<"$out" \
     || { echo "GO_TEST_P='$value' ($where) was not refused: exit $rc: $out" >&2; exit 1; }
 }
@@ -37,5 +37,5 @@ refused env "\$(shell touch $TMP/ran)"
 
 output="$(GO_TEST_P=4 make -s -n -f "$ROOT/go/Makefile.quality" test-unit)"
 [ "$output" = 'go test -race -shuffle=on -p 4 ./...' ] || { echo "GO_TEST_P=4 was not accepted: $output" >&2; exit 1; }
-output="$(unset GO_TEST_P; make -s -n -f "$ROOT/go/Makefile.quality" test-unit GO_TEST_P=4)"
-[ "$output" = 'go test -race -shuffle=on -p 4 ./...' ] || { echo "GO_TEST_P=4 on the command line was not accepted: $output" >&2; exit 1; }
+output="$(unset GO_TEST_P; make -s -n -f "$ROOT/go/Makefile.quality" test-unit GO_TEST_P=8)"
+[ "$output" = 'go test -race -shuffle=on -p 8 ./...' ] || { echo "GO_TEST_P=8 on the command line was not accepted: $output" >&2; exit 1; }
