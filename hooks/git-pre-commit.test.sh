@@ -104,6 +104,8 @@ check() {
 # --- findings block ---------------------------------------------------------
 check "bracketed finding blocks" block \
   '- [P2] Wait after SIGKILL so timed-out children are reaped'
+check "a finding at the top of a long review blocks" block \
+  "[P1] auth bypass"$'\n'"$(seq 1 40000)"
 check "bolded marker still blocks" block \
   '- **[P1]** auth bypass in the session check'
 

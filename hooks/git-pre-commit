@@ -96,7 +96,7 @@ codex_verdict() {
   # case-insensitive, so "LGTM apart from the [P1] SQL injection below" exited 0
   # before [P1] was ever examined — as did Codex merely QUOTING a diff line
   # containing the word ("// LGTM once tests pass").
-  if printf '%s' "$scan" | grep -qE '\[P[0-9]\]'; then echo block; return; fi
+  if grep -qE '\[P[0-9]\]' <<<"$scan"; then echo block; return; fi
   # Priority-shaped text that lost its brackets. Positive evidence of findings in
   # a shape this gate cannot parse is NOT the same as Codex being unavailable, so
   # it blocks rather than falling open — previously it printed "no issues flagged".
@@ -108,9 +108,9 @@ codex_verdict() {
   # remains") is deliberately NOT matched: nothing lexical separates it from
   # prose, and blocking every review that mentions a priority level is how this
   # gate would get switched off for good. Pinned in both directions by tests.
-  if printf '%s' "$scan" | grep -qE 'P[0-9]([[:space:]]*[:.)]|[[:space:]]+-[[:space:]])'; then echo drift; return; fi
+  if grep -qE 'P[0-9]([[:space:]]*[:.)]|[[:space:]]+-[[:space:]])' <<<"$scan"; then echo drift; return; fi
   # An approval must be the review's own verdict, at the start of a line.
-  if printf '%s' "$out" | grep -qE '^[[:space:]]*(#{1,6}[[:space:]]*|[-*][[:space:]]*)?LGTM\b'; then echo lgtm; return; fi
+  if grep -qE '^[[:space:]]*(#{1,6}[[:space:]]*|[-*][[:space:]]*)?LGTM\b' <<<"$out"; then echo lgtm; return; fi
   # No markers at all is treated as a genuine clean review, NOT a parse failure.
   #
   # The original reason for that was: `codex exec review` imposes its own output schema and
