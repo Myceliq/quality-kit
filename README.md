@@ -605,9 +605,12 @@ never edited here.
   and `import * as` namespaces included, and so is any name that some binding or
   assignment in the file may make one of them (`const R = React`,
   `const e = isBrowser ? useLayoutEffect : useEffect`), except where the value
-  passes through a call, an object or an array. A file outside
+  passes through a call, an object literal or an array. A direct
+  `Name.key = value` is followed. A file outside
   `effects/` that exports one of the two, or the whole of `react`, is reported
-  too, since the files importing it cannot be. Its message names the
+  too, since the files importing it cannot be. `react19-no-forwardref` reports
+  an export of the whole of `react` as well, also under `effects/`. The message
+  of `no-use-effect` names the
   alternatives (compute during render, move the code to the event handler,
   fetch in a server component or route). A real subscription to an external
   system goes in `effects/` as a named hook. The exemption is anchored at the
