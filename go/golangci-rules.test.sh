@@ -2,7 +2,7 @@
 # What: each fixture pair in go/rule-fixtures/<linter>[-<case>]/ proves its rule:
 #       golangci-lint with the generated config reports exactly <linter>, and only in
 #       incorrect.go itself, on the incorrect half, and nothing on the correct half. The linter is the dir name up to its first "-"
-#       (forbidigo-readall -> forbidigo, govet-fieldalignment -> govet). Every rule the
+#       (forbidigo-readall -> forbidigo, govet-enable-all -> govet). Every rule the
 #       config sets beyond a linter's defaults (CONFIGURED below) must have its fixture dir.
 # Where: quality-kit/go.
 # Why:  a configured rule only gates what golangci-lint actually reports for it. Under
@@ -119,14 +119,14 @@ check_dir() {
 }
 
 # The rules the config sets beyond a linter's defaults, each needing its fixture dir: every
-# linter with a settings block, forbidigo once per forbid pattern, and govet as fieldalignment
-# (the enable-all analyzer behind hand-ordered structs). funlen, gocognit, cyclop, nestif and
+# linter with a settings block, forbidigo once per forbid pattern, and govet once for both its
+# settings (shadow is reported, so enable-all is on; fieldalignment is not, so its disable holds). funlen, gocognit, cyclop, nestif and
 # dupl run at their defaults, so they are not here. nolintlint has one entry per setting.
 # A settings block for a linter missing from this list, or a forbid pattern without its
 # forbidigo-* entry, fails the run; so does an exclusion rule beyond EXCLUDED's count, any other
 # linters.exclusions key, or a top-level issues: block, since one would switch a rule off without
 # a fixture noticing.
-CONFIGURED=(depguard forbidigo-exec forbidigo-print forbidigo-readall govet-fieldalignment nolintlint nolintlint-specific)
+CONFIGURED=(depguard forbidigo-exec forbidigo-print forbidigo-readall govet-enable-all nolintlint nolintlint-specific)
 # The fixtures that prove an exclusion rule (linters.exclusions.rules): one entry per rule, so a rule added
 # without a pair that proves what it drops and what it keeps fails the cross-check.
 EXCLUDED=(forbidigo-exec forbidigo-readall)

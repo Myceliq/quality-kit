@@ -41,8 +41,12 @@ linters:
   settings:
     # @depguard@
     govet:
-      # fieldalignment included. Reorder structs by hand: its auto-fix drops comments.
       enable-all: true
+      # fieldalignment is a memory-layout lint, not a correctness check. Its fix reorders struct
+      # fields and leaves positional literals alone, which breaks them or swaps same-typed values
+      # (quality-kit#223). Proved by go/rule-fixtures/govet-enable-all.
+      disable:
+        - fieldalignment
     forbidigo:
       # Type-aware, so an aliased import (`x "io"`) is caught too. Setting `forbid`
       # replaces forbidigo's default list, so the first pattern restores it verbatim.
