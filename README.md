@@ -773,7 +773,8 @@ stamp PR — most of them BLOCK a green stamp.
   `npm run <script> -- … <file…>` call and skips it when there are none. Both
   calls also pass `--no-error-on-unmatched-pattern`, so a change whose changed TS/JS
   files are all ignored by the tool (oxlint's own config, or a generated `*.gen.ts`
-  for oxfmt) is not refused because no file is left to check (#164, #167). Changed
+  for oxfmt) is not refused because no file is left to check (#164, #167). A listed file
+  that goes away while the tool runs does fail the call. Changed
   means the pre-commit hook's staged list when it hands one over (`QK_STAGED_FILES`),
   otherwise staged, unstaged and untracked files against `HEAD`; a list that cannot
   be computed falls back to the whole repo, never to "nothing changed". It no longer
