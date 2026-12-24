@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What: tests for the Bash >=4.4 version guard duplicated in every script that
-#       uses a Bash 4+ feature (mapfile -d, declare -A).
+#       uses a Bash 4+ feature (mapfile -d, declare -A), and for one pattern
+#       no script with pipefail may use (c).
 # Where: quality-kit/bin.
 # Why:  the guard exists so a Mac's stock Bash 3.2 fails loudly with one
 #       sentence instead of a raw syntax/builtin error mid-commit (#34). A
@@ -88,6 +89,44 @@ else
     *loc-budget.sh*) ok "negative arm: missing guard is caught, naming the file" ;;
     *) bad "negative arm: missing guard is caught, naming the file" "got:$neg_missing" ;;
   esac
+fi
+
+# (c) No file with pipefail pipes echo or printf into `grep -q` (#226). grep -q leaves at its first
+# match; if the writer is not done, it fails with "Broken pipe" and pipefail turns the match into a
+# failure, so a negated check passes. Use a here-string: grep -q … <<<"$out".
+# ponytail: reads single lines; a pipe wrapped over two lines is not seen. None is written that way.
+pipe='|'
+pipe_re='^[[:space:]]*([^#[:space:]].*)?\b(echo|printf)\b.*[^|]\|[[:space:]]*[ef]?grep[[:space:]]+([^|]*[[:space:]])?-([a-zA-Z]*q|-quiet|-silent)'
+pipe_uses() { # pipe_uses <dir>: <path>:<line>:<text> of each use
+  (cd "$1" && find . \( -name .git -o -name node_modules \) -prune -o \
+    -type f \( -name '*.sh' -o -name git-pre-commit \) -exec grep -lZ pipefail {} + \
+    | xargs -0 grep -nHE "$pipe_re") || true
+}
+# <path>:<text on the line>. Each holds another script's text, and that script sets no pipefail.
+pipe_exempt=(
+  "./bin/selftest.test.sh:\"if env $pipe grep -q '^QK_STAGED_FILES='"  # a fixture suite
+  "./ts/validate-fast.test.sh:PREV='npm run format:check"               # an npm script, run by sh
+)
+P="$T/pipe"
+mkdir -p "$P"
+printf '%s\n' 'set -o pipefail' "! echo \"\$out\" $pipe grep -q bad" "echo x |$pipe grep -q x f" >"$P/planted.sh"
+printf '%s\n' "echo \"\$out\" $pipe grep -q x" >"$P/no-option.sh"
+planted="$(pipe_uses "$P")"
+exempted=0 refused=""
+while IFS= read -r use; do
+  for e in "${pipe_exempt[@]}"; do
+    if [ "${use%%:*}" = "${e%%:*}" ] && [[ "$use" == *"${e#*:}"* ]]; then exempted=$((exempted + 1)); continue 2; fi
+  done
+  [ -z "$use" ] || refused+=$'\n'"$use"
+done <<<"$(pipe_uses "$ROOT")"
+if [ "$planted" != "./planted.sh:2:! echo \"\$out\" $pipe grep -q bad" ]; then
+  bad "no file with pipefail pipes echo or printf into grep -q" "the planted use was not the one found: $planted"
+elif [ -n "$refused" ]; then
+  bad "no file with pipefail pipes echo or printf into grep -q" "use a here-string:$refused"
+elif [ "$exempted" -ne "${#pipe_exempt[@]}" ]; then
+  bad "no file with pipefail pipes echo or printf into grep -q" "$exempted uses match the ${#pipe_exempt[@]} exempt entries"
+else
+  ok "no file with pipefail pipes echo or printf into grep -q"
 fi
 
 echo "bash-floor: done, $fail failed"
