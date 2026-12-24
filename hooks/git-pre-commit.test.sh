@@ -326,7 +326,7 @@ run_gate "$R" "$T/g3" FAKE_CODEX_TRANSCRIPT="$TR_ERR" FAKE_CODEX_EXIT=1 \
 
 # The skip is logged with a timestamp, reason and class — the count is the whole point.
 last="$(tail -n 1 "$GLOG" 2>/dev/null || echo MISSING)"
-printf '%s\n' "$last" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z[[:space:]]+error[[:space:]].*provider_failure$' \
+grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z[[:space:]]+error[[:space:]].*provider_failure$' <<<"$last" \
   && ok "skips are logged with reason and class" \
   || bad "skips are logged with reason and class" "got: $last"
 

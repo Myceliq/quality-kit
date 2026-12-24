@@ -117,9 +117,9 @@ commit_sum() { # $1=repo → tags the fixture commit `base`, then COMMITS an edi
     && [ -z "$(git -C "$1" status --porcelain --untracked-files=all)" ] \
     || { echo "FAIL fixture repo: the committed edit was not built"; exit 1; }
 }
-has()   { printf '%s\n' "$out" | grep -qF -- "$1"; }
+has()   { grep -qF -- "$1" <<<"$out"; }
 NOTE='validate:fast: could not read maxWorkers from vitest within 30 s, using 2'
-no_tc() { ! printf '%s\n' "$out" | grep -qi 'no tests collected'; }
+no_tc() { ! grep -qi 'no tests collected' <<<"$out"; }
 
 for p in "${PROFILES[@]}"; do
   FAST="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['validate:fast'])" "$DIR/package-scripts.$p.json")" \

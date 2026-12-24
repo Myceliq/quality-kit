@@ -107,7 +107,7 @@ fixture R 0
 fixture RF 1
 (cd "$RF" && echo x > code.ts)
 set +e; err=$( (cd "$RF" && echo '{}' | bash $H) 2>&1 >/dev/null ); rc=$?; set -e
-[ "$rc" = 2 ] && echo "$err" | grep -q "validate:fast FAILED" && ok "dirty+red blocks with exit 2" || bad "dirty+red blocks with exit 2" "rc=$rc err=$err"
+[ "$rc" = 2 ] && grep -q "validate:fast FAILED" <<<"$err" && ok "dirty+red blocks with exit 2" || bad "dirty+red blocks with exit 2" "rc=$rc err=$err"
 set +e; (cd "$RF" && printf '{"stop_hook_active": true}' | bash $H 2>/dev/null); rc=$?; set -e
 [ "$rc" = 0 ] && ok "stop_hook_active releases (no livelock)" || bad "stop_hook_active releases (no livelock)" "rc=$rc"
 
@@ -156,11 +156,11 @@ for config in '{' 'null' '[]' '42' '"scalar"' \
   '{"runner":"secret-marker"}' '{"runner":""}' '{"runner":" "}' '{"runner":"npm\n"}'; do
   case_no=$((case_no + 1))
   config_stop "$config" '{}'
-  [ "$rc" = 2 ] && [ ! -e "$C/runner-witness" ] && echo "$err" | grep -qi 'config' && ! echo "$err" | grep -q 'secret-marker' \
+  [ "$rc" = 2 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'config' <<<"$err" && ! grep -q 'secret-marker' <<<"$err" \
     && ok "invalid runner config blocks: case $case_no" || bad "invalid runner config blocks: case $case_no" "rc=$rc err=$err"
 done
 config_stop '' '{}' invalid-utf8
-[ "$rc" = 2 ] && [ ! -e "$C/runner-witness" ] && echo "$err" | grep -qi 'config' && ! echo "$err" | grep -q 'secret-marker' \
+[ "$rc" = 2 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'config' <<<"$err" && ! grep -q 'secret-marker' <<<"$err" \
   && ok 'invalid UTF-8 config loading blocks without leaking' || bad 'invalid UTF-8 config loading blocks without leaking' "rc=$rc err=$err"
 for config in '{}' '{"runner":"npm"}' '{"runner":"make"}'; do
   config_stop "$config" '{}'
@@ -170,14 +170,14 @@ for config in '{}' '{"runner":"npm"}' '{"runner":"make"}'; do
 done
 export RUNNER_EXIT=1
 config_stop '{"runner":"npm"}' '{}'
-[ "$rc" = 2 ] && [ -f "$C/runner-witness" ] && echo "$err" | grep -q 'validate:fast FAILED' \
+[ "$rc" = 2 ] && [ -f "$C/runner-witness" ] && grep -q 'validate:fast FAILED' <<<"$err" \
   && ok 'npm runner failure blocks' || bad 'npm runner failure blocks' "rc=$rc err=$err"
 config_stop '{"runner":"npm"}' '{"stop_hook_active":true}'
-[ "$rc" = 0 ] && [ -f "$C/runner-witness" ] && echo "$err" | grep -q 'releasing stop' \
+[ "$rc" = 0 ] && [ -f "$C/runner-witness" ] && grep -q 'releasing stop' <<<"$err" \
   && ok 'npm runner failure active-stop releases' || bad 'npm runner failure active-stop releases' "rc=$rc err=$err"
 unset RUNNER_EXIT
 config_stop '{"runner":"secret-marker"}' '{"stop_hook_active":true}'
-[ "$rc" = 0 ] && [ ! -e "$C/runner-witness" ] && echo "$err" | grep -qi 'releasing stop' && ! echo "$err" | grep -q 'secret-marker' \
+[ "$rc" = 0 ] && [ ! -e "$C/runner-witness" ] && grep -qi 'releasing stop' <<<"$err" && ! grep -q 'secret-marker' <<<"$err" \
   && ok 'invalid config active-stop releases explicitly' || bad 'invalid config active-stop releases explicitly' "rc=$rc err=$err"
 
 # Keep these pathname fixtures outside the legacy suite's cleanup directory for inspection.
@@ -307,7 +307,7 @@ git -C "$P" worktree add -q --detach "$T/wred"
 echo x > "$T/wred/code.ts"; echo x > "$OTHER/code.ts"
 stop_in() { set +e; err=$( (cd "$P" && printf '{"cwd":"%s"}' "$1" | bash $H) 2>&1 >/dev/null ); rc=$?; set -e; }
 stop_in "$T/wred"
-[ "$rc" = 2 ] && echo "$err" | grep -q "validate:fast FAILED" && [ -e "$T/wred/validate-ran" ] \
+[ "$rc" = 2 ] && grep -q "validate:fast FAILED" <<<"$err" && [ -e "$T/wred/validate-ran" ] \
   && ok "payload cwd in a linked worktree of the project still blocks when red" \
   || bad "payload cwd in a linked worktree of the project still blocks when red" "rc=$rc err=$err"
 stop_in "$OTHER"

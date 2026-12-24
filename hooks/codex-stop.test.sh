@@ -62,7 +62,7 @@ stop "$T/repo"
   || bad "a repository Codex does not trust is not run" "rc=$rc ran=$(ran "$T/repo" && echo yes || echo no)"
 trust trusted "$T/repo"
 stop "$T/repo"
-[ "$rc" = 2 ] && ran "$T/repo" && echo "$err" | grep -q "stand-in gate blocked" \
+[ "$rc" = 2 ] && ran "$T/repo" && grep -q "stand-in gate blocked" <<<"$err" \
   && ok "the same repository, trusted, is run and its exit 2 + stderr pass through" \
   || bad "the same repository, trusted, is run and its exit 2 + stderr pass through" "rc=$rc err=$err"
 grep -q "^cwd=$T/repo\$" "$T/repo/stop-ran" && grep -q '"stop_hook_active":false' "$T/repo/stop-ran" \
@@ -190,7 +190,7 @@ stop "$T/real"
   || bad "the real gate, repository untrusted: validate-fast never runs" "rc=$rc"
 trust trusted "$T/repo" "$T/real"
 stop "$T/real"
-[ "$rc" = 2 ] && [ -e "$T/real/validate-ran" ] && echo "$err" | grep -q "validate:fast FAILED" \
+[ "$rc" = 2 ] && [ -e "$T/real/validate-ran" ] && grep -q "validate:fast FAILED" <<<"$err" \
   && ok "the real gate, repository trusted: a red validate-fast blocks the turn" \
   || bad "the real gate, repository trusted: a red validate-fast blocks the turn" "rc=$rc err=$err"
 

@@ -48,7 +48,7 @@ assert all(isinstance(v,int) and v>0 for v in d.values()), d
   rc=0; out="$(bash "$BR" "$C" 2>/dev/null)" || rc=$?
   [ "$rc" = 4 ] && [ "$out" = "{}" ] && ok "malformed ruff config yields exit 4, not an empty success" || bad "malformed ruff config yields exit 4, not an empty success" "rc=$rc out=$out"
   err="$(bash "$BR" "$C" 2>&1 >/dev/null)" || true
-  echo "$err" | grep -q "baseline-rules.sh" && ok "malformed config names the failure on stderr" || bad "malformed config names the failure on stderr" "no guidance on stderr"
+  grep -q "baseline-rules.sh" <<<"$err" && ok "malformed config names the failure on stderr" || bad "malformed config names the failure on stderr" "no guidance on stderr"
 else
   echo "SKIP python baseline (no uvx available)"
 fi
@@ -63,7 +63,7 @@ printf '{"version":"0.2.0","profile":"nextjs","runner":"npm","pendingFlags":[],"
 rc=0; out="$(bash "$BR" "$E" 2>/dev/null)" || rc=$?
 [ "$rc" = 3 ] && [ "$out" = "{}" ] && ok "missing toolchain yields empty object, exit 3" || bad "missing toolchain yields empty object, exit 3" "rc=$rc out=$out"
 err="$(bash "$BR" "$E" 2>&1 >/dev/null)" || true  # exit 3 is expected here; only grepping its stderr
-echo "$err" | grep -q "baseline-rules.sh" && ok "missing toolchain names the follow-up command" || bad "missing toolchain names the follow-up command" "no guidance on stderr"
+grep -q "baseline-rules.sh" <<<"$err" && ok "missing toolchain names the follow-up command" || bad "missing toolchain names the follow-up command" "no guidance on stderr"
 
 # --- dirty-tree warning: stderr only, and only when the tree IS dirty ---
 # Callers parse stdout as JSON, so the warning must never land there; and a

@@ -28,7 +28,7 @@ EOF
 chmod +x "$T/bin/squawk"
 export SQ_LOG="$T/sq.log"
 run() { rc=0; out="$(SQUAWK_BIN="$T/bin/squawk" bash "$SC" "$@" 2>&1)" || rc=$?; }
-has() { printf '%s\n' "$out" | grep -qF -- "$1"; }
+has() { grep -qF -- "$1" <<<"$out"; }
 
 # --- tool guard -----------------------------------------------------------------------------
 rc=0; out="$(PATH=/usr/bin:/bin SQUAWK_BIN= bash "$SC" "$T/m/x.sql" 2>&1)" || rc=$?

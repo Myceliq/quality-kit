@@ -44,7 +44,7 @@ if [ -n "$leaked" ]; then
 else
   set +e; out=$(env PATH="$T/nojs" bash "$DIR/validate-fast.test.sh" 2>&1); rc=$?; set -e
   [ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = 'ALL PASS' ] \
-    && ! printf '%s\n' "$out" | grep -q '^SKIP' \
+    && ! grep -q '^SKIP' <<<"$out" \
     && ok "validate-fast suite runs without a JS toolchain" \
     || bad "validate-fast suite runs without a JS toolchain" "rc=$rc out=$out"
 fi
@@ -69,7 +69,7 @@ EOF
   then
     set +e; out=$(bash "$kit/ts/validate-fast.test.sh" 2>&1); rc=$?; set -e
     # The named FAIL, not just any: a broken copy (no stamp.sh, say) also fails, but not there.
-    [ "$rc" != 0 ] && printf '%s\n' "$out" | grep -q "^FAIL .*$3" \
+    [ "$rc" != 0 ] && grep -q "^FAIL .*$3" <<<"$out" \
       && ok "validate-fast suite goes red against $1" \
       || bad "validate-fast suite goes red against $1" "rc=$rc out=$out"
   else

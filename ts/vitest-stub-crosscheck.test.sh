@@ -67,11 +67,11 @@ fixture() { # $1=var → $1 := mk_fixture; a build failure stops the suite here
 }
 edit_sum() { printf 'export const two = 2;\n' >> "$1/src/sum.ts"; }
 classify() { # $1=combined output → zero-collection | tests-ran | nothing (unclassifiable never matches)
-  if printf '%s\n' "$1" | grep -qF 'No test files found, exiting with code 0'; then echo zero-collection
-  elif printf '%s\n' "$1" | grep -qF '.test.ts'; then echo tests-ran
+  if grep -qF 'No test files found, exiting with code 0' <<<"$1"; then echo zero-collection
+  elif grep -qF '.test.ts' <<<"$1"; then echo tests-ran
   # Real vitest 4.1.11's passing summary names no file (`Test Files  1 passed (1)`), while the
   # stub's canned output always does — so this arm only ever fires on the real side.
-  elif printf '%s\n' "$1" | grep -qE 'Test Files +[0-9]+ passed'; then echo tests-ran
+  elif grep -qE 'Test Files +[0-9]+ passed' <<<"$1"; then echo tests-ran
   fi
 }
 indent() { printf '%s\n' "$1" | sed 's/^/    | /'; }

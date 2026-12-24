@@ -17,7 +17,7 @@ PYR="$(fresh_py)"
 # empty collection, so a repo stamped with no tests is red on day one.
 R="$(fresh)"; rm "$R/smoke.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "ts repo with no test file caught" || bad "ts repo with no test file caught" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "ts repo with no test file caught" || bad "ts repo with no test file caught" "$out"
 
 # every filename vitest's default include collects must count, including the
 # .cjs/.mjs and .tsx/.jsx arms and files nested arbitrarily deep
@@ -34,7 +34,7 @@ for f in tests/helper.ts testing.ts a.test.txt a.tests.ts test.ts; do
   R="$(fresh)"; rm "$R/smoke.test.ts"
   mkdir -p "$(dirname "$R/$f")"; printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/$f"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest does not collect $f — not a test file" || bad "vitest does not collect $f — not a test file" "$out"
+  grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest does not collect $f — not a test file" || bad "vitest does not collect $f — not a test file" "$out"
 done
 
 # FIX (codex pre-commit, round 6): a matching FILENAME that declares no suite is
@@ -43,7 +43,7 @@ done
 # ts fixture above carries a real `it(...)` rather than a bare export.
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'export const a = 1;\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a matching file declaring no suite does not satisfy the gate" || bad "vitest: a matching file declaring no suite does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a matching file declaring no suite does not satisfy the gate" || bad "vitest: a matching file declaring no suite does not satisfy the gate" "$out"
 
 for decl in 'describe("s", () => {});' 'test("s", () => {});' 'it.each([1])("s", () => {});' 'test.skip("s", () => {});' 'bench("s", () => {});'; do
   R="$(fresh)"; rm "$R/smoke.test.ts"
@@ -55,10 +55,10 @@ done
 # suite either — a real and ordinary way to end up red on day one.
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'import { it } from "vitest";\n// it("smoke", () => {});\nexport const a = 1;\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a line-commented declaration is not a suite" || bad "vitest: a line-commented declaration is not a suite" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a line-commented declaration is not a suite" || bad "vitest: a line-commented declaration is not a suite" "$out"
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'import { it } from "vitest";\n/*\nit("smoke", () => {});\n*/\nexport const a = 1;\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a block-commented declaration is not a suite" || bad "vitest: a block-commented declaration is not a suite" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a block-commented declaration is not a suite" || bad "vitest: a block-commented declaration is not a suite" "$out"
 # ...and a real declaration below a comment is still found
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'import { it } from "vitest";\n// it("old", () => {});\nit("smoke", () => {});\n' > "$R/a.test.ts"
 run "$R" >/dev/null && ok "vitest: a live declaration below a commented one still counts" || bad "vitest: a live declaration below a commented one still counts" "$(run "$R" || true)"
@@ -68,7 +68,7 @@ run "$R" >/dev/null && ok "vitest: a live declaration below a commented one stil
 for src in 'const label = "it(";' "const label = 'describe(';" 'const label = `test(`;'; do
   R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'import { it, describe, test } from "vitest";\n%s\nexport const a = 1;\n' "$src" > "$R/a.test.ts"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: suite-like text in a string is not a suite ($src)" || bad "vitest: suite-like text in a string is not a suite ($src)" "$out"
+  grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: suite-like text in a string is not a suite ($src)" || bad "vitest: suite-like text in a string is not a suite ($src)" "$out"
 done
 # ...and a real declaration alongside such a string still counts
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'import { it } from "vitest";\nconst label = "it(";\nit(label, () => {});\n' > "$R/a.test.ts"
@@ -80,7 +80,7 @@ for imp in 'import type { it } from "vitest";' 'import { type it } from "vitest"
   R="$(fresh)"; rm "$R/smoke.test.ts"
   printf '%s\nit("smoke", () => {});\n' "$imp" > "$R/a.test.ts"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a type-only import does not bind ($imp)" || bad "vitest: a type-only import does not bind ($imp)" "$out"
+  grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a type-only import does not bind ($imp)" || bad "vitest: a type-only import does not bind ($imp)" "$out"
 done
 
 # Round 32 regression: ESM permits no whitespace at all around `from`. This
@@ -96,7 +96,7 @@ run "$R" >/dev/null && ok "vitest: a whitespace-free import still binds" || bad 
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'const hint = %s;\nit("smoke", () => {});\n' "'import { it } from \"vitest\"'" > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: an import quoted inside a string binds nothing" || bad "vitest: an import quoted inside a string binds nothing" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: an import quoted inside a string binds nothing" || bad "vitest: an import quoted inside a string binds nothing" "$out"
 
 # FIX (codex pre-commit, round 13): a COMMENTED-OUT import binds nothing, so the
 # bare call under it still throws. Imports are scanned with comments stripped
@@ -104,7 +104,7 @@ echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: an import quote
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf '// import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a commented-out import does not bind the bare call" || bad "vitest: a commented-out import does not bind the bare call" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a commented-out import does not bind the bare call" || bad "vitest: a commented-out import does not bind the bare call" "$out"
 
 # FIX (codex pre-commit, round 13): `as` may carry any whitespace, newlines
 # included — a literal " as " split would report drift on a suite that runs.
@@ -120,7 +120,7 @@ run "$R" >/dev/null && ok "vitest: a multi-line import alias counts" || bad "vit
 # validate, and it was what this gate's own suggested snippet used to recommend.
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'it("smoke", () => {});\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a bare global with no import is not a runnable suite" || bad "vitest: a bare global with no import is not a runnable suite" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a bare global with no import is not a runnable suite" || bad "vitest: a bare global with no import is not a runnable suite" "$out"
 # ...unless the repo turns globals on, in which case the bare form really runs
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'it("smoke", () => {});\n' > "$R/a.test.ts"
 printf 'export default { test: { globals: true, maxWorkers: 2 } };\n' > "$R/vitest.config.ts"
@@ -129,7 +129,7 @@ run "$R" >/dev/null && ok "vitest: globals:true makes the bare form count" || ba
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'it("smoke", () => {});\n' > "$R/a.test.ts"
 printf 'export default { test: { globals: false } };\n' > "$R/vitest.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: globals:false leaves the bare form uncounted" || bad "vitest: globals:false leaves the bare form uncounted" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: globals:false leaves the bare form uncounted" || bad "vitest: globals:false leaves the bare form uncounted" "$out"
 
 # FIX (codex pre-commit, round 9): vitest's API can be imported under a local
 # name. That file runs, so reporting drift on it would block a valid repo.
@@ -140,7 +140,7 @@ run "$R" >/dev/null && ok "vitest: an aliased declaration import counts" || bad 
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'import { expect as scenario } from "vitest";\nscenario("smoke");\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: an alias of a non-declaration API is not a suite" || bad "vitest: an alias of a non-declaration API is not a suite" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: an alias of a non-declaration API is not a suite" || bad "vitest: an alias of a non-declaration API is not a suite" "$out"
 
 # FIX (codex pre-commit, round 10): a namespace import is a valid, collected
 # suite too — and the leading [^.\w] that rejects `re.test(x)` would reject it,
@@ -155,7 +155,7 @@ run "$R" >/dev/null && ok "vitest: a namespace-qualified declaration counts" || 
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'import * as vitest from "vitest";\nimport * as helpers from "./helpers";\nhelpers.it("smoke", () => {});\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a qualified call on a non-vitest namespace is not a suite" || bad "vitest: a qualified call on a non-vitest namespace is not a suite" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a qualified call on a non-vitest namespace is not a suite" || bad "vitest: a qualified call on a non-vitest namespace is not a suite" "$out"
 
 # FIX (codex pre-commit, round 10): comments and strings must be recognised in
 # ONE string-aware pass. A "https://..." URL is an ordinary line in a test file,
@@ -175,7 +175,7 @@ run "$R" >/dev/null && ok "vitest: a quote inside a comment does not open a stri
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'import { test } from "vitest";\ntest.notARealModifier("x", () => {});\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: an unknown modifier is not a declaration" || bad "vitest: an unknown modifier is not a declaration" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: an unknown modifier is not a declaration" || bad "vitest: an unknown modifier is not a declaration" "$out"
 for mod in skip only todo concurrent fails sequential shuffle; do
   R="$(fresh)"; rm "$R/smoke.test.ts"
   printf 'import { test } from "vitest";\ntest.%s("x", () => {});\n' "$mod" > "$R/a.test.ts"
@@ -189,7 +189,7 @@ for mod in 'each([1])' 'for([1])' 'runIf(true)' 'skipIf(false)'; do
   R="$(fresh)"; rm "$R/smoke.test.ts"
   printf 'import { test } from "vitest";\ntest.%s;\n' "$mod" > "$R/a.test.ts"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest factory test.$mod alone registers nothing" || bad "vitest factory test.$mod alone registers nothing" "$out"
+  grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest factory test.$mod alone registers nothing" || bad "vitest factory test.$mod alone registers nothing" "$out"
   R="$(fresh)"; rm "$R/smoke.test.ts"
   printf 'import { test } from "vitest";\ntest.%s("x", () => {});\n' "$mod" > "$R/a.test.ts"
   run "$R" >/dev/null && ok "vitest factory test.$mod called counts" || bad "vitest factory test.$mod called counts" "$(run "$R" || true)"
@@ -204,7 +204,7 @@ run "$R" >/dev/null && ok "vitest: a tagged-template each counts" || bad "vitest
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'import { test } from "vitest";\ntest.each`\n  a | b\n`;\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a tagged-template each never called registers nothing" || bad "vitest: a tagged-template each never called registers nothing" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a tagged-template each never called registers nothing" || bad "vitest: a tagged-template each never called registers nothing" "$out"
 
 # ...multi-line each-tables are the ordinary shape and must still be found
 R="$(fresh)"; rm "$R/smoke.test.ts"
@@ -218,12 +218,12 @@ run "$R" >/dev/null && ok "vitest: a test.extend binding counts when called" || 
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'import { test } from "vitest";\nconst myTest = test.extend({});\nexport default myTest;\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a test.extend binding never called registers nothing" || bad "vitest: a test.extend binding never called registers nothing" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a test.extend binding never called registers nothing" || bad "vitest: a test.extend binding never called registers nothing" "$out"
 
 # a METHOD call that merely ends in .test( is not a declaration
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'import { test } from "vitest";\nexport const r = /x/;\nexport const b = r.test("x");\n' > "$R/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest: a regex .test() call is not a suite declaration" || bad "vitest: a regex .test() call is not a suite declaration" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest: a regex .test() call is not a suite declaration" || bad "vitest: a regex .test() call is not a suite declaration" "$out"
 
 # FIX (codex pre-commit, round 11): a repo that configures its runner's
 # collection away from the defaults gets an explicit hand-off, not a guess —
@@ -233,14 +233,14 @@ printf 'export default { test: { include: ["**/*.check.ts"], maxWorkers: 2 } };\
 printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/smoke.check.ts"
 out="$(run "$R" || true)"
 run "$R" >/dev/null && ok "a custom vitest include hands the check off instead of blocking" || bad "a custom vitest include hands the check off instead of blocking" "$out"
-echo "$out" | grep -q "note: vitest.config.ts declares its own test collection" && ok "the hand-off says so on stderr rather than passing silently" || bad "the hand-off says so on stderr rather than passing silently" "$out"
+grep -q "note: vitest.config.ts declares its own test collection" <<<"$out" && ok "the hand-off says so on stderr rather than passing silently" || bad "the hand-off says so on stderr rather than passing silently" "$out"
 
 # ...but an `include` that is NOT under a test block (optimizeDeps, say) says
 # nothing about collection and must not wave the check aside
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'export default { optimizeDeps: { include: ["react"] } };\n' > "$R/vite.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a non-test include does not wave the check aside" || bad "a non-test include does not wave the check aside" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a non-test include does not wave the check aside" || bad "a non-test include does not wave the check aside" "$out"
 
 # FIX (codex pre-commit, round 15): vite.config.* sorts BEFORE vitest.config.*,
 # so stopping at the first config found would miss the settings in the later one
@@ -250,7 +250,7 @@ printf 'export default { plugins: [] };\n' > "$R/vite.config.ts"
 printf 'export default { test: { include: ["**/*.check.ts"] } };\n' > "$R/vitest.config.ts"
 printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/smoke.check.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "note: vitest.config.ts declares its own test collection" && ok "the config scan looks past a vite.config with no test block" || bad "the config scan looks past a vite.config with no test block" "$out"
+grep -q "note: vitest.config.ts declares its own test collection" <<<"$out" && ok "the config scan looks past a vite.config with no test block" || bad "the config scan looks past a vite.config with no test block" "$out"
 
 # FIX (codex pre-commit, round 18): ...and past one that HAS a test block but
 # only sets globals — vitest uses the dedicated config, so its include must
@@ -260,7 +260,7 @@ printf 'export default { test: { globals: true } };\n' > "$R/vite.config.ts"
 printf 'export default { test: { include: ["**/*.check.ts"] } };\n' > "$R/vitest.config.ts"
 printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/smoke.check.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "note: vitest.config.ts declares its own test collection" && ok "the config scan looks past a globals-only test block" || bad "the config scan looks past a globals-only test block" "$out"
+grep -q "note: vitest.config.ts declares its own test collection" <<<"$out" && ok "the config scan looks past a globals-only test block" || bad "the config scan looks past a globals-only test block" "$out"
 
 # ...but globals is NOT unioned (FIX, codex pre-commit round 19): vitest gives
 # the dedicated config precedence rather than merging, and globals decides
@@ -270,7 +270,7 @@ printf 'export default { test: { globals: true, maxWorkers: 2 } };\n' > "$R/vite
 run "$R" >/dev/null && ok "globals:true in a lone vite.config counts" || bad "globals:true in a lone vite.config counts" "$(run "$R" || true)"
 printf 'export default { test: { environment: "node" } };\n' > "$R/vitest.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a dedicated vitest.config overrides vite.config's globals" || bad "a dedicated vitest.config overrides vite.config's globals" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a dedicated vitest.config overrides vite.config's globals" || bad "a dedicated vitest.config overrides vite.config's globals" "$out"
 
 # FIX (codex pre-commit, round 14): `exclude` and `dir` change collection just
 # as much as `include` — an exclude can drop the very file this scan found.
@@ -281,7 +281,7 @@ for key in 'exclude: ["**/*.test.ts"]' 'dir: "tests"' 'includeSource: ["src/**/*
   R="$(fresh)"   # smoke.test.ts kept: under these settings vitest may not collect it
   printf 'export default { test: { %s } };\n' "$key" > "$R/vitest.config.ts"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "note: vitest.config.ts declares its own test collection" && ok "a custom test.$key hands the check off" || bad "a custom test.$key hands the check off" "$out"
+  grep -q "note: vitest.config.ts declares its own test collection" <<<"$out" && ok "a custom test.$key hands the check off" || bad "a custom test.$key hands the check off" "$out"
 done
 
 # FIX (codex pre-commit, round 22): a JS object may QUOTE its keys, and the
@@ -293,7 +293,7 @@ for cfg in 'export default { test: { "include": ["**/*.check.ts"] } };' \
   R="$(fresh)"; rm "$R/smoke.test.ts"
   printf '%s\n' "$cfg" > "$R/vitest.config.ts"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "note: vitest.config.ts declares its own test collection" && ok "a quoted collection key hands the check off: $cfg" || bad "a quoted collection key hands the check off: $cfg" "$out"
+  grep -q "note: vitest.config.ts declares its own test collection" <<<"$out" && ok "a quoted collection key hands the check off: $cfg" || bad "a quoted collection key hands the check off: $cfg" "$out"
 done
 # ...and a quoted globals key binds the bare form
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'it("smoke", () => {});\n' > "$R/a.test.ts"
@@ -305,24 +305,24 @@ run "$R" >/dev/null && ok "a quoted globals key counts" || bad "a quoted globals
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'const metadata = { test: { include: [] } };\nexport default { plugins: [] };\n' > "$R/vitest.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a test block outside the exported config is not a config" || bad "a test block outside the exported config is not a config" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a test block outside the exported config is not a config" || bad "a test block outside the exported config is not a config" "$out"
 # ...and the ordinary defineConfig wrapper still reads as a literal
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'import { defineConfig } from "vitest/config";\nexport default defineConfig({ test: { include: ["**/*.check.ts"] } });\n' > "$R/vitest.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "note: vitest.config.ts declares its own test collection" && ok "export default defineConfig({...}) is read as a literal config" || bad "export default defineConfig({...}) is read as a literal config" "$out"
+grep -q "note: vitest.config.ts declares its own test collection" <<<"$out" && ok "export default defineConfig({...}) is read as a literal config" || bad "export default defineConfig({...}) is read as a literal config" "$out"
 # ...and a defineConfig with NO test key must stay a literal, not read as opaque:
 # unpeeled, the wrapper call would look like an identifier and hand off on
 # nothing (found by break-probe — the case above passes either way).
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'import { defineConfig } from "vitest/config";\nexport default defineConfig({ plugins: [] });\n' > "$R/vitest.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a defineConfig with no test key is still a literal config" || bad "a defineConfig with no test key is still a literal config" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a defineConfig with no test key is still a literal config" || bad "a defineConfig with no test key is still a literal config" "$out"
 # ...while exporting an IDENTIFIER is the indirect case: unevaluable, hand off
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'const config = { test: { include: ["**/*.check.ts"] } };\nexport default config;\n' > "$R/vitest.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "note: vitest.config.ts declares its own test collection" && ok "exporting an identifier hands the check off rather than blocking" || bad "exporting an identifier hands the check off rather than blocking" "$out"
+grep -q "note: vitest.config.ts declares its own test collection" <<<"$out" && ok "exporting an identifier hands the check off rather than blocking" || bad "exporting an identifier hands the check off rather than blocking" "$out"
 
 # FIX (codex pre-commit, round 30): only the filenames vitest ACTUALLY resolves
 # count as configs. A prefix match would take `vite.config.backup` for one —
@@ -331,14 +331,14 @@ for f in vite.config.backup vitest.config.txt vitest.config.ts.bak; do
   R="$(fresh)"; rm "$R/smoke.test.ts"
   printf 'export default { test: { include: ["**/*.check.ts"] } };\n' > "$R/$f"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "DRIFT.*no test file found" && ok "$f is not a vitest config" || bad "$f is not a vitest config" "$out"
+  grep -q "DRIFT.*no test file found" <<<"$out" && ok "$f is not a vitest config" || bad "$f is not a vitest config" "$out"
 done
 # ...and every extension vitest does resolve is honoured
 for f in vitest.config.mts vitest.config.cjs vite.config.js vitest.workspace.ts; do
   R="$(fresh)"; rm "$R/smoke.test.ts"
   printf 'export default { test: { include: ["**/*.check.ts"] } };\n' > "$R/$f"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "note: $f declares its own test collection" && ok "$f is a vitest config" || bad "$f is a vitest config" "$out"
+  grep -q "note: $f declares its own test collection" <<<"$out" && ok "$f is a vitest config" || bad "$f is a vitest config" "$out"
 done
 
 # FIX (codex pre-commit, round 26): a `test` config reached through an
@@ -352,13 +352,13 @@ export default { test };' \
   printf '%s\n' "$cfg" > "$R/vitest.config.ts"
   printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/smoke.check.ts"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "note: vitest.config.ts declares its own test collection" && ok "an indirect test config hands the check off" || bad "an indirect test config hands the check off" "$out"
+  grep -q "note: vitest.config.ts declares its own test collection" <<<"$out" && ok "an indirect test config hands the check off" || bad "an indirect test config hands the check off" "$out"
 done
 # ...but a config that never mentions `test` is not indirect, it is just a config
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'export default { plugins: [], optimizeDeps: { include: ["react"] } };\n' > "$R/vite.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a config with no test property is not indirect" || bad "a config with no test property is not indirect" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a config with no test property is not indirect" || bad "a config with no test property is not indirect" "$out"
 
 # FIX (codex pre-commit, round 24): keeping the strings also meant a `test: {`
 # sitting inside an ordinary string VALUE looked like a real config, handing the
@@ -367,7 +367,7 @@ echo "$out" | grep -q "DRIFT.*no test file found" && ok "a config with no test p
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'export default { label: "test: { include: [] }" };\n' > "$R/vitest.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a test block inside a string value is not a config" || bad "a test block inside a string value is not a config" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a test block inside a string value is not a config" || bad "a test block inside a string value is not a config" "$out"
 
 # ...and keeping the strings means the brace count must skip them: a `{` inside
 # a string value would otherwise over-extend the test block and pull an
@@ -375,7 +375,7 @@ echo "$out" | grep -q "DRIFT.*no test file found" && ok "a test block inside a s
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'export default { test: { name: "{" }, optimizeDeps: { include: ["react"] } };\n' > "$R/vite.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a brace inside a string does not over-extend the test block" || bad "a brace inside a string does not over-extend the test block" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a brace inside a string does not over-extend the test block" || bad "a brace inside a string does not over-extend the test block" "$out"
 
 # FIX (codex pre-commit, round 12): ...and neither does one that merely FOLLOWS
 # an empty test block. Searching everything after `test: {}` would find the
@@ -383,7 +383,7 @@ echo "$out" | grep -q "DRIFT.*no test file found" && ok "a brace inside a string
 R="$(fresh)"; rm "$R/smoke.test.ts"
 printf 'export default { test: {}, optimizeDeps: { include: ["react"] } };\n' > "$R/vite.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "an include after an empty test block does not wave the check aside" || bad "an include after an empty test block does not wave the check aside" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "an include after an empty test block does not wave the check aside" || bad "an include after an empty test block does not wave the check aside" "$out"
 
 # same hand-off on python, driven by pytest's own config keys
 printf '[tool.pytest.ini_options]\npython_files = ["check_*.py"]\n' > "$PYR/pyproject.toml"
@@ -392,16 +392,16 @@ run "$PYR" >/dev/null && ok "a custom pytest python_files hands the check off" |
 # ...and a pyproject with no collection keys does not
 printf '[tool.ruff]\nline-length = 100\n' > "$PYR/pyproject.toml"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a pyproject without collection keys does not wave the check aside" || bad "a pyproject without collection keys does not wave the check aside" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a pyproject without collection keys does not wave the check aside" || bad "a pyproject without collection keys does not wave the check aside" "$out"
 
 # FIX (codex pre-commit, round 15): the key must be in the file's OWN pytest
 # section and not commented out — otherwise the hand-off becomes a bypass.
 printf '[tool.ruff]\npython_files = ["check_*.py"]\n' > "$PYR/pyproject.toml"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a collection key in an unrelated section does not wave the check aside" || bad "a collection key in an unrelated section does not wave the check aside" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a collection key in an unrelated section does not wave the check aside" || bad "a collection key in an unrelated section does not wave the check aside" "$out"
 printf '[tool.pytest.ini_options]\n# python_files = ["check_*.py"]\n' > "$PYR/pyproject.toml"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a COMMENTED collection key does not wave the check aside" || bad "a COMMENTED collection key does not wave the check aside" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a COMMENTED collection key does not wave the check aside" || bad "a COMMENTED collection key does not wave the check aside" "$out"
 # ...and pytest.ini's own section name is honoured
 printf '[pytest]\ntestpaths = suites\n' > "$PYR/pytest.ini"
 run "$PYR" >/dev/null && ok "pytest.ini [pytest] testpaths hands the check off" || bad "pytest.ini [pytest] testpaths hands the check off" "$(run "$PYR" || true)"
@@ -434,7 +434,7 @@ for d in node_modules dist .quality-kit-src; do
   R="$(fresh)"; rm "$R/smoke.test.ts"
   mkdir -p "$R/$d"; printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/$d/a.test.ts"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "DRIFT.*no test file found" && ok "a test file only in $d does not satisfy the gate" || bad "a test file only in $d does not satisfy the gate" "$out"
+  grep -q "DRIFT.*no test file found" <<<"$out" && ok "a test file only in $d does not satisfy the gate" || bad "a test file only in $d does not satisfy the gate" "$out"
 done
 
 # python's validate chain has the same property — pytest exits 5 on an empty
@@ -442,10 +442,10 @@ done
 # own collection rules (test_*.py / *_test.py) rather than vitest's.
 rm "$PYR/test_smoke.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found.*pytest" && ok "python repo with no test file caught" || bad "python repo with no test file caught" "$out"
+grep -q "DRIFT.*no test file found.*pytest" <<<"$out" && ok "python repo with no test file caught" || bad "python repo with no test file caught" "$out"
 printf 'def smoke():\n    return True\n' > "$PYR/smoke.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "pytest does not collect smoke.py — not a test file" || bad "pytest does not collect smoke.py — not a test file" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "pytest does not collect smoke.py — not a test file" || bad "pytest does not collect smoke.py — not a test file" "$out"
 rm "$PYR/smoke.py"; printf 'def test_x():\n    assert True\n' > "$PYR/foo_test.py"
 run "$PYR" >/dev/null && ok "pytest collects foo_test.py — counts as a test file" || bad "pytest collects foo_test.py — counts as a test file" "$(run "$PYR" || true)"
 
@@ -457,7 +457,7 @@ run "$PYR" >/dev/null && ok "pytest collects foo_test.py — counts as a test fi
 # filename; the ts fixtures deliberately carry no test call.)
 rm "$PYR/foo_test.py"; printf 'HELPERS = 1\n\n\ndef make_fixture():\n    return HELPERS\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "pytest: a matching filename with no test item does not satisfy the gate" || bad "pytest: a matching filename with no test item does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "pytest: a matching filename with no test item does not satisfy the gate" || bad "pytest: a matching filename with no test item does not satisfy the gate" "$out"
 printf 'class TestThing:\n    def test_x(self):\n        assert True\n' > "$PYR/test_helpers.py"
 run "$PYR" >/dev/null && ok "pytest collects a class Test* — counts as a test file" || bad "pytest collects a class Test* — counts as a test file" "$(run "$PYR" || true)"
 
@@ -468,19 +468,19 @@ run "$PYR" >/dev/null && ok "pytest collects a class Test* — counts as a test 
 # pass this fixture.
 printf 'class TestHelpers:\n    pass\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "pytest: a Test* class with no test method does not satisfy the gate" || bad "pytest: a Test* class with no test method does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "pytest: a Test* class with no test method does not satisfy the gate" || bad "pytest: a Test* class with no test method does not satisfy the gate" "$out"
 
 # FIX (codex pre-commit, round 3): ...and the mirror case — a test* method on a
 # plain (non-Test*) class is not collected either. Only the ast knows the
 # difference; any regex over the file text gets one of these two wrong.
 printf 'class Helpers:\n    def test_x(self):\n        assert True\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "pytest: a test method on a non-Test class does not satisfy the gate" || bad "pytest: a test method on a non-Test class does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "pytest: a test method on a non-Test class does not satisfy the gate" || bad "pytest: a test method on a non-Test class does not satisfy the gate" "$out"
 
 # a nested def test_x inside a top-level function is not an item either
 printf 'def helper():\n    def test_x():\n        assert True\n    return test_x\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "pytest: a nested test function does not satisfy the gate" || bad "pytest: a nested test function does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "pytest: a nested test function does not satisfy the gate" || bad "pytest: a nested test function does not satisfy the gate" "$out"
 
 # a top-level async test IS an item (pytest plugins collect it; pytest's own
 # collector matches the name either way)
@@ -498,7 +498,7 @@ run "$PYR" >/dev/null && ok "pytest collects a bare-imported TestCase subclass" 
 # ...but the item requirement still holds: a TestCase subclass with no test method
 printf 'import unittest\n\n\nclass SmokeTest(unittest.TestCase):\n    pass\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a TestCase subclass with no test method does not satisfy the gate" || bad "a TestCase subclass with no test method does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a TestCase subclass with no test method does not satisfy the gate" || bad "a TestCase subclass with no test method does not satisfy the gate" "$out"
 
 # FIX (codex pre-commit, round 5): pytest REFUSES to collect a Test* class that
 # defines a constructor — it warns and collects nothing — so such a class is not
@@ -506,7 +506,7 @@ echo "$out" | grep -q "DRIFT.*no test file found" && ok "a TestCase subclass wit
 for ctor in __init__ __new__; do
   printf 'class TestSmoke:\n    def %s(self):\n        pass\n\n    def test_x(self):\n        assert True\n' "$ctor" > "$PYR/test_helpers.py"
   out="$(run "$PYR" || true)"
-  echo "$out" | grep -q "DRIFT.*no test file found" && ok "a Test* class with a $ctor does not satisfy the gate" || bad "a Test* class with a $ctor does not satisfy the gate" "$out"
+  grep -q "DRIFT.*no test file found" <<<"$out" && ok "a Test* class with a $ctor does not satisfy the gate" || bad "a Test* class with a $ctor does not satisfy the gate" "$out"
 done
 # ...but the constructor exclusion does NOT apply to unittest.TestCase subclasses:
 # TestCase defines its own __init__ and pytest collects them anyway
@@ -521,7 +521,7 @@ run "$PYR" >/dev/null && ok "pytest collects an indirect TestCase subclass" || b
 # ...but an unrelated same-module base chain is still not collectable
 printf 'class Base:\n    pass\n\n\nclass Smoke(Base):\n    def test_x(self):\n        assert True\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a non-TestCase base chain does not satisfy the gate" || bad "a non-TestCase base chain does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a non-TestCase base chain does not satisfy the gate" || bad "a non-TestCase base chain does not satisfy the gate" "$out"
 
 # FIX (codex pre-commit, round 7): pytest collects an INHERITED test_* method,
 # and equally refuses a class whose __init__ is inherited — so neither question
@@ -530,14 +530,14 @@ printf 'class Base:\n    def test_x(self):\n        assert True\n\n\nclass TestS
 run "$PYR" >/dev/null && ok "pytest collects a test method inherited from a same-module base" || bad "pytest collects a test method inherited from a same-module base" "$(run "$PYR" || true)"
 printf 'class Base:\n    def __init__(self):\n        pass\n\n\nclass TestSmoke(Base):\n    def test_x(self):\n        assert True\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a Test* class with an INHERITED constructor does not satisfy the gate" || bad "a Test* class with an INHERITED constructor does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a Test* class with an INHERITED constructor does not satisfy the gate" || bad "a Test* class with an INHERITED constructor does not satisfy the gate" "$out"
 
 # FIX (codex pre-commit, round 9): "TestCase" is resolved from the module's own
 # imports, not guessed from a name suffix — a local class merely NAMED
 # FauxTestCase is not a unittest.TestCase and pytest collects nothing from it.
 printf 'class FauxTestCase:\n    def test_x(self):\n        assert True\n\n\nclass Smoke(FauxTestCase):\n    pass\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a class merely NAMED *TestCase is not a unittest base" || bad "a class merely NAMED *TestCase is not a unittest base" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a class merely NAMED *TestCase is not a unittest base" || bad "a class merely NAMED *TestCase is not a unittest base" "$out"
 # ...and an aliased unittest import still resolves
 printf 'from unittest import TestCase as TC\n\n\nclass Smoke(TC):\n    def test_x(self):\n        assert True\n' > "$PYR/test_helpers.py"
 run "$PYR" >/dev/null && ok "an aliased unittest.TestCase import still resolves" || bad "an aliased unittest.TestCase import still resolves" "$(run "$PYR" || true)"
@@ -548,10 +548,10 @@ run "$PYR" >/dev/null && ok "an aliased unittest module import still resolves" |
 # pytest excludes it from collection, so it cannot be the repo's only test.
 printf 'import pytest\n\n\n@pytest.fixture\ndef test_client():\n    return 1\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a @pytest.fixture named test_* is not a test item" || bad "a @pytest.fixture named test_* is not a test item" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a @pytest.fixture named test_* is not a test item" || bad "a @pytest.fixture named test_* is not a test item" "$out"
 printf 'from pytest import fixture\n\n\n@fixture()\ndef test_client():\n    return 1\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a bare @fixture() named test_* is not a test item" || bad "a bare @fixture() named test_* is not a test item" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a bare @fixture() named test_* is not a test item" || bad "a bare @fixture() named test_* is not a test item" "$out"
 # ...but an ordinary decorator does not disqualify a real test
 printf 'import pytest\n\n\n@pytest.mark.parametrize("x", [1])\ndef test_x(x):\n    assert x\n' > "$PYR/test_helpers.py"
 run "$PYR" >/dev/null && ok "a @pytest.mark decorator does not disqualify a test" || bad "a @pytest.mark decorator does not disqualify a test" "$(run "$PYR" || true)"
@@ -560,15 +560,15 @@ run "$PYR" >/dev/null && ok "a @pytest.mark decorator does not disqualify a test
 # that one item, and pytest reads the attribute at collection time.
 printf 'def test_x():\n    assert True\n\n\ntest_x.__test__ = False\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a function opted out with test_x.__test__ = False is not an item" || bad "a function opted out with test_x.__test__ = False is not an item" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a function opted out with test_x.__test__ = False is not an item" || bad "a function opted out with test_x.__test__ = False is not an item" "$out"
 printf 'class TestSmoke:\n    def test_x(self):\n        assert True\n\n\nTestSmoke.__test__ = False\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a class opted out by attribute is not an item" || bad "a class opted out by attribute is not an item" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a class opted out by attribute is not an item" || bad "a class opted out by attribute is not an item" "$out"
 # FIX (codex pre-commit, round 32): the opt-out can sit in the CLASS body and
 # disable that class's only method.
 printf 'class TestSmoke:\n    def test_x(self):\n        assert True\n\n    test_x.__test__ = False\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a method opted out inside the class body is not an item" || bad "a method opted out inside the class body is not an item" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a method opted out inside the class body is not an item" || bad "a method opted out inside the class body is not an item" "$out"
 # ...and __test__ = True by attribute still collects
 printf 'def test_x():\n    assert True\n\n\ntest_x.__test__ = True\n' > "$PYR/test_helpers.py"
 run "$PYR" >/dev/null && ok "an attribute __test__ = True still collects" || bad "an attribute __test__ = True still collects" "$(run "$PYR" || true)"
@@ -582,25 +582,25 @@ run "$PYR" >/dev/null && ok "an attribute __test__ = True still collects" || bad
 printf 'from helpers import Base\n\n\nclass TestSmoke(Base):\n    pass\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
 run "$PYR" >/dev/null && ok "a Test* class over an imported base does not block" || bad "a Test* class over an imported base does not block" "$out"
-echo "$out" | grep -q "note: test_helpers.py declares a test class over a base imported" && ok "...and hands off by name rather than counting as a suite" || bad "...and hands off by name rather than counting as a suite" "$out"
+grep -q "note: test_helpers.py declares a test class over a base imported" <<<"$out" && ok "...and hands off by name rather than counting as a suite" || bad "...and hands off by name rather than counting as a suite" "$out"
 # ...but a base this module CAN see is judged on its real contents
 printf 'class Base:\n    pass\n\n\nclass TestSmoke(Base):\n    pass\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a Test* class over an empty same-module base does not count" || bad "a Test* class over an empty same-module base does not count" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a Test* class over an empty same-module base does not count" || bad "a Test* class over an empty same-module base does not count" "$out"
 # ...and an imported base does not rescue a class pytest would not collect anyway
 printf 'from helpers import Base\n\n\nclass Smoke(Base):\n    pass\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "an imported base does not make a non-Test* class collectable" || bad "an imported base does not make a non-Test* class collectable" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "an imported base does not make a non-Test* class collectable" || bad "an imported base does not make a non-Test* class collectable" "$out"
 
 # FIX (codex pre-commit, round 19): `__test__ = False` is pytest's own opt-out —
 # it collects nothing from that module or class, however many test_* names it
 # carries, so such a file is not proof of a suite.
 printf '__test__ = False\n\n\ndef test_x():\n    assert True\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a module opted out with __test__ = False is not a test file" || bad "a module opted out with __test__ = False is not a test file" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a module opted out with __test__ = False is not a test file" || bad "a module opted out with __test__ = False is not a test file" "$out"
 printf 'class TestSmoke:\n    __test__ = False\n\n    def test_x(self):\n        assert True\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a class opted out with __test__ = False is not a test item" || bad "a class opted out with __test__ = False is not a test item" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a class opted out with __test__ = False is not a test item" || bad "a class opted out with __test__ = False is not a test item" "$out"
 # ...and __test__ = True (or absent) still collects
 printf '__test__ = True\n\n\ndef test_x():\n    assert True\n' > "$PYR/test_helpers.py"
 run "$PYR" >/dev/null && ok "__test__ = True still collects" || bad "__test__ = True still collects" "$(run "$PYR" || true)"
@@ -623,13 +623,13 @@ ROWS
 # ...and a dotted base that has nothing to do with unittest is still not one
 printf 'import helpers\n\n\nclass Smoke(helpers.TestCase):\n    def test_x(self):\n        assert True\n' > "$PYR/test_helpers.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "a dotted non-unittest TestCase base is not a unittest base" || bad "a dotted non-unittest TestCase base is not a unittest base" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "a dotted non-unittest TestCase base is not a unittest base" || bad "a dotted non-unittest TestCase base is not a unittest base" "$out"
 
 # FIX (codex pre-commit, round 6): {arch} is also in pytest's norecursedirs
 rm "$PYR/test_helpers.py"; mkdir -p "$PYR/{arch}"
 printf 'def test_smoke():\n    assert True\n' > "$PYR/{arch}/test_smoke.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "pytest does not recurse into {arch} — does not satisfy the gate" || bad "pytest does not recurse into {arch} — does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "pytest does not recurse into {arch} — does not satisfy the gate" || bad "pytest does not recurse into {arch} — does not satisfy the gate" "$out"
 rm -rf "$PYR/{arch}"
 
 # FIX (codex pre-commit, round 4): `*.egg` is a GLOB in pytest's norecursedirs,
@@ -638,7 +638,7 @@ rm -rf "$PYR/{arch}"
 mkdir -p "$PYR/vendor.egg"
 printf 'def test_smoke():\n    assert True\n' > "$PYR/vendor.egg/test_smoke.py"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "pytest does not recurse into *.egg — does not satisfy the gate" || bad "pytest does not recurse into *.egg — does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "pytest does not recurse into *.egg — does not satisfy the gate" || bad "pytest does not recurse into *.egg — does not satisfy the gate" "$out"
 rm -rf "$PYR/vendor.egg"
 
 # ...and .egg is a pytest rule only: vitest happily collects under vendor.egg/
@@ -651,7 +651,7 @@ run "$R" >/dev/null && ok "the *.egg exclusion does not leak onto the ts profile
 # assertion here: a regression hangs rather than fails.
 ln -s /dev/zero "$PYR/test_helpers.py"
 out="$(timeout 30 env KIT_DIR="$KITROOT" bash "$CD" "$PYR" 2>&1 || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "pytest: a symlink to a special file is not read and does not satisfy the gate" || bad "pytest: a symlink to a special file is not read and does not satisfy the gate" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "pytest: a symlink to a special file is not read and does not satisfy the gate" || bad "pytest: a symlink to a special file is not read and does not satisfy the gate" "$out"
 rm "$PYR/test_helpers.py"
 
 # FIX (codex pre-commit): `cypress` is one of VITEST's default exclusions, not
@@ -665,7 +665,7 @@ rm -rf "$PYR/cypress"
 # ...while a ts repo keeps it: cypress IS a vitest default exclusion
 R="$(fresh)"; rm "$R/smoke.test.ts"; mkdir -p "$R/cypress"; printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/cypress/a.test.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest excludes cypress on the ts profile" || bad "vitest excludes cypress on the ts profile" "$out"
+grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest excludes cypress on the ts profile" || bad "vitest excludes cypress on the ts profile" "$out"
 
 # FIX (codex pre-commit, round 2): vitest's default exclude has a FILE-level arm
 # too — **/{karma,rollup,webpack,…}.config.* — so a candidate excluded by name
@@ -673,7 +673,7 @@ echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest excludes cypress
 for f in webpack.config.test.ts vitest.config.spec.ts prettier.config.test.mts; do
   R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/$f"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "DRIFT.*no test file found" && ok "vitest excludes $f by name — does not satisfy the gate" || bad "vitest excludes $f by name — does not satisfy the gate" "$out"
+  grep -q "DRIFT.*no test file found" <<<"$out" && ok "vitest excludes $f by name — does not satisfy the gate" || bad "vitest excludes $f by name — does not satisfy the gate" "$out"
 done
 # ...but only that exact prefix set: my.config.test.ts is NOT excluded
 R="$(fresh)"; rm "$R/smoke.test.ts"; printf 'import { it } from "vitest";\nit("smoke", () => {});\n' > "$R/my.config.test.ts"

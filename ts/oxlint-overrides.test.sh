@@ -101,7 +101,7 @@ cp "$KITROOT/ts/oxlint-react-rules.mjs" "$W/"
 for p in node nextjs vite; do
   cp "$KITROOT/ts/oxlint.config.$p.ts" "$W/oxlint.config.ts"
   rc=0; out="$(cd "$W" && "$OXLINT" -f json probe.ts 2>&1)" || rc=$?
-  [ "$rc" != 0 ] && echo "$out" | grep -q "Failed to load config" && echo "$out" | grep -q "is not valid JSON" \
+  [ "$rc" != 0 ] && grep -q "Failed to load config" <<<"$out" && grep -q "is not valid JSON" <<<"$out" \
     && ok "corrupt .quality-kit.json is a config-load error ($p)" || bad "corrupt .quality-kit.json is a config-load error ($p)" "rc=$rc $out"
 done
 

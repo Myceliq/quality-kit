@@ -294,9 +294,9 @@ grep -q "^gh pr create" "$CASE_LOG" \
 pr_create_line="$(grep "^gh pr create" "$CASE_LOG" || true)"
 # Mutation target: drop --draft from bump-pin.sh's PR-open call and this
 # goes red — a ready bump PR is squash-merged unreviewed by a merge sweep.
-echo "$pr_create_line" | grep -q -- " --draft" \
+grep -q -- " --draft" <<<"$pr_create_line" \
   && ok "PR opened as a draft" || bad "PR opened as a draft" "$pr_create_line"
-echo "$pr_create_line" | grep -q "9\.9\.8" && echo "$pr_create_line" | grep -q "9\.9\.9" \
+grep -q "9\.9\.8" <<<"$pr_create_line" && grep -q "9\.9\.9" <<<"$pr_create_line" \
   && ok "PR body names both versions" || bad "PR body names both versions" "$pr_create_line"
 "$REAL_GIT" -C "$CASE_CONSUMER_BARE" show-ref --verify --quiet refs/heads/quality-kit/bump-9.9.9 \
   && ok "the bump branch actually landed on the remote" || bad "the bump branch actually landed on the remote" "not found"
@@ -337,9 +337,9 @@ done
 [ -z "$(bumped .stamp-marker)" ] \
   && ok "py-pin: the consumer itself is not stamped" || bad "py-pin: the consumer itself is not stamped" "marker present"
 pr_create_line="$(grep "^gh pr create" "$CASE_LOG" || true)"
-echo "$pr_create_line" | grep -q -- " --draft" \
+grep -q -- " --draft" <<<"$pr_create_line" \
   && ok "py-pin: PR opened as a draft" || bad "py-pin: PR opened as a draft" "$pr_create_line"
-echo "$pr_create_line" | grep -q "$KIT_TAG_SHA" \
+grep -q "$KIT_TAG_SHA" <<<"$pr_create_line" \
   && ok "py-pin: PR body names the pinned sha" || bad "py-pin: PR body names the pinned sha" "$pr_create_line"
 
 # --- refused: the tag's VERSION disagrees with the tag -----------------------
