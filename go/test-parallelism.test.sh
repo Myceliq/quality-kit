@@ -43,8 +43,8 @@ output="$(unset GO_TEST_P; make -s -n -f "$ROOT/go/Makefile.quality" test-unit G
 [ "$output" = 'go test -race -shuffle=on -p 8 ./...' ] || { echo "GO_TEST_P=8 on the command line was not accepted: $output" >&2; exit 1; }
 
 # One real run, in a module whose one test fails: with GO_TEST_P=4, test-unit runs that test and
-# fails. The armed control is the same module under a Makefile.quality with the check cut out:
-# there `4 -run=^_` runs no test and passes, which is what the check stops.
+# fails. The armed control is the command `4 -run=^_` would have spliced together, run directly: Go
+# selects no test and passes, which is what the refusal stops.
 # shellcheck source=go/PINS
 . "$ROOT/go/PINS"
 bad() { echo "FAIL $1: $2" >&2; exit 1; }
@@ -61,17 +61,14 @@ mkdir -p "$M"
 printf 'module example.com/fx\n\ngo %s\n' "$GO_VERSION" >"$M/go.mod"
 printf 'package fx\n\nimport "testing"\n\nfunc TestFails(t *testing.T) { t.Fatal("the failing test ran") }\n' >"$M/fx_test.go"
 cp "$ROOT/go/Makefile.quality" "$M/Makefile"
-awk '/^ifneq \(x\$\(words \$\(value GO_TEST_P\)\)/ { skip = 1 } !skip { print } skip && /^endif$/ { skip = 0 }' \
-  "$ROOT/go/Makefile.quality" >"$M/Unchecked.mk"
-! grep -q 'GO_TEST_P must be' "$M/Unchecked.mk" || { echo "could not cut the check out for the control" >&2; exit 1; }
 
 rc=0; out="$(cd "$M" && GO_TEST_P=4 make -s test-unit 2>&1)" || rc=$?
 [ "$rc" != 0 ] && [[ "$out" == *'the failing test ran'* ]] \
   || { echo "GO_TEST_P=4: test-unit did not fail on the failing test: exit $rc: $out" >&2; exit 1; }
 
-rc=0; out="$(cd "$M" && GO_TEST_P='4 -run=^_' make -s -f Unchecked.mk test-unit 2>&1)" || rc=$?
-[ "$rc" = 0 ] && [[ "$out" != *'the failing test ran'* ]] \
-  || { echo "control: without the check, GO_TEST_P='4 -run=^_' did not pass: exit $rc: $out" >&2; exit 1; }
+rc=0; out="$(cd "$M" && go test -race -shuffle=on -p 4 -run=^_ ./... 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *'[no tests to run]'* ]] && [[ "$out" != *'the failing test ran'* ]] \
+  || { echo "control: go test -race -shuffle=on -p 4 -run=^_ ./... did not pass with no tests run: exit $rc: $out" >&2; exit 1; }
 
 rc=0; out="$(cd "$M" && GO_TEST_P='4 -run=^_' make -s test-unit 2>&1)" || rc=$?
 [ "$rc" != 0 ] && [[ "$out" == *'GO_TEST_P must be one positive integer'* ]] \
