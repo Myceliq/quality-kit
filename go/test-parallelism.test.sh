@@ -28,6 +28,7 @@ refused() {
 }
 for value in '4 -run=^_' '' ' ' 0 04 -1 4x '4;true'; do refused env "$value"; done
 refused cmdline '4 -run=^_'
+refused cmdline ''
 
 # The raw value is checked, so a $(shell ...) in it is reported and never run.
 TMP="$(mktemp -d)"
