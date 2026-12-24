@@ -355,7 +355,8 @@ const exportedValues = (node, names) => {
 // name is a hook if any binding or assignment of it in the file may be one, or if it is the
 // global one there, so another meaning elsewhere never hides a call. The lookup by name stays beside it, so it can only add reports.
 // ponytail: one file, and values that pass through a call, an object literal or an array
-// are not followed, and a member only from `Name.key = value`; that needs a program-wide data-flow analysis, not a lint rule.
+// are not followed, and a member only from `Name.key = value`; more needs a program-wide
+// data-flow analysis, not a lint rule.
 const onReact = (context, check) => {
   const bindings = [];
   const uses = [];
