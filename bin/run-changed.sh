@@ -44,4 +44,10 @@ if [ "${#files[@]}" -eq 0 ]; then
   echo "$script: no changed TS/JS files — skipping"
   exit 0
 fi
-npm run "$script" -- "$@" "${files[@]}"
+npm run "$script" -- "$@" "${files[@]}"; rc=$?
+[ "$rc" = 0 ] || exit "$rc"
+# validate:fast tells both tools to accept a list with no file of theirs in it: one their own
+# config excludes (#164, #167). They would accept a file that went away meanwhile just the same.
+for p in "${files[@]}"; do
+  [ -f "$p" ] || { echo "run-changed: $p went away while $script ran, so it may not have been checked — run it again" >&2; exit 1; }
+done

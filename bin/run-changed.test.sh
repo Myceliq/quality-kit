@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What: behavior tests for run-changed.sh, against fixture repos and a PATH stand-in for npm that
-#       records each invocation's argument vector. Where: quality-kit/bin.
+#       records each invocation's argument vector, and can remove a file as it runs.
+#       Where: quality-kit/bin.
 # Why:  validate:fast format-checks and lints through this runner (#154); a wrong changed list is
 #       either a silently skipped gate or the whole-repo run it exists to avoid. Stand-in, not
 #       npm: the suite runs (and can never SKIP) on a box with no node.
@@ -18,6 +19,7 @@ mkdir -p "$T/bin"
 cat >"$T/bin/npm" <<'EOF'
 #!/usr/bin/env bash
 printf '[%s]' "$@" >> "$NPM_LOG"; echo >> "$NPM_LOG"
+[ -z "${FAKE_NPM_REMOVES:-}" ] || rm "$FAKE_NPM_REMOVES"
 exit "${FAKE_NPM_RC:-0}"
 EOF
 chmod +x "$T/bin/npm"
@@ -96,6 +98,17 @@ fixture R; edit_sum "$R"; : > "$T/empty"; RUN_ENV=(QK_STAGED_FILES="$T/empty"); 
 
 fixture R; edit_sum "$R"; RUN_ENV=(FAKE_NPM_RC=1); run "$R" lint --quiet
 [ "$rc" = 1 ] && ok "npm failure is the script's failure" || bad "npm failure is the script's failure" "rc=$rc npm=$(log)"
+
+for f in src/sum.ts src/extra.ts; do
+  fixture R; edit_sum "$R"; printf 'export const x = 1;\n' > "$R/src/extra.ts"
+  RUN_ENV=(FAKE_NPM_REMOVES="$f"); run "$R" format:check --no-error-on-unmatched-pattern
+  [ "$rc" = 1 ] && grep -qF "run-changed: $f went away while format:check ran" <<<"$err" \
+    && ok "a file that goes away during the check fails it ($f)" \
+    || bad "a file that goes away during the check fails it ($f)" "rc=$rc err=$err npm=$(log)"
+done
+
+fixture R; edit_sum "$R"; RUN_ENV=(FAKE_NPM_REMOVES=src/sum.ts FAKE_NPM_RC=3); run "$R" lint --quiet
+[ "$rc" = 3 ] && ok "npm's own failure is kept when a file goes away" || bad "npm's own failure is kept when a file goes away" "rc=$rc err=$err"
 
 fixture R; run "$R"
 [ "$rc" = 64 ] && grep -qF 'usage: run-changed.sh <npm-script> [arg...]' <<<"$err" && [ ! -s "$NPM_LOG" ] \
