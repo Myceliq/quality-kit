@@ -982,7 +982,9 @@ steps in a script or a second makefile run with `make -f <file>`.
 
 - `format` runs gofumpt then goimports. `format-check` fails, listing the files.
 - `lint` runs golangci-lint with `--config .golangci.yml`. `vuln` runs govulncheck.
-- `test-unit` runs `go test -race -shuffle=on -p $(GO_TEST_P) ./...`; `GO_TEST_P` defaults to 4 and can be overridden.
+- `test-unit` runs `go test -race -shuffle=on -p $(GO_TEST_P) ./...`; `GO_TEST_P` defaults to 4 and can be overridden
+  with one positive decimal integer with no leading zero. Any other value stops make before a
+  recipe runs, since it could reach `go test` as extra flags (`4 -run=^_` runs no test).
 - `fuzz` runs each `Fuzz` target for `FUZZTIME` (default 30s), one at a time. A
   module with no fuzz target passes.
 - `validate` is `format-check lint vuln test-unit`; `validate-fast` swaps `vuln`
