@@ -12,8 +12,9 @@ output="$(GO_TEST_P=8 make -s -n -f "$ROOT/go/Makefile.quality" test-unit)"
 [ "$output" = 'go test -race -shuffle=on -p 8 ./...' ] || { echo "unexpected overridden test-unit command: $output" >&2; exit 1; }
 
 # test-unit refuses a GO_TEST_P that is not one positive integer, before any recipe runs (#224):
-# spliced into `go test`, `4 -run=^_` would run no test. The accepted values above and below are the
-# armed control, so the refusal is not of every override.
+# spliced into `go test`, `4 -run=^_` would run no test, and a trailing newline would split the
+# recipe and leave ./... out. The accepted values above and below are the armed control, so the
+# refusal is not of every override.
 refused() {
   local where="$1" value="$2" rc=0 out
   if [ "$where" = env ]; then
@@ -21,14 +22,14 @@ refused() {
   else
     out="$(unset GO_TEST_P; make -s -n -f "$ROOT/go/Makefile.quality" test-unit "GO_TEST_P=$value" 2>&1)" || rc=$?
   fi
+  # A pattern match, not grep: a value with a newline would be several grep patterns, any one enough.
   [ "$rc" != 0 ] \
-    && grep -qF "GO_TEST_P must be one positive integer with no leading zero, the go test -p count; got '$value'" <<<"$out" \
-    && ! grep -q 'go test -race' <<<"$out" \
-    || { echo "GO_TEST_P='$value' ($where) was not refused: exit $rc: $out" >&2; exit 1; }
+    && [[ "$out" == *"GO_TEST_P must be one positive integer with no leading zero, the go test -p count; got '$value'"* ]] \
+    && [[ "$out" != *'go test -race'* ]] \
+    || { printf 'GO_TEST_P=%q (%s) was not refused: exit %s: %s\n' "$value" "$where" "$rc" "$out" >&2; exit 1; }
 }
-for value in '4 -run=^_' '' ' ' 0 04 -1 4x '4;true'; do refused env "$value"; done
-refused cmdline '4 -run=^_'
-refused cmdline ''
+for value in '4 -run=^_' '' ' ' 0 04 -1 4x '4;true' $'4\n' $'\n4' '4 ' ' 4' $'4\t'; do refused env "$value"; done
+for value in '4 -run=^_' '' '4 '; do refused cmdline "$value"; done
 
 # The raw value is checked, so a $(shell ...) in it is reported and never run.
 TMP="$(mktemp -d)"
@@ -40,3 +41,38 @@ output="$(GO_TEST_P=4 make -s -n -f "$ROOT/go/Makefile.quality" test-unit)"
 [ "$output" = 'go test -race -shuffle=on -p 4 ./...' ] || { echo "GO_TEST_P=4 was not accepted: $output" >&2; exit 1; }
 output="$(unset GO_TEST_P; make -s -n -f "$ROOT/go/Makefile.quality" test-unit GO_TEST_P=8)"
 [ "$output" = 'go test -race -shuffle=on -p 8 ./...' ] || { echo "GO_TEST_P=8 on the command line was not accepted: $output" >&2; exit 1; }
+
+# One real run, in a module whose one test fails: with GO_TEST_P=4, test-unit runs that test and
+# fails. The armed control is the same module under a Makefile.quality with the check cut out:
+# there `4 -run=^_` runs no test and passes, which is what the check stops.
+# shellcheck source=go/PINS
+. "$ROOT/go/PINS"
+bad() { echo "FAIL $1: $2" >&2; exit 1; }
+# shellcheck source=go/toolchain-test.sh
+. "$ROOT/go/toolchain-test.sh"
+missing="$(go_missing go)"
+if [ -n "$missing" ]; then
+  go_unavailable "test-unit runs a failing test" "$missing"
+  exit 0
+fi
+export GOTOOLCHAIN=local
+M="$TMP/mod"
+mkdir -p "$M"
+printf 'module example.com/fx\n\ngo %s\n' "$GO_VERSION" >"$M/go.mod"
+printf 'package fx\n\nimport "testing"\n\nfunc TestFails(t *testing.T) { t.Fatal("the failing test ran") }\n' >"$M/fx_test.go"
+cp "$ROOT/go/Makefile.quality" "$M/Makefile"
+awk '/^ifneq \(x\$\(words \$\(value GO_TEST_P\)\)/ { skip = 1 } !skip { print } skip && /^endif$/ { skip = 0 }' \
+  "$ROOT/go/Makefile.quality" >"$M/Unchecked.mk"
+! grep -q 'GO_TEST_P must be' "$M/Unchecked.mk" || { echo "could not cut the check out for the control" >&2; exit 1; }
+
+rc=0; out="$(cd "$M" && GO_TEST_P=4 make -s test-unit 2>&1)" || rc=$?
+[ "$rc" != 0 ] && [[ "$out" == *'the failing test ran'* ]] \
+  || { echo "GO_TEST_P=4: test-unit did not fail on the failing test: exit $rc: $out" >&2; exit 1; }
+
+rc=0; out="$(cd "$M" && GO_TEST_P='4 -run=^_' make -s -f Unchecked.mk test-unit 2>&1)" || rc=$?
+[ "$rc" = 0 ] && [[ "$out" != *'the failing test ran'* ]] \
+  || { echo "control: without the check, GO_TEST_P='4 -run=^_' did not pass: exit $rc: $out" >&2; exit 1; }
+
+rc=0; out="$(cd "$M" && GO_TEST_P='4 -run=^_' make -s test-unit 2>&1)" || rc=$?
+[ "$rc" != 0 ] && [[ "$out" == *'GO_TEST_P must be one positive integer'* ]] \
+  || { echo "GO_TEST_P='4 -run=^_': the real run was not refused: exit $rc: $out" >&2; exit 1; }

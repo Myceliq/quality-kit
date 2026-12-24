@@ -5,9 +5,11 @@ FUZZTIME ?= 30s
 GO_TEST_P ?= 4
 # test-unit splices GO_TEST_P into `go test`, so anything but one positive integer (no leading zero)
 # can carry a flag: `4 -run=^_` runs no test and passes (#224). Checked here, before any recipe
-# runs, on the raw value ($(value), so a `$(shell ...)` in it is reported, never run).
+# runs, on the raw value ($(value), so a `$(shell ...)` in it is reported, never run). Nothing is
+# stripped and the x's keep the edges, so a space, tab or newline around the digits is refused too:
+# a newline would split the recipe and leave ./... out of `go test`.
 go_test_p_rest := $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(value GO_TEST_P)))))))))))
-ifneq ($(words $(value GO_TEST_P))$(strip $(go_test_p_rest))$(filter 0%,$(value GO_TEST_P)),1)
+ifneq (x$(words $(value GO_TEST_P))$(go_test_p_rest)$(filter 0%,$(value GO_TEST_P))x,x1x)
 $(error GO_TEST_P must be one positive integer with no leading zero, the go test -p count; got '$(value GO_TEST_P)')
 endif
 
