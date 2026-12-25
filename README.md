@@ -877,8 +877,9 @@ as the python profile; nothing runs it for you. Of the protections below, only
 `make lint`'s `--config .golangci.yml` holds without that wiring.
 
 **Every linter is on.** `.golangci.yml` is golangci-lint v2 with `default: all`
-and govet `enable-all` (fieldalignment included; reorder structs by hand, its
-auto-fix drops comments). Exactly three linters are disabled, by operator ruling:
+and govet `enable-all` bar `fieldalignment`, a memory-layout lint whose fix
+reorders struct fields without touching positional literals, so it breaks them or
+swaps same-typed values (#223). Exactly three linters are disabled, by operator ruling:
 `exhaustruct`, `wsl` and `gomodguard`, each deprecated and each superseded by a
 successor (`exhaustruct_v5`, `wsl_v5`, `gomodguard_v2`) that is on. Complexity and
 length limits stay at each linter's own default; the kit sets no number.
