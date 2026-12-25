@@ -32,7 +32,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.py' bash "$LB" "$R")" || { bad "python docstring free" "$out"; }
 # code-only lines: def f():  return 1  -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "python docstring free" || bad "python docstring free" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "python docstring free" || bad "python docstring free" "$out"
 
 # --- shell heredoc body is counted, including a '#' inside it ---
 R="$(mkrepo)"
@@ -45,7 +45,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.sh' bash "$LB" "$R")"
 # cat <<END / # not a comment / blank / END -> 4 counted lines
-echo "$out" | grep -q "^4 tracked source lines" && ok "heredoc body counted" || bad "heredoc body counted" "$out"
+grep -q "^4 tracked source lines" <<<"$out" && ok "heredoc body counted" || bad "heredoc body counted" "$out"
 
 # --- ts template literal with // inside is counted, not treated as comment ---
 R="$(mkrepo)"
@@ -53,7 +53,7 @@ printf 'const s = `has // inside`;\n// a real comment\nconst n = 1;\n' > "$R/c.t
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # line1 + line3 counted, line2 (real //) skipped -> 2
-echo "$out" | grep -q "^2 tracked source lines" && ok "ts template literal // counted" || bad "ts template literal // counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "ts template literal // counted" || bad "ts template literal // counted" "$out"
 
 # --- ts block comment header is free ---
 R="$(mkrepo)"
@@ -69,7 +69,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # header is 5 lines of comment, 1 blank line, export const x = 1 is 1 line -> 1 counted line
-echo "$out" | grep -q "^1 tracked source lines" && ok "ts header block comment free" || bad "ts header block comment free" "$out"
+grep -q "^1 tracked source lines" <<<"$out" && ok "ts header block comment free" || bad "ts header block comment free" "$out"
 
 # --- ts single-line block comment is free ---
 R="$(mkrepo)"
@@ -82,7 +82,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # 2 block comments skipped, const a = 1 and const b = 2 counted -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "ts single-line block comment free" || bad "ts single-line block comment free" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "ts single-line block comment free" || bad "ts single-line block comment free" "$out"
 
 # --- ts code after block-comment close on same line is counted ---
 R="$(mkrepo)"
@@ -94,7 +94,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # lines 1-2 are block comment, line 3 closes comment and has const x = 1 -> 1 counted line
-echo "$out" | grep -q "^1 tracked source lines" && ok "ts code after block comment close counted" || bad "ts code after block comment close counted" "$out"
+grep -q "^1 tracked source lines" <<<"$out" && ok "ts code after block comment close counted" || bad "ts code after block comment close counted" "$out"
 
 # --- ts /* inside template literal is counted payload, not comment ---
 R="$(mkrepo)"
@@ -107,7 +107,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # template literal spans 4 lines (lines 1-4 all counted) -> 4 counted lines
-echo "$out" | grep -q "^4 tracked source lines" && ok "ts /* inside template literal counted" || bad "ts /* inside template literal counted" "$out"
+grep -q "^4 tracked source lines" <<<"$out" && ok "ts /* inside template literal counted" || bad "ts /* inside template literal counted" "$out"
 
 # --- ts template literal interpolation with block comment is free ---
 R="$(mkrepo)"
@@ -122,7 +122,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # lines 1, 5, 6 counted; lines 2-4 (block comment) free -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "ts template interpolation comment free" || bad "ts template interpolation comment free" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "ts template interpolation comment free" || bad "ts template interpolation comment free" "$out"
 
 
 # --- ts /* inside quoted strings is string payload, not comment ---
@@ -136,7 +136,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # s1, s2, s3 lines counted (3), line comment skipped -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "ts /* inside quoted strings counted" || bad "ts /* inside quoted strings counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "ts /* inside quoted strings counted" || bad "ts /* inside quoted strings counted" "$out"
 
 # --- ts continued string with trailing backslash preserves quote state ---
 R="$(mkrepo)"
@@ -148,7 +148,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # all 3 lines of continued string counted -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "ts continued string /* counted" || bad "ts continued string /* counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "ts continued string /* counted" || bad "ts continued string /* counted" "$out"
 
 # --- ts division followed by block comment enters comment mode ---
 R="$(mkrepo)"
@@ -163,7 +163,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # (const x = a / /*) and (*/ 2;) for x (2 lines), same for y (2 lines) -> 4 counted lines
-echo "$out" | grep -q "^4 tracked source lines" && ok "ts division before block comment enters comment" || bad "ts division before block comment enters comment" "$out"
+grep -q "^4 tracked source lines" <<<"$out" && ok "ts division before block comment enters comment" || bad "ts division before block comment enters comment" "$out"
 
 # --- ts regex with /* inside character class does not open a comment ---
 R="$(mkrepo)"
@@ -179,7 +179,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # marker, if 1, if 2 line 1, if 2 line 2, ok, a, b all counted -> 7 counted lines
-echo "$out" | grep -q "^7 tracked source lines" && ok "ts regex /* in character class does not open comment" || bad "ts regex /* in character class does not open comment" "$out"
+grep -q "^7 tracked source lines" <<<"$out" && ok "ts regex /* in character class does not open comment" || bad "ts regex /* in character class does not open comment" "$out"
 
 # --- ts generic arrow function followed by block comment ---
 R="$(mkrepo)"
@@ -193,7 +193,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # identity and const a = 1 counted (2 lines); block comment free -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "ts generic function followed by block comment counted" || bad "ts generic function followed by block comment counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "ts generic function followed by block comment counted" || bad "ts generic function followed by block comment counted" "$out"
 
 # --- tsx generic arrow with default type parameter ---
 R="$(mkrepo)"
@@ -207,7 +207,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # id and const a = 1 counted (2 lines); block comment free -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "tsx generic arrow with default type param counted" || bad "tsx generic arrow with default type param counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "tsx generic arrow with default type param counted" || bad "tsx generic arrow with default type param counted" "$out"
 
 # --- tsx single letter uppercase JSX component with child text ---
 R="$(mkrepo)"
@@ -219,7 +219,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 3 lines of TSX code -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "tsx single letter JSX component counted" || bad "tsx single letter JSX component counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "tsx single letter JSX component counted" || bad "tsx single letter JSX component counted" "$out"
 
 # --- tsx simple generic arrow function ---
 R="$(mkrepo)"
@@ -233,7 +233,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # id and const a = 1 counted (2 lines); block comment free -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "tsx simple generic arrow counted" || bad "tsx simple generic arrow counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "tsx simple generic arrow counted" || bad "tsx simple generic arrow counted" "$out"
 
 # --- tsx attribute expression with regex character class ---
 R="$(mkrepo)"
@@ -245,7 +245,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 3 lines of TSX code -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "tsx attr expr with regex counted" || bad "tsx attr expr with regex counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "tsx attr expr with regex counted" || bad "tsx attr expr with regex counted" "$out"
 
 
 
@@ -262,7 +262,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # lines 1, 2, 6 counted (3 lines); block comment free -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "tsx multiline generic arrow counted" || bad "tsx multiline generic arrow counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "tsx multiline generic arrow counted" || bad "tsx multiline generic arrow counted" "$out"
 
 # --- tsx generic arrow with comment between type and params ---
 R="$(mkrepo)"
@@ -278,7 +278,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # lines 1, 3, 7 counted (3 lines); comments free -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "tsx delayed generic arrow counted" || bad "tsx delayed generic arrow counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "tsx delayed generic arrow counted" || bad "tsx delayed generic arrow counted" "$out"
 
 
 
@@ -297,7 +297,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # lines 1, 3, 4, 8 counted (4 lines); comments free -> 4 counted lines
-echo "$out" | grep -q "^4 tracked source lines" && ok "tsx generic with comment in type param counted" || bad "tsx generic with comment in type param counted" "$out"
+grep -q "^4 tracked source lines" <<<"$out" && ok "tsx generic with comment in type param counted" || bad "tsx generic with comment in type param counted" "$out"
 
 
 
@@ -312,7 +312,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 3 lines of TSX code -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "tsx raw child text with /* counted" || bad "tsx raw child text with /* counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "tsx raw child text with /* counted" || bad "tsx raw child text with /* counted" "$out"
 
 # --- tsx attribute with expression does not confuse child text /* ---
 R="$(mkrepo)"
@@ -328,7 +328,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 7 lines of TSX code -> 7 counted lines
-echo "$out" | grep -q "^7 tracked source lines" && ok "tsx attr expr with child text /* counted" || bad "tsx attr expr with child text /* counted" "$out"
+grep -q "^7 tracked source lines" <<<"$out" && ok "tsx attr expr with child text /* counted" || bad "tsx attr expr with child text /* counted" "$out"
 
 # --- tsx generic component with type arguments preserves child text ---
 R="$(mkrepo)"
@@ -345,7 +345,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 8 lines of TSX code including child text -> 8 counted lines
-echo "$out" | grep -q "^8 tracked source lines" && ok "tsx generic component with child text counted" || bad "tsx generic component with child text counted" "$out"
+grep -q "^8 tracked source lines" <<<"$out" && ok "tsx generic component with child text counted" || bad "tsx generic component with child text counted" "$out"
 
 # --- tsx attribute with expression containing block comment is free ---
 R="$(mkrepo)"
@@ -364,7 +364,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 10 lines, line 4 (/* multiline explanation */) free -> 9 counted lines
-echo "$out" | grep -q "^9 tracked source lines" && ok "tsx attr expr with block comment free" || bad "tsx attr expr with block comment free" "$out"
+grep -q "^9 tracked source lines" <<<"$out" && ok "tsx attr expr with block comment free" || bad "tsx attr expr with block comment free" "$out"
 
 
 
@@ -379,7 +379,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # regex line and multiplication operand line both counted -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "ts regex followed by multiplication counted" || bad "ts regex followed by multiplication counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "ts regex followed by multiplication counted" || bad "ts regex followed by multiplication counted" "$out"
 
 # --- ts control condition call followed by division comment ---
 R="$(mkrepo)"
@@ -391,7 +391,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # line 1 (if fn() / /*) and line 3 (*/ 2;) counted; line 2 (more comment) free -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "ts control call division before comment counted" || bad "ts control call division before comment counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "ts control call division before comment counted" || bad "ts control call division before comment counted" "$out"
 
 # --- ts division after postfix increment with comment ---
 R="$(mkrepo)"
@@ -403,7 +403,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # line 1 (const x = a++ / "foo/*" /*) and line 3 (*/ 2;) counted; line 2 (more comment) free -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "ts postfix division before comment counted" || bad "ts postfix division before comment counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "ts postfix division before comment counted" || bad "ts postfix division before comment counted" "$out"
 
 # --- ts spread operator followed by regex with /* ---
 R="$(mkrepo)"
@@ -415,7 +415,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # values, a, b all counted -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "ts spread regex counted" || bad "ts spread regex counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "ts spread regex counted" || bad "ts spread regex counted" "$out"
 
 
 # --- ts division with regex operand followed by block comment ---
@@ -428,7 +428,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # line 1 (const n = divisor / /x/ /*) and line 3 (*/ 2;) counted; line 2 free -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "ts regex operand followed by block comment counted" || bad "ts regex operand followed by block comment counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "ts regex operand followed by block comment counted" || bad "ts regex operand followed by block comment counted" "$out"
 
 
 
@@ -443,7 +443,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # x, a, b all counted -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "ts division before quoted string with /* counted" || bad "ts division before quoted string with /* counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "ts division before quoted string with /* counted" || bad "ts division before quoted string with /* counted" "$out"
 
 
 
@@ -462,7 +462,7 @@ git -C "$R" add -A
 out="$(LOC_PATHS='*.ts' bash "$LB" "$R")"
 # lines 1-2 are code (2); lines 3-4 were swallowed by a comment that never closed
 # and are handed back rather than silently erased -> 4 counted lines
-echo "$out" | grep -q "^4 tracked source lines" && ok "ts unterminated /* at EOF returns swallowed lines" || bad "ts unterminated /* at EOF returns swallowed lines" "$out"
+grep -q "^4 tracked source lines" <<<"$out" && ok "ts unterminated /* at EOF returns swallowed lines" || bad "ts unterminated /* at EOF returns swallowed lines" "$out"
 
 
 # --- tsx nested JSX in an attribute expression cannot hide the rest of the file ---
@@ -478,7 +478,7 @@ const c = 3;
 EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
-echo "$out" | grep -q "^4 tracked source lines" && ok "tsx nested JSX in attr expr does not hide the file" || bad "tsx nested JSX in attr expr does not hide the file" "$out"
+grep -q "^4 tracked source lines" <<<"$out" && ok "tsx nested JSX in attr expr does not hide the file" || bad "tsx nested JSX in attr expr does not hide the file" "$out"
 
 # --- tsx nested JSX in an attribute expression: a BOUNDED false comment (#10) ---
 # The EOF fail-safe above only catches a false comment that never closes. When one
@@ -497,7 +497,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # lines 1, 2, 3, 5 are code; line 4 is a comment-only line and free -> 4 counted
-echo "$out" | grep -q "^4 tracked source lines" && ok "tsx bounded false comment from nested JSX" || bad "tsx bounded false comment from nested JSX" "$out"
+grep -q "^4 tracked source lines" <<<"$out" && ok "tsx bounded false comment from nested JSX" || bad "tsx bounded false comment from nested JSX" "$out"
 
 # --- tsx nested JSX child text containing */ leaves comment state alone ---
 # The mirror of the case above: raw child text must not close a comment either,
@@ -512,7 +512,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # lines 1 and 4 counted; lines 2-3 are the real comment -> 2 counted lines
-echo "$out" | grep -q "^2 tracked source lines" && ok "tsx nested child text with */ counted" || bad "tsx nested child text with */ counted" "$out"
+grep -q "^2 tracked source lines" <<<"$out" && ok "tsx nested child text with */ counted" || bad "tsx nested child text with */ counted" "$out"
 
 # --- tsx multi-line {/* … */} JSX comment stays free (#42) ---
 # The guard the two reverted narrow fixes broke: a legitimate JSX comment must not
@@ -534,7 +534,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 10 lines, lines 4-6 (the whole comment container) free -> 7 counted lines
-echo "$out" | grep -q "^7 tracked source lines" && ok "tsx multiline JSX comment container free" || bad "tsx multiline JSX comment container free" "$out"
+grep -q "^7 tracked source lines" <<<"$out" && ok "tsx multiline JSX comment container free" || bad "tsx multiline JSX comment container free" "$out"
 
 # --- single-line {/* … */} in JSX child position is free, .tsx and .jsx (#42) ---
 for ext in tsx jsx; do
@@ -552,7 +552,7 @@ EOF
   git -C "$R" add -A
   rc=0; out="$(LOC_PATHS="*.$ext" bash "$LB" "$R")" || rc=$?
   # 8 lines, line 4 free -> 7 counted lines
-  [ "$rc" = 0 ] && echo "$out" | grep -q "^7 tracked source lines" && ok "$ext single-line JSX comment container free" || bad "$ext single-line JSX comment container free" "rc=$rc out=$out"
+  [ "$rc" = 0 ] && grep -q "^7 tracked source lines" <<<"$out" && ok "$ext single-line JSX comment container free" || bad "$ext single-line JSX comment container free" "rc=$rc out=$out"
 done
 
 # --- after a free container the parser is still reading JSX children (#42) ---
@@ -574,7 +574,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 10 lines, lines 4 and 9 free -> 8 counted lines
-echo "$out" | grep -q "^8 tracked source lines" && ok "tsx JSX child mode resumes after comment container" || bad "tsx JSX child mode resumes after comment container" "$out"
+grep -q "^8 tracked source lines" <<<"$out" && ok "tsx JSX child mode resumes after comment container" || bad "tsx JSX child mode resumes after comment container" "$out"
 
 # --- containers with any code in or beside them stay counted (#42) ---
 # Only a comment-only payload is freed; the fixtures reuse the free cases' shapes
@@ -602,7 +602,7 @@ while read -r f want; do
   cp "$T/$f" "$R/"
   git -C "$R" add -A
   out="$(LOC_PATHS="*.${f##*.}" bash "$LB" "$R" </dev/null)"
-  echo "$out" | grep -q "^$want tracked source lines" && ok "container with code counted: $f" || bad "container with code counted: $f" "$out"
+  grep -q "^$want tracked source lines" <<<"$out" && ok "container with code counted: $f" || bad "container with code counted: $f" "$out"
 done <<'CASES'
 jsx_expr_and.tsx 8
 jsx_expr_map.tsx 8
@@ -626,7 +626,7 @@ EOF
 git -C "$R" add -A
 out="$(LOC_PATHS='*.tsx' bash "$LB" "$R")"
 # 3 lines of TSX code -> 3 counted lines
-echo "$out" | grep -q "^3 tracked source lines" && ok "tsx logical-and JSX in container counted" || bad "tsx logical-and JSX in container counted" "$out"
+grep -q "^3 tracked source lines" <<<"$out" && ok "tsx logical-and JSX in container counted" || bad "tsx logical-and JSX in container counted" "$out"
 
 
 # --- the brace stack is empty when a well-formed file ends (#10) ---
@@ -671,21 +671,21 @@ R="$(mkrepo)"
 printf 'x = 1\ny = 2\nz = 3\n' > "$R/d.py"
 git -C "$R" add -A
 rc=0; out="$(LOC_PATHS='*.py' LOC_BUDGET=2 bash "$LB" "$R")" || rc=$?
-[ "$rc" = 1 ] && echo "$out" | grep -q "OVER BUDGET" && ok "over budget exits 1" || bad "over budget exits 1" "rc=$rc out=$out"
+[ "$rc" = 1 ] && grep -q "OVER BUDGET" <<<"$out" && ok "over budget exits 1" || bad "over budget exits 1" "rc=$rc out=$out"
 
 # --- zero counted lines is a measurement failure, not a pass ---
 R="$(mkrepo)"
 printf '# only a comment\n\n' > "$R/e.sh"
 git -C "$R" add -A
 rc=0; out="$(LOC_PATHS='*.sh' bash "$LB" "$R" 2>&1)" || rc=$?
-[ "$rc" = 1 ] && echo "$out" | grep -q "zero counted source lines" && ok "zero total fails closed" || bad "zero total fails closed" "rc=$rc out=$out"
+[ "$rc" = 1 ] && grep -q "zero counted source lines" <<<"$out" && ok "zero total fails closed" || bad "zero total fails closed" "rc=$rc out=$out"
 
 # --- unconfigured paths: loud refusal, not a default-everything sweep ---
 R="$(mkrepo)"
 printf 'x = 1\n' > "$R/f.py"
 git -C "$R" add -A
 rc=0; err="$(bash "$LB" "$R" 2>&1 >/dev/null)" || rc=$?
-[ "$rc" = 64 ] && echo "$err" | grep -q "no source paths configured" && ok "unconfigured paths refuses loudly" || bad "unconfigured paths refuses loudly" "rc=$rc err=$err"
+[ "$rc" = 64 ] && grep -q "no source paths configured" <<<"$err" && ok "unconfigured paths refuses loudly" || bad "unconfigured paths refuses loudly" "rc=$rc err=$err"
 
 # --- go: comments and blanks are free, everything in a literal is code ---
 # gocase NAME EXPECTED: the file body arrives on stdin. A raw string and a
@@ -695,7 +695,7 @@ gocase() {
   cat > "$r/a.go"
   git -C "$r" add -A
   out="$(LOC_PATHS='*.go' bash "$LB" "$r" 2>&1)" || true
-  echo "$out" | grep -q "^$2 tracked source lines" && ok "go $1" || bad "go $1" "want $2, got: $out"
+  grep -q "^$2 tracked source lines" <<<"$out" && ok "go $1" || bad "go $1" "want $2, got: $out"
 }
 gocase "comment line and blank are free" 1 <<'EOF'
 // only a comment
@@ -815,7 +815,7 @@ cgorepo() {
 cgocase() {
   local r out; r="$(cgorepo)"
   out="$(LOC_PATHS='*.go' bash "$LB" "$r" 2>&1)" || true
-  echo "$out" | grep -q "^$2 tracked source lines" && ok "go cgo: $1" || bad "go cgo: $1" "want $2, got: $out"
+  grep -q "^$2 tracked source lines" <<<"$out" && ok "go cgo: $1" || bad "go cgo: $1" "want $2, got: $out"
 }
 # shellcheck source=go/PINS
 . "$DIR/../go/PINS"
@@ -867,7 +867,7 @@ EOF
 )"
 printf 'module example.com/cg\n\ngo 1.27\n\nrequire (\n' > "$R/go.mod"
 rc=0; out="$(LOC_PATHS='*.go' bash "$LB" "$R" 2>&1)" || rc=$?
-[ "$rc" = 1 ] && echo "$out" | grep -q "cannot tell cgo files from pure Go — go list" && ! echo "$out" | grep -q "tracked source lines" \
+[ "$rc" = 1 ] && grep -q "cannot tell cgo files from pure Go — go list" <<<"$out" && [ "$(grep -c "tracked source lines" <<<"$out")" = 0 ] \
   && ok "go cgo: go list failing fails the budget closed" || bad "go cgo: go list failing fails the budget closed" "rc=$rc out=$out"
 fi
 # no go on PATH in the go profile: fails closed too, never counting every file as pure Go (needs no go)
@@ -878,12 +878,12 @@ package p
 EOF
 )"
 rc=0; out="$(PATH="$NG" LOC_PATHS='*.go' "$NG/bash" "$LB" "$R" 2>&1)" || rc=$?
-[ "$rc" = 1 ] && echo "$out" | grep -q "go is not on PATH" && ! echo "$out" | grep -q "tracked source lines" \
+[ "$rc" = 1 ] && grep -q "go is not on PATH" <<<"$out" && [ "$(grep -c "tracked source lines" <<<"$out")" = 0 ] \
   && ok "go cgo: no go on PATH fails the budget closed" || bad "go cgo: no go on PATH fails the budget closed" "rc=$rc out=$out"
 # outside the go profile a .go file is counted as pure Go, with no go needed
 R="$(mkrepo)"; printf 'package p\n// a comment\n' > "$R/a.go"; git -C "$R" add -A
 rc=0; out="$(PATH="$NG" LOC_PATHS='*.go' "$NG/bash" "$LB" "$R" 2>&1)" || rc=$?
-[ "$rc" = 0 ] && echo "$out" | grep -q "^1 tracked source lines" \
+[ "$rc" = 0 ] && grep -q "^1 tracked source lines" <<<"$out" \
   && ok "go: outside the go profile .go files count as pure Go without go" || bad "go: outside the go profile .go files count as pure Go without go" "rc=$rc out=$out"
 
 # --- FACTORY_GATE short-circuits before any measurement (#15) ---
@@ -897,8 +897,8 @@ printf 'x = 1\n' > "$R/a.py"
 git -C "$R" add -A
 rm -r "$R/.git"   # what the gate's snapshot looks like: content, no history
 rc=0; out="$(LOC_PATHS='*.py' FACTORY_GATE=1 bash "$LB" "$R" 2>&1)" || rc=$?
-[ "$rc" = 0 ] && echo "$out" | grep -q "unmeasurable in gate" \
-  && ! echo "$out" | grep -q "tracked source lines" \
+[ "$rc" = 0 ] && grep -q "unmeasurable in gate" <<<"$out" \
+  && [ "$(grep -c "tracked source lines" <<<"$out")" = 0 ] \
   && ok "FACTORY_GATE skips before measuring, and prints no summary line" \
   || bad "FACTORY_GATE skip" "rc=$rc out=$out"
 

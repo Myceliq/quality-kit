@@ -117,16 +117,18 @@ commit_sum() { # $1=repo → tags the fixture commit `base`, then COMMITS an edi
     && [ -z "$(git -C "$1" status --porcelain --untracked-files=all)" ] \
     || { echo "FAIL fixture repo: the committed edit was not built"; exit 1; }
 }
-has()   { printf '%s\n' "$out" | grep -qF -- "$1"; }
+has()   { grep -qF -- "$1" <<<"$out"; }
 NOTE='validate:fast: could not read maxWorkers from vitest within 30 s, using 2'
-no_tc() { ! printf '%s\n' "$out" | grep -qi 'no tests collected'; }
+lacks() { [ "$(grep -cF -- "$1" <<<"$out")" = 0 ]; }
+tc()    { grep -qi 'no tests collected' <<<"$out"; }
+no_tc() { [ "$(grep -ci 'no tests collected' <<<"$out")" = 0 ]; }
 
 for p in "${PROFILES[@]}"; do
   FAST="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['validate:fast'])" "$DIR/package-scripts.$p.json")" \
     || { echo "FAIL $p: validate:fast could not be read from package-scripts.$p.json"; exit 1; }
 
   fixture R; run_fast "$R" "$FAST"
-  [ "$rc" != 0 ] && ! no_tc && has 'npm run validate' && has '--changed' \
+  [ "$rc" != 0 ] && tc && has 'npm run validate' && has '--changed' \
     && ! grep -qE '^npm run (format:check|lint)' "$NPM_LOG" \
     && ok "$p: clean tree fails loudly, naming the remedy" \
     || bad "$p: clean tree fails loudly, naming the remedy" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
@@ -136,7 +138,7 @@ for p in "${PROFILES[@]}"; do
     bad "$p: ignored files do not make a clean tree look dirty" "fixture: node_modules/ is not ignored"
   else
     run_fast "$R" "$FAST"
-    [ "$rc" != 0 ] && ! no_tc \
+    [ "$rc" != 0 ] && tc \
       && ok "$p: ignored files do not make a clean tree look dirty" \
       || bad "$p: ignored files do not make a clean tree look dirty" "rc=$rc out=$out"
   fi
@@ -152,7 +154,7 @@ for p in "${PROFILES[@]}"; do
   for w in 1 2 8 undefined 0; do
     want='run --changed --maxWorkers=2'; [ "$w" != 1 ] || want='run --changed'
     fixture R; edit_sum "$R"; run_fast "$R" "$FAST" FAKE_CONFIG_WORKERS="$w"
-    [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = "$want" ] && ! has "$NOTE" \
+    [ "$rc" = 0 ] && [ "$(cat "$VITEST_LOG")" = "$want" ] && lacks "$NOTE" \
       && ok "$p: a config resolving to maxWorkers $w runs vitest as '$want', without the note" \
       || bad "$p: a config resolving to maxWorkers $w runs vitest as '$want', without the note" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
   done
@@ -205,7 +207,7 @@ for p in "${PROFILES[@]}"; do
   fixture R; edit_sum "$R"
   printf '{"profile": "node", "ruleOverrides": {"burnDown": {"no-console": 1}}}' > "$R/.quality-kit.json"
   run_fast "$R" "$FAST"
-  [ "$rc" = 0 ] && ! has 'DRIFT: ratchet' && grep -qx 'npm run typecheck' "$NPM_LOG" \
+  [ "$rc" = 0 ] && lacks 'DRIFT: ratchet' && grep -qx 'npm run typecheck' "$NPM_LOG" \
     && ok "$p: the burn-down ratchet no longer runs in validate:fast" \
     || bad "$p: the burn-down ratchet no longer runs in validate:fast" "rc=$rc npm=$(cat "$NPM_LOG") out=$out"
 
@@ -239,7 +241,7 @@ for p in "${PROFILES[@]}"; do
   # nothing, and that is still the loud failure; with a base-ref config it has tests to run, and
   # the script must run them and exit with vitest's status, whatever `git status` says.
   fixture R; commit_sum "$R"; run_fast "$R" "$FAST"
-  [ "$rc" != 0 ] && ! no_tc && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
+  [ "$rc" != 0 ] && tc && [ "$(cat "$VITEST_LOG")" = 'run --changed --maxWorkers=2' ] \
     && ok "$p: committed change on a clean tree with the stock provider fails on vitest's zero collection" \
     || bad "$p: committed change on a clean tree with the stock provider fails on vitest's zero collection" "rc=$rc vitest=$(cat "$VITEST_LOG") out=$out"
 

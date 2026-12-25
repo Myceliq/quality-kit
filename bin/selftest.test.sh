@@ -144,7 +144,7 @@ rc=0; out="$(cd "$root" && bash bin/selftest.sh 2>&1)" || rc=$?
 if [ "$rc" -eq 0 ] \
    && grep -q '^=== good.test.sh ===$' <<<"$out" \
    && grep -q 'selftest: 1 suite(s) ran, 0 failed' <<<"$out" \
-   && ! grep -q 'bad.test.sh' <<<"$out"; then
+   && [ "$(grep -c 'bad.test.sh' <<<"$out")" = 0 ]; then
   ok "excluded paths are skipped"
 else
   bad "excluded paths are skipped" "rc=$rc out=$out"
@@ -285,7 +285,7 @@ stage "$tmpbase/scope-target.list" bin/alpha.sh
 rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-target.list" bash bin/selftest.sh 2>&1)" || rc=$?
 if [ "$rc" -eq 0 ] \
    && grep -qx '=== bin/alpha.test.sh ===' <<<"$out" \
-   && ! grep -q '=== bin/beta.test.sh ===' <<<"$out" \
+   && [ "$(grep -c '=== bin/beta.test.sh ===' <<<"$out")" = 0 ] \
    && grep -qx 'selftest: scoped to 1 of 2 suite(s) by staged paths' <<<"$out" \
    && grep -q 'selftest: 1 suite(s) ran, 0 failed' <<<"$out" \
    && grep -q 'selftest: 1 case(s) passed, 0 failed in 1 suite(s)' <<<"$out"; then
@@ -300,7 +300,7 @@ stage "$tmpbase/scope-self.list" bin/beta.test.sh
 rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-self.list" bash bin/selftest.sh 2>&1)" || rc=$?
 if [ "$rc" -eq 0 ] \
    && grep -q '=== bin/beta.test.sh ===' <<<"$out" \
-   && ! grep -q '=== bin/alpha.test.sh ===' <<<"$out" \
+   && [ "$(grep -c '=== bin/alpha.test.sh ===' <<<"$out")" = 0 ] \
    && grep -q 'selftest: 1 suite(s) ran, 0 failed' <<<"$out"; then
   ok "a staged suite file selects itself"
 else
@@ -315,7 +315,7 @@ rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/scope-union.list" bash bin/
 if [ "$rc" -eq 0 ] \
    && grep -q '=== bin/alpha.test.sh ===' <<<"$out" \
    && grep -q '=== bin/beta.test.sh ===' <<<"$out" \
-   && ! grep -q '=== bin/gamma.test.sh ===' <<<"$out" \
+   && [ "$(grep -c '=== bin/gamma.test.sh ===' <<<"$out")" = 0 ] \
    && grep -q 'selftest: scoped to 2 of 3 suite(s) by staged paths' <<<"$out" \
    && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out"; then
   ok "several staged paths select the union of their suites"
@@ -360,7 +360,7 @@ for shared in bin/selftest.sh Makefile .quality-kit.json .github/workflows/tests
      && grep -q '=== bin/beta.test.sh ===' <<<"$out" \
      && grep -q '^selftest: full run' <<<"$out" \
      && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out" \
-     && ! grep -q 'selftest: scoped to' <<<"$out"; then
+     && [ "$(grep -c 'selftest: scoped to' <<<"$out")" = 0 ]; then
     ok "shared path $shared alone forces the full set"
   else
     bad "shared path $shared alone forces the full set" "rc=$rc out=$out"
@@ -432,8 +432,8 @@ rc=0; out="$(cd "$root" && env -u QK_STAGED_FILES bash bin/selftest.sh 2>&1)" ||
 if [ "$rc" -eq 0 ] \
    && grep -q 'selftest: 2 suite(s) ran, 0 failed' <<<"$out" \
    && grep -q 'selftest: 2 case(s) passed, 0 failed in 2 suite(s)' <<<"$out" \
-   && ! grep -q '^selftest: scoped to' <<<"$out" \
-   && ! grep -q '^selftest: full run' <<<"$out"; then
+   && [ "$(grep -c '^selftest: scoped to' <<<"$out")" = 0 ] \
+   && [ "$(grep -c '^selftest: full run' <<<"$out")" = 0 ]; then
   ok "no staged list means a full run with no selection line"
 else
   bad "no staged list means a full run with no selection line" "rc=$rc out=$out"
@@ -471,7 +471,7 @@ fi
 
 for n in 0 -1 two 08; do
   runner "$root" "$n"
-  if [ "$rc" -ne 0 ] && grep -qF "KIT_SELFTEST_JOBS must be a positive whole number, got '$n'" <<<"$out" && ! grep -q '^===' <<<"$out"; then
+  if [ "$rc" -ne 0 ] && grep -qF "KIT_SELFTEST_JOBS must be a positive whole number, got '$n'" <<<"$out" && [ "$(grep -c '^===' <<<"$out")" = 0 ]; then
     ok "KIT_SELFTEST_JOBS=$n is refused"
   else
     bad "KIT_SELFTEST_JOBS=$n is refused" "rc=$rc out=$out"

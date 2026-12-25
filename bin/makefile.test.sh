@@ -80,7 +80,7 @@ rc=0; out="$(cd "$root" && OXLINT_BIN=/preset/oxlint OXFMT_BIN=/preset/oxfmt VIT
 # the fixture's /preset/* bins do not exist, so without the opt-out the guard would
 # refuse on absence — which is the guard's own tested behavior, not this recipe's.
 # What THIS arm proves is narrower and exact: preset vars → no install attempted.
-if [ "$rc" -eq 0 ] && ! grep -q 'installing from the pinned lockfile' <<<"$out" \
+if [ "$rc" -eq 0 ] && [ "$(grep -c 'installing from the pinned lockfile' <<<"$out")" = 0 ] \
    && grep -q '1 suite(s) ran, 0 failed' <<<"$out"; then
   ok "pre-set vars skip the install and gate green"
 else
@@ -165,7 +165,7 @@ chmod +x "$root/stubbin/npm"
 export STUB_LOG="$root/stub.log" PATH="$root/stubbin:$PATH"
 rc=0; out="$(cd "$root" && env -u OXLINT_BIN -u OXFMT_BIN -u VITEST_BIN -u KIT_SELFTEST_NO_TOOLCHAIN make validate 2>&1)" || rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'installing from the pinned lockfile' <<<"$out" \
-   && ! grep -q 'suite(s) ran' <<<"$out"; then
+   && [ "$(grep -c 'suite(s) ran' <<<"$out")" = 0 ]; then
   ok "failed install is terminal and never reaches the gate"
 else
   bad "failed install is terminal" "rc=$rc out=$out"
@@ -189,7 +189,7 @@ rc=0; out="$(cd "$root" && QK_STAGED_FILES="$tmpbase/staged.list" env -u OXLINT_
 if [ "$rc" -eq 0 ] && grep -q '=== bin/alpha.test.sh ===' <<<"$out" \
    && grep -q 'selftest: scoped to 1 of 2 suite(s) by staged paths' <<<"$out" \
    && grep -q 'selftest: 1 suite(s) ran, 0 failed' <<<"$out" \
-   && ! grep -q '=== bin/beta.test.sh ===' <<<"$out"; then
+   && [ "$(grep -c '=== bin/beta.test.sh ===' <<<"$out")" = 0 ]; then
   ok "make validate-fast with a staged list runs only the selected suite"
 else
   bad "make validate-fast with a staged list runs only the selected suite" "rc=$rc out=$out"
@@ -207,7 +207,7 @@ else
   bad "the go tools' bin dir is first on PATH for the suites" "rc=$rc out=$out"
 fi
 rc=0; out="$(cd "$root" && GO_INSTALL_FAIL=1 env -u OXLINT_BIN -u OXFMT_BIN -u VITEST_BIN -u KIT_SELFTEST_NO_TOOLCHAIN make validate 2>&1)" || rc=$?
-if [ "$rc" -ne 0 ] && grep -q 'stub install-go-tools failed' <<<"$out" && ! grep -q 'suite(s) ran' <<<"$out"; then
+if [ "$rc" -ne 0 ] && grep -q 'stub install-go-tools failed' <<<"$out" && [ "$(grep -c 'suite(s) ran' <<<"$out")" = 0 ]; then
   ok "a failed go tools install is terminal"
 else
   bad "a failed go tools install is terminal" "rc=$rc out=$out"

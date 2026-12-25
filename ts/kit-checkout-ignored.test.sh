@@ -39,7 +39,7 @@ else
   if [ "$rc" = 0 ] || ! grep -q 'control\.ts' <<<"$out"; then
     bad ".quality-kit-src excluded from the repo's format:check" \
         "positive control not reported (exit $rc): $(head -c 300 <<<"$out")"
-  elif grep -q '\.quality-kit-src' <<<"$out"; then
+  elif [ "$(grep -c '\.quality-kit-src' <<<"$out")" != 0 ]; then
     bad ".quality-kit-src excluded from the repo's format:check" \
         "the kit checkout was reported: $(head -c 300 <<<"$out")"
   else

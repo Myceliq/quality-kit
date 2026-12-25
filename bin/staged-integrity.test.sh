@@ -68,7 +68,7 @@ script_blocks() { # $1=name $2=repo $3=expected substring, rest env
   local out rc=0
   out="$(run_script "$r" "$@")" || rc=$?
   if [ "$rc" = 0 ]; then bad "$name" "allowed: $out"
-  elif ! printf '%s' "$out" | grep -qF "$want"; then bad "$name" "blocked, but not for '$want': $out"
+  elif ! grep -qF "$want" <<<"$out"; then bad "$name" "blocked, but not for '$want': $out"
   else ok "$name"; fi
 }
 
@@ -193,7 +193,7 @@ script_passes "renaming an existing oversized file introduces no blob" "$R" \
 # fatal, and this hook is global — one bad value would freeze commits everywhere.
 R="$(new_repo)"; echo x > "$R/s.txt"; git -C "$R" add s.txt
 out="$(run_script "$R" QK_MAX_STAGED_BLOB_BYTES=2MB)" && \
-  printf '%s' "$out" | grep -q "not an integer this can compare against" \
+  grep -q "not an integer this can compare against" <<<"$out" \
   && ok "a malformed ceiling falls back with a notice instead of freezing commits" \
   || bad "a malformed ceiling falls back with a notice instead of freezing commits" "$out"
 
@@ -523,7 +523,7 @@ SKIPLOG="$T/state/quality-kit/gate-skips.log"
 
 R="$(stamped_repo)"; printf 'a\n<<<<<<< HEAD\nb\n' > "$R/conflict.txt"; git -C "$R" add conflict.txt
 rc=0; run_hook "$R" "$MISSING_KIT/hooks/git-pre-commit" || rc=$?
-{ [ "$rc" = 0 ] && printf '%s' "$HOOK_OUT" | grep -q "PREFLIGHT_SKIPPED reason=preflight_missing"; } \
+{ [ "$rc" = 0 ] && grep -q "PREFLIGHT_SKIPPED reason=preflight_missing" <<<"$HOOK_OUT"; } \
   && ok "a missing preflight emits the machine-readable skip and does not freeze commits" \
   || bad "a missing preflight emits the machine-readable skip and does not freeze commits" "rc=$rc $HOOK_OUT"
 
@@ -540,7 +540,7 @@ grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z[[:space:]]+preflight_missing[[:sp
 # ...and it must NOT masquerade as an unreviewed commit. The reviewer ran here, so
 # filing this as a GATE_SKIPPED would put a "never reviewed" row in the log for a
 # commit that WAS reviewed — exactly what that log is counted for.
-if printf '%s' "$HOOK_OUT" | grep -q "GATE_SKIPPED reason=preflight_missing"; then
+if [ "$(grep -c "GATE_SKIPPED reason=preflight_missing" <<<"$HOOK_OUT")" != 0 ]; then
   bad "a preflight skip is not filed as a review skip" "it emitted GATE_SKIPPED reason=preflight_missing"
 else
   ok "a preflight skip is not filed as a review skip"

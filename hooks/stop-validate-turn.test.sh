@@ -33,10 +33,10 @@ lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 export WITNESS="$T/w1"
 mk "$T/r1" "$RED"; printf 'x' > "$T/r1/code.ts"
 hook "$T/r1" '{}'
-[ "$rc" = 2 ] && echo "$err" | grep -q 'validate:fast FAILED' && [ "$(lines "$WITNESS")" = 1 ] \
+[ "$rc" = 2 ] && grep -q 'validate:fast FAILED' <<<"$err" && [ "$(lines "$WITNESS")" = 1 ] \
   && ok "first run on a dirty red tree blocks" || bad "first run on a dirty red tree blocks" "rc=$rc lines=$(lines "$WITNESS") err=$err"
 hook "$T/r1" '{}'
-[ "$rc" = 2 ] && echo "$err" | grep -q 'validate:fast FAILED' && [ "$(lines "$WITNESS")" = 2 ] \
+[ "$rc" = 2 ] && grep -q 'validate:fast FAILED' <<<"$err" && [ "$(lines "$WITNESS")" = 2 ] \
   && ok "unchanged red tree is re-validated and blocks again" || bad "unchanged red tree is re-validated and blocks again" "rc=$rc lines=$(lines "$WITNESS") err=$err"
 
 # --- A red run writes no fingerprint record ---
@@ -49,7 +49,7 @@ mk "$T/r8" "$RED"; printf 'x' > "$T/r8/code.ts"
 hook "$T/r8" '{"stop_hook_active":true}'; rc1=$rc; err1=$err; l1=$(lines "$WITNESS")
 hook "$T/r8" '{}'
 [ "$rc1" = 0 ] && [ "$err1" = '[quality-kit] validate:fast still red after a blocked round — releasing stop; pre-commit and CI will gate.' ] \
-  && [ "$l1" = 1 ] && [ "$rc" = 2 ] && echo "$err" | grep -q 'validate:fast FAILED' && [ "$(lines "$WITNESS")" = 2 ] \
+  && [ "$l1" = 1 ] && [ "$rc" = 2 ] && grep -q 'validate:fast FAILED' <<<"$err" && [ "$(lines "$WITNESS")" = 2 ] \
   && ok "a released red round does not silence the next turn" \
   || bad "a released red round does not silence the next turn" "rc1=$rc1 l1=$l1 err1=$err1 rc=$rc lines=$(lines "$WITNESS") err=$err"
 

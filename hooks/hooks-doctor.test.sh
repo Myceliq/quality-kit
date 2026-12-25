@@ -145,7 +145,7 @@ rout="$(cd "$T" && env -i \
   HOOKS_DOCTOR_MAXDEPTH=4 \
   bash "$DOCTOR" "$T/repos" 2>&1)"
 rrc=$?
-[ "$rrc" != 0 ] && grep -qi "relative" <<<"$rout" && ! grep -q "^OK " <<<"$rout" \
+[ "$rrc" != 0 ] && grep -qi "relative" <<<"$rout" && [ "$(grep -c "^OK " <<<"$rout")" = 0 ] \
   && ok "a relative global hooksPath is refused with a reason, not misresolved" \
   || bad "a relative global hooksPath is refused with a reason, not misresolved" "rc=$rrc $rout"
 rm -f "$T/fakehome/.gitconfig"
@@ -154,7 +154,7 @@ rm -f "$T/fakehome/.gitconfig"
 # `find` errors to /dev/null, so an unchecked ROOT hides the failure entirely.
 mout="$(GIT_GLOBAL_HOOKS="$T/globalhooks" bash "$DOCTOR" "$T/does-not-exist" 2>&1)"
 mrc=$?
-[ "$mrc" != 0 ] && ! grep -q "all repos gated" <<<"$mout" \
+[ "$mrc" != 0 ] && [ "$(grep -c "all repos gated" <<<"$mout")" = 0 ] \
   && ok "missing ROOT fails closed instead of reporting silent success" \
   || bad "missing ROOT fails closed instead of reporting silent success" "rc=$mrc $mout"
 
@@ -164,7 +164,7 @@ mrc=$?
 # Measured before the fix: HOOKS_DOCTOR_MAXDEPTH=abc → clean bill, exit 0.
 dout2="$(GIT_GLOBAL_HOOKS="$T/globalhooks" HOOKS_DOCTOR_MAXDEPTH=abc bash "$DOCTOR" "$T/repos" 2>&1)"
 drc2=$?
-[ "$drc2" != 0 ] && ! grep -q "all repos gated" <<<"$dout2" \
+[ "$drc2" != 0 ] && [ "$(grep -c "all repos gated" <<<"$dout2")" = 0 ] \
   && ok "an unusable maxdepth fails closed instead of certifying an unscanned tree" \
   || bad "an unusable maxdepth fails closed instead of certifying an unscanned tree" "rc=$drc2 $dout2"
 

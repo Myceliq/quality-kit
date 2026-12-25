@@ -56,7 +56,7 @@ only() {
 only error
 L="no-use-effect flags src/app/c.tsx and exempts the identical src/effects/c.tsx"
 if [ "$rc" != 0 ] && grep -qF "on 4 files" <<<"$out" && grep -qF "src/app/c.tsx" <<<"$out" \
-  && grep -qF "quality-kit/no-use-effect" <<<"$out" && ! grep -qF "src/effects/c.tsx" <<<"$out"; then
+  && grep -qF "quality-kit/no-use-effect" <<<"$out" && [ "$(grep -cF "src/effects/c.tsx" <<<"$out")" = 0 ]; then
   ok "$L"
 else
   bad "$L" "rc=$rc ${out//$'\n'/ }"
@@ -83,7 +83,7 @@ if [ "$rc" = 0 ] && grep -qF "on 1 file" <<<"$out"; then ok "$L"; else bad "$L" 
 only error "$T" effects/repo/src
 L="run from the directory above an effects/ checkout, src/app is still checked"
 if [ "$rc" != 0 ] && grep -qF "on 4 files" <<<"$out" && grep -qF "effects/repo/src/app/c.tsx" <<<"$out" \
-  && ! grep -qF "src/effects/c.tsx" <<<"$out"; then
+  && [ "$(grep -cF "src/effects/c.tsx" <<<"$out")" = 0 ]; then
   ok "$L"
 else
   bad "$L" "rc=$rc ${out//$'\n'/ }"

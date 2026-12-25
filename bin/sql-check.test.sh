@@ -28,7 +28,7 @@ EOF
 chmod +x "$T/bin/squawk"
 export SQ_LOG="$T/sq.log"
 run() { rc=0; out="$(SQUAWK_BIN="$T/bin/squawk" bash "$SC" "$@" 2>&1)" || rc=$?; }
-has() { printf '%s\n' "$out" | grep -qF -- "$1"; }
+has() { grep -qF -- "$1" <<<"$out"; }
 
 # --- tool guard -----------------------------------------------------------------------------
 rc=0; out="$(PATH=/usr/bin:/bin SQUAWK_BIN= bash "$SC" "$T/m/x.sql" 2>&1)" || rc=$?
@@ -408,7 +408,7 @@ git add -A && git commit -q -m legacy
 chg() { rc=0; out="$(cd "$R" && SQUAWK_BIN="$T/bin/squawk" bash "$SC" --changed "$@" 2>&1)" || rc=$?; }
 chg HEAD; [ "$rc" = 0 ] && has "no SQL files" && ok "--changed: an untouched legacy file is not linted" || bad "--changed: an untouched legacy file is not linted" "rc=$rc out=$out"
 printf 'grant select on public.fresh to anon;\n' > supabase/migrations/002_new.sql
-chg HEAD; { [ "$rc" = 1 ] && has "002_new.sql:1: quality-kit/sql-grant-public" && ! has 001_legacy; } \
+chg HEAD; { [ "$rc" = 1 ] && has "002_new.sql:1: quality-kit/sql-grant-public" && [ "$(grep -cF 001_legacy <<<"$out")" = 0 ]; } \
   && ok "--changed: an untracked new file is linted, the legacy one is not" || bad "--changed: an untracked new file is linted, the legacy one is not" "rc=$rc out=$out"
 git add -A && git commit -q -m new && printf 'grant select on public.more to anon;\n' >> supabase/migrations/002_new.sql
 chg HEAD; { [ "$rc" = 1 ] && has "002_new.sql"; } && ok "--changed: an unstaged edit is linted" || bad "--changed: an unstaged edit is linted" "rc=$rc out=$out"

@@ -37,9 +37,23 @@ review_hook_int_knob() {
   esac
 }
 
+# verdict_if <verdict> <pattern> <text>: print <verdict> on a match, return 1 on no match. A search that
+# fails says nothing about the review, so it prints `drift`, which blocks. grep -c, not -q: it reads to
+# the end, so printf never meets a closed pipe. Not a here-string: bash writes a long one to a
+# temporary file, and with no room for that file grep would not run at all.
+verdict_if() {
+  local count rc=0
+  count="$(printf '%s\n' "$3" | grep -cE -- "$2")" || rc=$?
+  case "$rc" in
+    0) echo "$1" ;;
+    1) return 1 ;;
+    *) echo "[codex-hook] The review could not be searched (status $rc, count '$count')." >&2; echo drift ;;
+  esac
+}
+
 # Classify a Codex review into a gate decision. Reads the review on stdin, echoes
 # one of: block | drift | lgtm | clean. Split out from the gate below so it can be
-# exercised directly — see hooks/git-pre-commit.test.sh. Every bug this function
+# exercised directly — see hooks/git-pre-commit.test.sh. Most bugs this function
 # encodes was a commit that passed while the hook printed success.
 codex_verdict() {
   local out; out="$(cat)"
@@ -91,12 +105,12 @@ codex_verdict() {
       }
       if (inside == 0) gsub(/`[^`]*`/, "", rest)
       printf "%s", rest
-    }')"
+    }')" || { echo "[codex-hook] The review could not be read (awk failed)." >&2; echo drift; return; }
   # Findings FIRST. The approval check used to run first, unanchored and
   # case-insensitive, so "LGTM apart from the [P1] SQL injection below" exited 0
   # before [P1] was ever examined — as did Codex merely QUOTING a diff line
   # containing the word ("// LGTM once tests pass").
-  if printf '%s' "$scan" | grep -qE '\[P[0-9]\]'; then echo block; return; fi
+  verdict_if block '\[P[0-9]\]' "$scan" && return
   # Priority-shaped text that lost its brackets. Positive evidence of findings in
   # a shape this gate cannot parse is NOT the same as Codex being unavailable, so
   # it blocks rather than falling open — previously it printed "no issues flagged".
@@ -108,9 +122,9 @@ codex_verdict() {
   # remains") is deliberately NOT matched: nothing lexical separates it from
   # prose, and blocking every review that mentions a priority level is how this
   # gate would get switched off for good. Pinned in both directions by tests.
-  if printf '%s' "$scan" | grep -qE 'P[0-9]([[:space:]]*[:.)]|[[:space:]]+-[[:space:]])'; then echo drift; return; fi
+  verdict_if drift 'P[0-9]([[:space:]]*[:.)]|[[:space:]]+-[[:space:]])' "$scan" && return
   # An approval must be the review's own verdict, at the start of a line.
-  if printf '%s' "$out" | grep -qE '^[[:space:]]*(#{1,6}[[:space:]]*|[-*][[:space:]]*)?LGTM\b'; then echo lgtm; return; fi
+  verdict_if lgtm '^[[:space:]]*(#{1,6}[[:space:]]*|[-*][[:space:]]*)?LGTM\b' "$out" && return
   # No markers at all is treated as a genuine clean review, NOT a parse failure.
   #
   # The original reason for that was: `codex exec review` imposes its own output schema and

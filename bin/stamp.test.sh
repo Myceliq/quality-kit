@@ -59,10 +59,10 @@ PY
 # how the kit goes back to shipping a gate nobody knows is off. Assert the activation
 # conditions and the config boundary, not just the first clause.
 [ ! -e "$R/.codex" ] && ok "stamp writes no .codex/" || bad "stamp writes no .codex/" "$(ls -A "$R/.codex")"
-echo "$first_out" | grep -q "hooks/codex-stop.sh, OFF until it is installed and approved once per machine, and it runs only in projects Codex trusts" \
+grep -q "hooks/codex-stop.sh, OFF until it is installed and approved once per machine, and it runs only in projects Codex trusts" <<<"$first_out" \
   && ok "stamp names the Codex gate's activation conditions" \
   || bad "stamp names the Codex gate's activation conditions" "$first_out"
-echo "$first_out" | grep -Fq 'does not read or write $CODEX_HOME/hooks.json and does not write config.toml, default ~/.codex' \
+grep -Fq 'does not read or write $CODEX_HOME/hooks.json and does not write config.toml, default ~/.codex' <<<"$first_out" \
   && ok "stamp states the kit does not install the hook or grant trust itself" \
   || bad "stamp states the kit does not install the hook or grant trust itself" "$first_out"
 
@@ -93,7 +93,7 @@ grep -q 'quality-kit:begin' "$R/AGENTS.md" && grep -q '# Fixture' "$R/AGENTS.md"
 # quotes them is counted as five un-gated suppressions in every stamped repo's AGENTS.md.
 block="$(sed -n '/<!-- quality-kit:begin -->/,/<!-- quality-kit:end -->/p' "$R/AGENTS.md")"
 hits="$(printf '%s\n' "$block" | grep -nF -e 'oxlint-disable' -e '@ts-expect-error' -e '@ts-ignore' -e 'noqa' -e 'type: ignore' || true)"
-[ "$(printf '%s\n' "$block" | wc -l)" -gt 10 ] && printf '%s\n' "$block" | grep -q 'Never add lint/type suppressions' && [ -z "$hits" ] \
+[ "$(printf '%s\n' "$block" | wc -l)" -gt 10 ] && grep -q 'Never add lint/type suppressions' <<<"$block" && [ -z "$hits" ] \
   && ok "stamped AGENTS.md block spells no suppression directive" \
   || bad "stamped AGENTS.md block spells no suppression directive" "${hits:-block or its suppression rule is missing}"
 
@@ -137,7 +137,7 @@ EOF
 old_codex_hooks "$R"
 (cd "$R" && sha256sum .codex/hooks.json >> .quality/manifest.sha256)
 up_out="$(bash "$S" "$R" --profile nextjs 2>&1)"
-[ ! -e "$R/.codex" ] && echo "$up_out" | grep -q "removed .codex/hooks.json" \
+[ ! -e "$R/.codex" ] && grep -q "removed .codex/hooks.json" <<<"$up_out" \
   && ok "re-stamp removes a .codex/hooks.json an earlier stamp wrote" \
   || bad "re-stamp removes a .codex/hooks.json an earlier stamp wrote" "$(ls -A "$R/.codex" 2>&1) / $up_out"
 grep -q 'codex' "$R/.quality/manifest.sha256" \
@@ -182,7 +182,7 @@ for t in pyright pytest; do printf '#!/usr/bin/env bash\necho %s >> "%s/.stubs/r
 chmod +x "$PV/.stubs/"*
 python3 -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['ruleOverrides']['burnDown']={'F401':1}; json.dump(d,open(p,'w'))" "$PV/.quality-kit.json"
 rc=0; out="$(cd "$PV" && PATH="$PV/.stubs:$PATH" make --no-print-directory validate-fast 2>&1)" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "DRIFT: burn-down regressed: F401 2 > recorded 1" && [ ! -e "$PV/.stubs/ran" ] \
+[ "$rc" != 0 ] && grep -q "DRIFT: burn-down regressed: F401 2 > recorded 1" <<<"$out" && [ ! -e "$PV/.stubs/ran" ] \
   && ok "python validate-fast stops on a burn-down regression, before typecheck and tests" \
   || bad "python validate-fast stops on a burn-down regression, before typecheck and tests" "rc=$rc ran=$(cat "$PV/.stubs/ran" 2>/dev/null) $out"
 
@@ -267,10 +267,10 @@ import json
 d=json.load(open('$N/.quality-kit.json'))
 assert d['ruleOverrides']['burnDown']=={}, d
 " && ok "first stamp without toolchain leaves burnDown empty" || bad "first stamp without toolchain leaves burnDown empty" "assertion failed"
-echo "$out" | grep -q "baseline-rules.sh" && ok "stamp names the baseline follow-up" || bad "stamp names the baseline follow-up" "$out"
+grep -q "baseline-rules.sh" <<<"$out" && ok "stamp names the baseline follow-up" || bad "stamp names the baseline follow-up" "$out"
 # stamp dirties the tree by design before it seeds, so baseline-rules.sh warns —
 # and that warning is the operator's only hint the counts may not match CI
-echo "$out" | grep -q "working tree is dirty" && ok "stamp surfaces baseline-rules.sh's dirty-tree warning" || bad "stamp surfaces baseline-rules.sh's dirty-tree warning" "$out"
+grep -q "working tree is dirty" <<<"$out" && ok "stamp surfaces baseline-rules.sh's dirty-tree warning" || bad "stamp surfaces baseline-rules.sh's dirty-tree warning" "$out"
 
 # a re-stamp must NOT regenerate or reset an existing burn-down
 python3 -c "
@@ -323,12 +323,12 @@ rc=0; out="$(bash "$S" "$T" --profile nextjs 2>&1)" || rc=$?
   || bad "seed records the ratchet's recount, not the discovery pass" "rc=$rc burnDown=$(cat "$T/.quality-kit.json") out=$out"
 grep -q '"burnDownSeeded": true' "$T/.quality-kit.json" \
   && ok "a non-empty seed carries the burnDownSeeded marker" || bad "a non-empty seed carries the burnDownSeeded marker" "$(cat "$T/.quality-kit.json")"
-echo "$out" | grep "no-console" | grep -q "dropped" \
+grep -q "dropped" <<<"$(grep "no-console" <<<"$out")" \
   && ok "a rule the recount measures at zero is dropped by name" || bad "a rule the recount measures at zero is dropped by name" "$out"
-echo "$out" | grep -qF "seeded ruleOverrides.burnDown with 1 rules" \
+grep -qF "seeded ruleOverrides.burnDown with 1 rules" <<<"$out" \
   && ok "the seed summary counts the recorded rules" || bad "the seed summary counts the recorded rules" "$out"
 rc=0; dout="$(ratchet "$T")" || rc=$?
-[ "$rc" = 0 ] && ! echo "$dout" | grep -qE "burn-down (complete|regressed)" \
+[ "$rc" = 0 ] && [ "$(grep -cE "burn-down (complete|regressed)" <<<"$dout")" = 0 ] \
   && ok "a freshly seeded ledger is ratchet-clean on day one" || bad "a freshly seeded ledger is ratchet-clean on day one" "rc=$rc $dout"
 
 # negative control: the single-pass numbers under the SAME fixture go red both ways
@@ -336,8 +336,8 @@ python3 -c "
 import json,sys; p=sys.argv[1]; d=json.load(open(p))
 d['ruleOverrides']['burnDown']={'func-style':2,'no-console':3}; json.dump(d,open(p,'w'))" "$T/.quality-kit.json"
 rc=0; dout="$(ratchet "$T")" || rc=$?
-[ "$rc" != 0 ] && echo "$dout" | grep -qF "burn-down complete for no-console" \
-  && echo "$dout" | grep -qF "burn-down regressed: func-style 4 > recorded 2" \
+[ "$rc" != 0 ] && grep -qF "burn-down complete for no-console" <<<"$dout" \
+  && grep -qF "burn-down regressed: func-style 4 > recorded 2" <<<"$dout" \
   && ok "the single-pass ledger is red under the same fixture" || bad "the single-pass ledger is red under the same fixture" "rc=$rc $dout"
 
 T="$(stub_repo "no-console no-console no-console" "")"
@@ -345,7 +345,7 @@ rc=0; out="$(bash "$S" "$T" --profile nextjs 2>&1)" || rc=$?
 [ "$rc" = 0 ] && burn_is "$T" '{}' \
   && ok "a seed whose every rule recounts to zero leaves an empty ledger" \
   || bad "a seed whose every rule recounts to zero leaves an empty ledger" "rc=$rc burnDown=$(cat "$T/.quality-kit.json") out=$out"
-echo "$out" | grep "no-console" | grep -q "dropped" \
+grep -q "dropped" <<<"$(grep "no-console" <<<"$out")" \
   && ok "the all-zero seed names the dropped rule" || bad "the all-zero seed names the dropped rule" "$out"
 ratchet "$T" >/dev/null && ok "the all-zero seed is ratchet-clean" || bad "the all-zero seed is ratchet-clean" "$(ratchet "$T" || true)"
 
@@ -357,7 +357,7 @@ rc=0; out="$(bash "$S" "$T" --profile nextjs 2>&1)" || rc=$?
   || bad "a failed recount leaves no first-pass numbers behind" "rc=$rc burnDown=$(cat "$T/.quality-kit.json") out=$out"
 ! grep -q burnDownSeeded "$T/.quality-kit.json" \
   && ok "an empty ledger is not marked seeded" || bad "an empty ledger is not marked seeded" "$(cat "$T/.quality-kit.json")"
-echo "$out" | grep -q "baseline-rules.sh" && echo "$out" | grep -q "did not produce a valid" \
+grep -q "baseline-rules.sh" <<<"$out" && grep -q "did not produce a valid" <<<"$out" \
   && ok "a failed recount surfaces the linter's own diagnostic" || bad "a failed recount surfaces the linter's own diagnostic" "$out"
 
 # ORDERING REGRESSION: on a python first stamp the burn-down is seeded and THEN
@@ -423,7 +423,7 @@ refuses() { # refuses <name> <repo> <expected-substring>
   out="$(bash "$S" "$repo" --profile nextjs 2>&1)" || rc=$?
   if [ "$rc" = 0 ]; then
     bad "$name" "stamp SUCCEEDED on an unsupported manager"
-  elif ! printf '%s' "$out" | grep -q "$want"; then
+  elif ! grep -q "$want" <<<"$out"; then
     bad "$name" "wrong message: $out"
   elif [ -e "$repo/.quality-kit.json" ] || [ -e "$repo/.github/workflows/quality.yml" ]; then
     bad "$name" "refused but left the repo half-stamped"
@@ -604,7 +604,7 @@ rc=0
 out="$(PATH="$NOPY" bash "$S" "$PMR" --profile nextjs 2>&1)" || rc=$?
 if [ "$rc" = 0 ]; then
   bad "a missing python3 is refused, not silently downgraded" "stamp SUCCEEDED without python3"
-elif printf '%s' "$out" | grep -q "python3 is required"; then
+elif grep -q "python3 is required" <<<"$out"; then
   ok "a missing python3 is refused, not silently downgraded"
 else
   bad "a missing python3 is refused, not silently downgraded" "wrong message: $out"
@@ -669,8 +669,8 @@ JX="$(mk_jsonc_repo '{
 ')"
 before="$(sha256sum < "$JX/tsconfig.json")"
 rc=0; out="$(bash "$S" "$JX" --profile nextjs 2>&1)" || rc=$?
-if [ "$rc" != 0 ] && printf '%s' "$out" | grep -Fq 'set it by hand to "extends": ["@base/x", "./tsconfig.quality.json"]' \
-   && printf '%s' "$out" | grep -Fq "$JX/tsconfig.json" \
+if [ "$rc" != 0 ] && grep -Fq 'set it by hand to "extends": ["@base/x", "./tsconfig.quality.json"]' <<<"$out" \
+   && grep -Fq "$JX/tsconfig.json" <<<"$out" \
    && [ "$before" = "$(sha256sum < "$JX/tsconfig.json")" ]; then
   ok "commented tsconfig with a different extends: refused, file untouched"
 else
@@ -749,7 +749,7 @@ mk_go_repo() {
 }
 go_refused() { # <name> <repo> <needle>
   local rc=0 out; out="$(bash "$S" "$2" --profile go 2>&1)" || rc=$?
-  if [ "$rc" != 0 ] && echo "$out" | grep -qF -- "$3" && [ ! -e "$2/.quality-kit.json" ] && [ ! -e "$2/.golangci.yml" ]; then
+  if [ "$rc" != 0 ] && grep -qF -- "$3" <<<"$out" && [ ! -e "$2/.quality-kit.json" ] && [ ! -e "$2/.golangci.yml" ]; then
     ok "$1"
   else
     bad "$1" "rc=$rc $out"
@@ -758,7 +758,7 @@ go_refused() { # <name> <repo> <needle>
 # no go on PATH: refuse, never parse go.mod by hand
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; NG="$(nogo_path)"
 rc=0; out="$(PATH="$NG" bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 78 ] && echo "$out" | grep -q "go is not on PATH" && [ ! -e "$R/.quality-kit.json" ] \
+[ "$rc" = 78 ] && grep -q "go is not on PATH" <<<"$out" && [ ! -e "$R/.quality-kit.json" ] \
   && ok "go: stamp refuses, writing nothing, when go is not on PATH" || bad "go: stamp refuses, writing nothing, when go is not on PATH" "rc=$rc $out"
 # --- go: make fuzz discovers every Fuzz target in every package -------------
 # A fake `go` on PATH prints a canned `go test -list` and records each -fuzz call, so nothing
@@ -805,7 +805,7 @@ test -run ^\$ -fuzz=^FuzzThree\$ -fuzztime=7s example.com/fz/c"
   && ok "go: make fuzz runs each Fuzz target in its own package, one at a time" \
   || bad "go: make fuzz runs each Fuzz target in its own package, one at a time" "rc=$rc $out | log: $(cat "$FZ/log")"
 rc=0; out="$(FAKE_LIST_FAIL=1 fz)" || rc=$?
-[ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && echo "$out" | grep -q 'build failed' \
+[ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && grep -q 'build failed' <<<"$out" \
   && ok "go: make fuzz fails when the target listing fails" || bad "go: make fuzz fails when the target listing fails" "rc=$rc $out"
 rc=0; out="$(FAKE_FUZZ_FAIL=1 fz)" || rc=$?
 [ "$rc" != 0 ] && [ "$(wc -l < "$FZ/log")" -eq 1 ] \
@@ -816,7 +816,7 @@ rc=0; out="$(GOFLAGS=-json fz)" || rc=$?
   && ok "go: make fuzz still finds its targets under GOFLAGS=-json" || bad "go: make fuzz still finds its targets under GOFLAGS=-json" "rc=$rc $out | log: $(cat "$FZ/log")"
 # output with no package result line at all is not "no targets"
 rc=0; out="$(FAKE_LIST_JUNK=1 fz)" || rc=$?
-[ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && echo "$out" | grep -q 'no package result line' \
+[ "$rc" != 0 ] && [ ! -s "$FZ/log" ] && grep -q 'no package result line' <<<"$out" \
   && ok "go: make fuzz fails on listing output it does not recognise" || bad "go: make fuzz fails on listing output it does not recognise" "rc=$rc $out"
 rm -r "$FZ"
 
@@ -938,31 +938,31 @@ vrun() {
 }
 gotest() { echo "$calls" | grep '^go test' | grep -v ' after$'; }
 rc=0; out="$(vrun 1 1 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" = 0 ] && echo "$out" | grep -qF "SKIP go: make vuln — govulncheck fetches vuln.go.dev" \
-  && ! echo "$out" | grep -q '^VULN' && ! echo "$out" | grep -qF 'SKIP go: -race' && ! echo "$calls" | grep -q '^govulncheck' \
-  && echo "$calls" | grep -q '^gofumpt -l' && echo "$calls" | grep -q '^golangci-lint run' \
+[ "$rc" = 0 ] && grep -qF "SKIP go: make vuln — govulncheck fetches vuln.go.dev" <<<"$out" \
+  && [ "$(grep -c '^VULN' <<<"$out")" = 0 ] && [ "$(grep -cF 'SKIP go: -race' <<<"$out")" = 0 ] && [ "$(grep -c '^govulncheck' <<<"$calls")" = 0 ] \
+  && grep -q '^gofumpt -l' <<<"$calls" && grep -q '^golangci-lint run' <<<"$calls" \
   && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
   && ok "go: under FACTORY_GATE=1 with cgo make validate skips vuln alone and runs -race" \
   || bad "go: under FACTORY_GATE=1 with cgo make validate skips vuln alone and runs -race" "rc=$rc out=$out calls=$calls"
 rc=0; out="$(vrun "" 1 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" = 0 ] && ! echo "$out" | grep -q '^SKIP' && echo "$out" | grep -qF "VULN go: make validate runs vuln" \
-  && echo "$calls" | grep -qx 'govulncheck ./...' && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
+[ "$rc" = 0 ] && [ "$(grep -c '^SKIP' <<<"$out")" = 0 ] && grep -qF "VULN go: make validate runs vuln" <<<"$out" \
+  && grep -qx 'govulncheck ./...' <<<"$calls" && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
   && ok "go: without FACTORY_GATE make validate runs vuln and -race" \
   || bad "go: without FACTORY_GATE make validate runs vuln and -race" "rc=$rc out=$out calls=$calls"
 for cgo in "0 cc" "1 no-such-cc"; do
   rc=0; out="$(vrun 1 $cgo)" || rc=$?; calls="$(cat "$VT/calls")"
   [ "$rc" = 0 ] && [ "$(echo "$out" | grep -cF "SKIP go: -race needs cgo and FACTORY_GATE=1")" = 1 ] \
     && [ "$(gotest)" = "go test -shuffle=on -p 4 ./..." ] \
-    && echo "$calls" | grep -q '^golangci-lint run' && echo "$calls" | grep -qx 'go test -race after' \
+    && grep -q '^golangci-lint run' <<<"$calls" && grep -qx 'go test -race after' <<<"$calls" \
     && ok "go: under FACTORY_GATE=1 without cgo ($cgo) the stamped test-unit runs with only -race dropped, and nothing after the case" \
     || bad "go: under FACTORY_GATE=1 without cgo ($cgo) the stamped test-unit runs with only -race dropped, and nothing after the case" "rc=$rc out=$out calls=$calls"
 done
 rc=0; out="$(FAKE_ENV_FAIL=1 vrun 1 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" != 0 ] && ! echo "$out" | grep -qF 'SKIP go: -race' && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
+[ "$rc" != 0 ] && [ "$(grep -cF 'SKIP go: -race' <<<"$out")" = 0 ] && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
   && ok "go: under FACTORY_GATE=1 a failed cgo probe keeps -race (no skip)" \
   || bad "go: under FACTORY_GATE=1 a failed cgo probe keeps -race (no skip)" "rc=$rc out=$out calls=$calls"
 rc=0; out="$(vrun "" 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" != 0 ] && ! echo "$out" | grep -qF 'SKIP go: -race' && echo "$out" | grep -qF -- '-race requires cgo' \
+[ "$rc" != 0 ] && [ "$(grep -cF 'SKIP go: -race' <<<"$out")" = 0 ] && grep -qF -- '-race requires cgo' <<<"$out" \
   && [ "$(gotest)" = "go test -race -shuffle=on -p 4 ./..." ] \
   && ok "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" \
   || bad "go: without FACTORY_GATE and without cgo -race is still asked for and fails loudly" "rc=$rc out=$out calls=$calls"
@@ -970,21 +970,21 @@ rc=0; out="$(vrun "" 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
 # without cgo, so the case fails there too.
 sed 's/^test-unit: ; go test/test-unit: ; GOFLAGS=-not-a-flag go test/' "$VT/a kit/Makefile.quality" > "$VT/Makefile"
 rc=0; out="$(vrun 1 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" != 0 ] && echo "$out" | grep -qF 'unknown flag -not-a-flag' && [ "$(gotest)" = "go test -shuffle=on -p 4 ./..." ] \
+[ "$rc" != 0 ] && grep -qF 'unknown flag -not-a-flag' <<<"$out" && [ "$(gotest)" = "go test -shuffle=on -p 4 ./..." ] \
   && ok "go: armed — under FACTORY_GATE=1 without cgo a broken test-unit recipe still fails the case" \
   || bad "go: armed — under FACTORY_GATE=1 without cgo a broken test-unit recipe still fails the case" "rc=$rc out=$out calls=$calls"
 # Armed: a stamped recipe that lost -race fails the case under the flag without cgo, rather than
 # passing behind a SKIP line that names a drop that never happened.
 sed 's/^test-unit: ; go test -race /test-unit: ; go test /' "$VT/a kit/Makefile.quality" > "$VT/Makefile"
 rc=0; out="$(vrun 1 0 cc)" || rc=$?; calls="$(cat "$VT/calls")"
-[ "$rc" != 0 ] && echo "$out" | grep -qF 'no go test received -race' && [ "$(gotest)" = "go test -shuffle=on -p 4 ./..." ] \
+[ "$rc" != 0 ] && grep -qF 'no go test received -race' <<<"$out" && [ "$(gotest)" = "go test -shuffle=on -p 4 ./..." ] \
   && ok "go: armed — under FACTORY_GATE=1 without cgo a test-unit recipe without -race fails the case" \
   || bad "go: armed — under FACTORY_GATE=1 without cgo a test-unit recipe without -race fails the case" "rc=$rc out=$out calls=$calls"
 cp "$VT/a kit/Makefile.quality" "$VT/Makefile"
 # Armed: a real go found by a relative PATH entry is refused, not exec'd from wherever make runs.
 rc=0; out="$(cd "$VT" && : > calls && unset GO_TEST_P && export FACTORY_GATE=1 FAKE_CGO=0 FAKE_CC=cc \
   && PATH="bin:$PATH" validate_args . && run_validate_case vt)" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -qF "not an absolute path: 'bin/go'" && ! grep -q '^go test' "$VT/calls" \
+[ "$rc" != 0 ] && grep -qF "not an absolute path: 'bin/go'" <<<"$out" && ! grep -q '^go test' "$VT/calls" \
   && ok "go: the case-local go refuses a real go that is not an absolute path" \
   || bad "go: the case-local go refuses a real go that is not an absolute path" "rc=$rc out=$out"
 # The case-local go itself, against a real go that prints each argument it receives in brackets.
@@ -1055,9 +1055,9 @@ done
 # the stamped AGENTS.md describes this profile's pipeline, not the npm one
 am="$(sed -n '/<!-- quality-kit:begin -->/,/<!-- quality-kit:end -->/p' "$GOR/AGENTS.md")"
 grep -qF 'make validate' <<<"$am" && grep -qF 'govulncheck' <<<"$am" && grep -qF 'go-contract.json' <<<"$am" \
-  && ! grep -qiF 'npm run' <<<"$am" && ! grep -qF 'typecheck' <<<"$am" && ! grep -qF 'merge-queue' <<<"$am" \
+  && [ "$(grep -ciF 'npm run' <<<"$am")" = 0 ] && [ "$(grep -cF 'typecheck' <<<"$am")" = 0 ] && [ "$(grep -cF 'merge-queue' <<<"$am")" = 0 ] \
   && ok "go: the stamped AGENTS.md block describes the go pipeline" || bad "go: the stamped AGENTS.md block describes the go pipeline" "$am"
-echo "$out" | grep -q 'toolchain not ready\|burn-down' \
+[ "$(grep -c 'toolchain not ready\|burn-down' <<<"$out")" != 0 ] \
   && bad "go: no burn-down seeding (the go profile keeps no ledger)" "$out" || ok "go: no burn-down seeding (the go profile keeps no ledger)"
 
 # A second stamp leaves an edited contract alone and regenerates .golangci.yml from it.
@@ -1131,7 +1131,7 @@ done
 # holding a newline is one name, not a phantom makefile
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/GNUmakefile"
 rc=0; out="$(QUOTING_STYLE=c bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 78 ] && echo "$out" | grep -qF "rename or remove GNUmakefile" \
+[ "$rc" = 78 ] && grep -qF "rename or remove GNUmakefile" <<<"$out" \
   && ok "go: a GNUmakefile is refused under QUOTING_STYLE=c" || bad "go: a GNUmakefile is refused under QUOTING_STYLE=c" "rc=$rc $out"
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; cp "$DIR/../go/Makefile.root" "$R/Makefile"; : > "$R/notes
 makefile"
@@ -1140,7 +1140,7 @@ rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
 # a symlinked repo root is followed
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; printf 'all: ;\n' > "$R/GNUmakefile"; L="$(mktemp -d)/link"; ln -s "$R" "$L"
 rc=0; out="$(bash "$S" "$L" --profile go 2>&1)" || rc=$?
-[ "$rc" = 78 ] && echo "$out" | grep -qF "rename or remove GNUmakefile" && [ ! -e "$R/.quality-kit.json" ] \
+[ "$rc" = 78 ] && grep -qF "rename or remove GNUmakefile" <<<"$out" && [ ! -e "$R/.quality-kit.json" ] \
   && ok "go: a stray GNUmakefile in a symlinked repo root is refused" || bad "go: a stray GNUmakefile in a symlinked repo root is refused" "rc=$rc $out"
 # a checkout directory named makefile is not an entry of the root
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; cp "$DIR/../go/Makefile.root" "$R/Makefile"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
@@ -1166,13 +1166,13 @@ rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
   && ok "go: an earlier kit's stamped Makefile upgrades without --force" || bad "go: an earlier kit's stamped Makefile upgrades without --force" "rc=$rc $out"
 printf 'lint: ; @true\n' >> "$R/Makefile"
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 78 ] && echo "$out" | grep -qF "the go profile owns the root Makefile" \
+[ "$rc" = 78 ] && grep -qF "the go profile owns the root Makefile" <<<"$out" \
   && ok "go: a stamped Makefile edited since is refused" || bad "go: a stamped Makefile edited since is refused" "rc=$rc $out"
 # a symlinked Makefile is refused even with --force, and its target is not written
 for f in "" --force; do
   R="$(mk_go_repo "toolchain go$GO_VERSION")"; OUT="$(mktemp -d)"; printf 'all: ;\n' > "$OUT/target"; ln -s "$OUT/target" "$R/Makefile"
   rc=0; out="$(bash "$S" "$R" --profile go $f 2>&1)" || rc=$?
-  [ "$rc" = 78 ] && echo "$out" | grep -qF "root Makefile to be a regular file, not a symlink" && [ "$(cat "$OUT/target")" = 'all: ;' ] \
+  [ "$rc" = 78 ] && grep -qF "root Makefile to be a regular file, not a symlink" <<<"$out" && [ "$(cat "$OUT/target")" = 'all: ;' ] \
     && [ ! -e "$R/.quality-kit.json" ] \
     && ok "go: a symlinked root Makefile is refused${f:+ with $f}, its target untouched" || bad "go: a symlinked root Makefile is refused${f:+ with $f}, its target untouched" "rc=$rc $out"
 done
@@ -1203,7 +1203,7 @@ go_refused "go: a repo with no go.mod is refused" "$R" "go.mod"
 R="$(mk_go_repo "toolchain go$GO_VERSION")"; mkdir -p "$R/.quality"
 printf '{"module": "example.com/gofix", "bogus": 1}\n' > "$R/.quality/go-contract.json"
 rc=0; out="$(bash "$S" "$R" --profile go 2>&1)" || rc=$?
-[ "$rc" = 78 ] && echo "$out" | grep -qF "unknown contract key 'bogus'" && echo "$out" | grep -qF "go-config.py refused" \
+[ "$rc" = 78 ] && grep -qF "unknown contract key 'bogus'" <<<"$out" && grep -qF "go-config.py refused" <<<"$out" \
   && [ ! -e "$R/.quality-kit.json" ] && [ ! -e "$R/.golangci.yml" ] \
   && ok "go: a contract go-config.py refuses is refused with exit 78, nothing written" \
   || bad "go: a contract go-config.py refuses is refused with exit 78, nothing written" "rc=$rc $out"
@@ -1223,12 +1223,12 @@ fz_target a a FuzzA $'\nfunc TestKeep(t *testing.T) { t.Fatal("make fuzz ran an 
 fz_target b b FuzzB
 printf 'package c\n' > "$RF/c/c.go"
 rc=0; out="$(cd "$RF" && FUZZ_MARKS="$RF/marks" GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 make fuzz FUZZTIME=1x 2>&1)" || rc=$?
-[ "$rc" = 0 ] && [ -e "$RF/marks/FuzzA" ] && [ -e "$RF/marks/FuzzB" ] && ! echo "$out" | grep -q "TestKeep" \
+[ "$rc" = 0 ] && [ -e "$RF/marks/FuzzA" ] && [ -e "$RF/marks/FuzzB" ] && [ "$(grep -c "TestKeep" <<<"$out")" = 0 ] \
   && ok "go: make fuzz runs every Fuzz target of every package with the real go" \
   || bad "go: make fuzz runs every Fuzz target of every package with the real go" "rc=$rc marks=[$(ls "$RF/marks" | tr '\n' ' ')] $out"
 # the control: the same module's ordinary tests do run TestKeep, so its Fatal is live
 rc=0; out="$(cd "$RF" && GOTOOLCHAIN=local GOFLAGS=-p=2 timeout 120 go test ./a 2>&1)" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "make fuzz ran an ordinary test" \
+[ "$rc" != 0 ] && grep -q "make fuzz ran an ordinary test" <<<"$out" \
   && ok "go: control — TestKeep fails when it runs" || bad "go: control — TestKeep fails when it runs" "rc=$rc $out"
 rm -r "$RF"
 
@@ -1291,12 +1291,12 @@ GO
   # Armed: the same targets fail on a misformatted file and on a forbidden call.
   printf 'package p\n\nfunc   Sub(a, b int) int { return a - b }\n' > "$V/p/sub.go"
   rc=0; out="$(mk format-check)" || rc=$?
-  [ "$rc" != 0 ] && echo "$out" | grep -q 'p/sub.go' \
+  [ "$rc" != 0 ] && grep -q 'p/sub.go' <<<"$out" \
     && ok "go: armed — make format-check fails on a misformatted file" || bad "go: armed — make format-check fails on a misformatted file" "rc=$rc $out"
   rm "$V/p/sub.go"
   printf '%s\n' 'package p' '' 'import "fmt"' '' '// Hello prints.' 'func Hello() { fmt.Println("hi") }' > "$V/p/hello.go"
   rc=0; out="$(mk validate)" || rc=$?
-  [ "$rc" != 0 ] && echo "$out" | grep -q 'forbidigo' \
+  [ "$rc" != 0 ] && grep -q 'forbidigo' <<<"$out" \
     && ok "go: armed — make validate fails on a forbidden fmt.Println" || bad "go: armed — make validate fails on a forbidden fmt.Println" "rc=$rc $out"
   # golangci-lint reads a .golangci.yaml before .golangci.yml. One that turns everything off but
   # ineffassign (golangci-lint refuses a config with no linter at all) silences a bare run (the
@@ -1304,10 +1304,10 @@ GO
   # reports the forbidden call.
   printf 'version: "2"\nlinters:\n  default: none\n  enable: [ineffassign]\n' > "$V/.golangci.yaml"
   rc=0; out="$(cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 golangci-lint run ./... 2>&1)" || rc=$?
-  [ "$rc" = 0 ] && ! echo "$out" | grep -q 'forbidigo' \
+  [ "$rc" = 0 ] && [ "$(grep -c 'forbidigo' <<<"$out")" = 0 ] \
     && ok "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" || bad "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" "rc=$rc $out"
   rc=0; out="$(mk lint)" || rc=$?
-  [ "$rc" != 0 ] && echo "$out" | grep -q 'forbidigo' \
+  [ "$rc" != 0 ] && grep -q 'forbidigo' <<<"$out" \
     && ok "go: make lint uses .golangci.yml when a .golangci.yaml disables everything" || bad "go: make lint uses .golangci.yml when a .golangci.yaml disables everything" "rc=$rc $out"
 fi
 rm -rf "$GOT"

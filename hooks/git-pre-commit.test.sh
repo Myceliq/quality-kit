@@ -77,8 +77,9 @@ rc=0; (cd "$S" && GIT_INDEX_FILE="$ALT_INDEX" bash "$HOOK" 2>/dev/null) || rc=$?
 
 # --- Verdict parsing --------------------------------------------------------
 #
-# Every case below is a commit that DID pass while the hook printed a success
-# message, or a real Codex review captured from this repo. The gate is the last
+# Most cases below are commits that DID pass while the hook printed a success
+# message, or real Codex reviews captured from this repo; the ones marked
+# "made-up" are faults found by reading the code. The gate is the last
 # automated check before a commit lands, and its failure mode is silence — it
 # prints "✓ No issues flagged" whether it evaluated the review or merely failed
 # to understand it. These assert the difference.
@@ -95,9 +96,9 @@ if ! declare -F codex_verdict >/dev/null; then
   exit 1
 fi
 
-check() {
+check() { # check <name> <verdict> <review> [fault: shell code run first, in the verdict's own shell]
   local name="$1" expected="$2" review="$3" got
-  got="$(printf '%s' "$review" | codex_verdict)"
+  got="$(eval "${4:-}"; printf '%s' "$review" | codex_verdict)"
   [ "$got" = "$expected" ] && ok "$name" || bad "$name" "expected '$expected', got '$got'"
 }
 
@@ -106,6 +107,15 @@ check "bracketed finding blocks" block \
   '- [P2] Wait after SIGKILL so timed-out children are reaped'
 check "bolded marker still blocks" block \
   '- **[P1]** auth bypass in the session check'
+# Made-up cases (#226): no commit is known to have passed this way.
+check "a finding at the top of a long review blocks" block \
+  "[P1] auth bypass"$'\n'"$(seq 1 40000)"
+# A file size limit of 0, not only a bad TMPDIR: bash falls back from that to /tmp.
+check "a finding at the end of a long review blocks when no temporary file can be written" block \
+  "$(seq 1 40000)"$'\n'"[P1] auth bypass" 'exec 2>/dev/null; trap "" XFSZ; ulimit -f 0; TMPDIR=/nonexistent'
+check "a review that grep cannot search is not approved" drift 'LGTM' 'exec 2>/dev/null; grep() { return 2; }'
+check "a review that awk cannot read is not approved" drift \
+  'LGTM apart from the [P1] below' 'exec 2>/dev/null; awk() { return 2; }'
 
 # --- the approval-ordering bypasses -----------------------------------------
 # Both of these committed. The LGTM check ran first, unanchored and
@@ -326,7 +336,7 @@ run_gate "$R" "$T/g3" FAKE_CODEX_TRANSCRIPT="$TR_ERR" FAKE_CODEX_EXIT=1 \
 
 # The skip is logged with a timestamp, reason and class — the count is the whole point.
 last="$(tail -n 1 "$GLOG" 2>/dev/null || echo MISSING)"
-printf '%s\n' "$last" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z[[:space:]]+error[[:space:]].*provider_failure$' \
+grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z[[:space:]]+error[[:space:]].*provider_failure$' <<<"$last" \
   && ok "skips are logged with reason and class" \
   || bad "skips are logged with reason and class" "got: $last"
 

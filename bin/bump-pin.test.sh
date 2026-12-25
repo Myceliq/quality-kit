@@ -294,9 +294,9 @@ grep -q "^gh pr create" "$CASE_LOG" \
 pr_create_line="$(grep "^gh pr create" "$CASE_LOG" || true)"
 # Mutation target: drop --draft from bump-pin.sh's PR-open call and this
 # goes red — a ready bump PR is squash-merged unreviewed by a merge sweep.
-echo "$pr_create_line" | grep -q -- " --draft" \
+grep -q -- " --draft" <<<"$pr_create_line" \
   && ok "PR opened as a draft" || bad "PR opened as a draft" "$pr_create_line"
-echo "$pr_create_line" | grep -q "9\.9\.8" && echo "$pr_create_line" | grep -q "9\.9\.9" \
+grep -q "9\.9\.8" <<<"$pr_create_line" && grep -q "9\.9\.9" <<<"$pr_create_line" \
   && ok "PR body names both versions" || bad "PR body names both versions" "$pr_create_line"
 "$REAL_GIT" -C "$CASE_CONSUMER_BARE" show-ref --verify --quiet refs/heads/quality-kit/bump-9.9.9 \
   && ok "the bump branch actually landed on the remote" || bad "the bump branch actually landed on the remote" "not found"
@@ -319,7 +319,7 @@ run_case 9.9.9 "" 0 0 --py-pin src/pin.py
 run_case 9.9.8 "" 0 0 --py-pin src/pin.py
 [ "$CASE_RC" = 0 ] && ok "py-pin: happy path exits 0" || bad "py-pin: happy path exits 0" "rc=$CASE_RC out=$CASE_OUT"
 # py-pin never stamps the consumer, so there is no re-stamp to seed for.
-grep -q "not seeding burn-down" <<<"$CASE_OUT" \
+[ "$(grep -c "not seeding burn-down" <<<"$CASE_OUT")" != 0 ] \
   && bad "py-pin bump does not seed" "$CASE_OUT" || ok "py-pin bump does not seed"
 pin_after="$(bumped src/pin.py)"
 # Mutation target: rewrite only one constant and one of these goes red.
@@ -337,9 +337,9 @@ done
 [ -z "$(bumped .stamp-marker)" ] \
   && ok "py-pin: the consumer itself is not stamped" || bad "py-pin: the consumer itself is not stamped" "marker present"
 pr_create_line="$(grep "^gh pr create" "$CASE_LOG" || true)"
-echo "$pr_create_line" | grep -q -- " --draft" \
+grep -q -- " --draft" <<<"$pr_create_line" \
   && ok "py-pin: PR opened as a draft" || bad "py-pin: PR opened as a draft" "$pr_create_line"
-echo "$pr_create_line" | grep -q "$KIT_TAG_SHA" \
+grep -q "$KIT_TAG_SHA" <<<"$pr_create_line" \
   && ok "py-pin: PR body names the pinned sha" || bad "py-pin: PR body names the pinned sha" "$pr_create_line"
 
 # --- refused: the tag's VERSION disagrees with the tag -----------------------
@@ -524,7 +524,7 @@ run_qk_case "$HOOKS_EMPTY" "$(new_qk_src cfg "oxlint.config.ts=$TWO_RULE_CFG")" 
   "eslint(no-console) no-console 2 warning 2 warning"
 assert_stopped "uncountable with unledgered kit error rules" \
   "cannot seed burn-down (baseline-rules.sh exit 3)" quality-kit/async-parallel quality-kit/no-use-effect
-grep -qF "unicorn/no-useless-undefined" <<<"$(tail -n1 <<<"$CASE_OUT")" \
+[ "$(grep -cF "unicorn/no-useless-undefined" <<<"${CASE_OUT##*$'\n'}")" != 0 ] \
   && bad "a non-kit error rule is never named" "$CASE_OUT" || ok "a non-kit error rule is never named"
 
 run_qk_case "$HOOKS_EMPTY" \
@@ -666,7 +666,7 @@ done
 cmp -s <(bumped "$FQ/nextjs/legacy.txt") <("$REAL_GIT" -C "$CASE_CONSUMER_BARE" show "main:$FQ/nextjs/legacy.txt") \
   && ok "py-pin fixtures: nextjs/legacy.txt untouched" || bad "py-pin fixtures: nextjs/legacy.txt untouched" "$(bumped "$FQ/nextjs/legacy.txt")"
 names="$(diff_names)"
-grep -qx src/pin.py <<<"$names" && ! grep -vxE "src/pin\.py|$FQ/.*" <<<"$names" >/dev/null \
+grep -qx src/pin.py <<<"$names" && [ "$(grep -cvxE "src/pin\.py|$FQ/.*" <<<"$names")" = 0 ] \
   && ok "py-pin fixtures: the bump changes only src/pin.py and the fixtures" \
   || bad "py-pin fixtures: the bump changes only src/pin.py and the fixtures" "$names"
 
@@ -734,7 +734,7 @@ names="$(diff_names)"
 CASE_SRC="$FIX_SRC" run_case 9.9.8 node 0 0
 [ "$CASE_RC" = 0 ] && ok "default shape with PROVENANCE.txt bumps" || bad "default shape with PROVENANCE.txt bumps" "rc=$CASE_RC out=$CASE_OUT"
 names="$(diff_names)"
-grep -q '^tests/fixtures/' <<<"$names" \
+[ "$(grep -c '^tests/fixtures/' <<<"$names")" != 0 ] \
   && bad "default shape leaves the fixtures alone" "$names" || ok "default shape leaves the fixtures alone"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

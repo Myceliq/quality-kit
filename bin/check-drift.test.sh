@@ -19,7 +19,7 @@ for step in "none 0" "git 1" "mktemp 1" "mktemp 3" "mv 1" "cp 1"; do
     [ "$rc" = 0 ] && grep -q 'the case ran' <<<"$out" || bad "armed: a whole fixture reaches the case" "rc=$rc $out"
     continue
   fi
-  [ "$rc" != 0 ] && ! grep -q 'the case ran' <<<"$out" \
+  [ "$rc" != 0 ] && [ "$(grep -c 'the case ran' <<<"$out")" = 0 ] \
     && ok "a fixture whose $step fails ends the suite" || bad "a fixture whose $step fails ends the suite" "rc=$rc $out"
 done
 
@@ -28,7 +28,7 @@ run "$R" >/dev/null && ok "freshly stamped repo is clean" || bad "freshly stampe
 
 R="$(fresh)"; echo "// weakened" >> "$R/oxlint.config.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*oxlint.config.ts" && ok "edited stamped file caught" || bad "edited stamped file caught" "$out"
+grep -q "DRIFT.*oxlint.config.ts" <<<"$out" && ok "edited stamped file caught" || bad "edited stamped file caught" "$out"
 
 # The stamped lint and format configs ignore .quality-kit-src/, where CI checks the kit out, so a
 # file the repo itself commits there would be checked by nothing. The same bytes untracked are that
@@ -37,20 +37,20 @@ R="$(fresh)"; mkdir "$R/.quality-kit-src"; printf 'export const x = {a:1}\n' > "
 run "$R" >/dev/null && ok "an untracked .quality-kit-src checkout is not drift" || bad "an untracked .quality-kit-src checkout is not drift" "$(run "$R" || true)"
 git -C "$R" add -f .quality-kit-src/extra.ts
 rc=0; out="$(run "$R")" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "DRIFT: .quality-kit-src/ has committed files (.quality-kit-src/extra.ts)" \
+[ "$rc" != 0 ] && grep -q "DRIFT: .quality-kit-src/ has committed files (.quality-kit-src/extra.ts)" <<<"$out" \
   && ok "a committed file under .quality-kit-src is drift" || bad "a committed file under .quality-kit-src is drift" "rc=$rc $out"
 
 # the nextjs config loads the kit's custom React rules from this stamped file
 R="$(fresh)"; printf 'x' >> "$R/oxlint-react-rules.mjs"
 rc=0; out="$(run "$R")" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "DRIFT.*oxlint-react-rules.mjs" \
+[ "$rc" != 0 ] && grep -q "DRIFT.*oxlint-react-rules.mjs" <<<"$out" \
   && ok "edited stamped lint plugin caught" || bad "edited stamped lint plugin caught" "rc=$rc $out"
 
 # #1005: the stamped ratchet is byte-owned; an edited copy is drift.
 for f in .quality/ratchet.sh .quality/baseline-rules.sh; do
   R="$(fresh)"; echo "exit 0" >> "$R/$f"
   rc=0; out="$(run "$R")" || rc=$?
-  [ "$rc" != 0 ] && echo "$out" | grep -qF "DRIFT: $f diverges from kit" \
+  [ "$rc" != 0 ] && grep -qF "DRIFT: $f diverges from kit" <<<"$out" \
     && ok "edited stamped $f caught" || bad "edited stamped $f caught" "rc=$rc $out"
 done
 
@@ -60,7 +60,7 @@ done
 R="$(fresh)"; mkdir "$R/.codex"
 printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash \\"$(git rev-parse --show-toplevel)\\"/.quality/stop-validate.sh"}]}]}}' > "$R/.codex/hooks.json"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*\.codex/hooks.json runs a stamped .quality/ hook script" && ok "leftover stamped Codex hooks file caught" || bad "leftover stamped Codex hooks file caught" "$out"
+grep -q "DRIFT.*\.codex/hooks.json runs a stamped .quality/ hook script" <<<"$out" && ok "leftover stamped Codex hooks file caught" || bad "leftover stamped Codex hooks file caught" "$out"
 printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash .quality/own-check.sh"}]}]}}' > "$R/.codex/hooks.json"
 run "$R" >/dev/null && ok "a repo's own Codex hooks file is not drift" || bad "a repo's own Codex hooks file is not drift" "$(run "$R" || true)"
 
@@ -70,7 +70,7 @@ import json; p='$R/tsconfig.json'; d=json.load(open(p))
 d.setdefault('compilerOptions',{})['noUncheckedIndexedAccess']=False
 json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*noUncheckedIndexedAccess" && ok "protected flag override caught" || bad "protected flag override caught" "$out"
+grep -q "DRIFT.*noUncheckedIndexedAccess" <<<"$out" && ok "protected flag override caught" || bad "protected flag override caught" "$out"
 
 R="$(fresh)"   # same override but sanctioned via pendingFlags → allowed
 python3 -c "
@@ -83,11 +83,11 @@ R="$(fresh)"
 python3 -c "
 import json; p='$R/package.json'; d=json.load(open(p)); d['scripts']['validate']='true'; json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*validate" && ok "rewired validate script caught" || bad "rewired validate script caught" "$out"
+grep -q "DRIFT.*validate" <<<"$out" && ok "rewired validate script caught" || bad "rewired validate script caught" "$out"
 
 R="$(fresh)"; printf '// @ts-ignore\nconst q=1;\n' > "$R/new.ts"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*suppression" && ok "new suppression over budget caught" || bad "new suppression over budget caught" "$out"
+grep -q "DRIFT.*suppression" <<<"$out" && ok "new suppression over budget caught" || bad "new suppression over budget caught" "$out"
 
 R="$(fresh_node '//nolint:errcheck // error checked upstream')"
 python3 -c 'import json, sys; n = json.load(open(sys.argv[1])).get("nolint"); sys.exit(not (type(n) is int and n == 1))' "$R/.quality/suppression-baseline.json" \
@@ -126,22 +126,22 @@ run "$R" >/dev/null && ok "quoted worker keys are accepted" || bad "quoted worke
 # the arm above could be passing for a reason that has nothing to do with the flag.
 R="$(fresh)"; rm -r "$R/.git"
 out="$(FACTORY_GATE=1 KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1 || true)"
-echo "$out" | grep -q "suppression budget unmeasurable in gate" \
+grep -q "suppression budget unmeasurable in gate" <<<"$out" \
   && ok "#35 gate skip is named" || bad "#35 gate skip is named" "$out"
-echo "$out" | grep -q "committed files under .quality-kit-src/ unmeasurable in gate" \
+grep -q "committed files under .quality-kit-src/ unmeasurable in gate" <<<"$out" \
   && ok "#35 the .quality-kit-src skip is named" || bad "#35 the .quality-kit-src skip is named" "$out"
-echo "$out" | grep -q "internal gate error" \
+[ "$(grep -c "internal gate error" <<<"$out")" != 0 ] \
   && bad "#35 gate skip must clear the CalledProcessError" "$out" \
   || ok "#35 gate skip clears the CalledProcessError"
 
 # The under-fire arm. Without the flag the same tree still reds — which is both the
 # original defect reproduced and proof the skip cannot be reached by a git failure alone.
 out="$(FACTORY_GATE= KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1 || true)"
-echo "$out" | grep -q "internal gate error" \
+grep -q "internal gate error" <<<"$out" \
   && ok "#35 no-flag: a git-less tree still reds" || bad "#35 no-flag: a git-less tree still reds" "$out"
-echo "$out" | grep -q "DRIFT: git ls-files failed" \
+grep -q "DRIFT: git ls-files failed" <<<"$out" \
   && ok "#35 no-flag: .quality-kit-src that git cannot list is drift" || bad "#35 no-flag: .quality-kit-src that git cannot list is drift" "$out"
-echo "$out" | grep -q "suppression budget unmeasurable in gate" \
+[ "$(grep -c "suppression budget unmeasurable in gate" <<<"$out")" != 0 ] \
   && bad "#35 skip must not fire without the flag" "$out" \
   || ok "#35 skip does not fire without the flag"
 
@@ -167,13 +167,13 @@ R="$(fresh)"   # merged .claude/settings.json must keep the kit hooks
 python3 -c "
 import json; p='$R/.claude/settings.json'; d=json.load(open(p)); d['hooks'].pop('Stop'); json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*Stop hook" && ok "removed claude Stop hook caught" || bad "removed claude Stop hook caught" "$out"
+grep -q "DRIFT.*Stop hook" <<<"$out" && ok "removed claude Stop hook caught" || bad "removed claude Stop hook caught" "$out"
 
 R="$(fresh)"   # matcher tampering must also fail (full-entry equality)
 python3 -c "
 import json; p='$R/.claude/settings.json'; d=json.load(open(p)); d['hooks']['PostToolUse'][0]['matcher']='NeverMatches'; json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*PostToolUse" && ok "tampered matcher caught" || bad "tampered matcher caught" "$out"
+grep -q "DRIFT.*PostToolUse" <<<"$out" && ok "tampered matcher caught" || bad "tampered matcher caught" "$out"
 
 PYR="$(mktemp -d)"; (cd "$PYR" && git init -q && git config core.hooksPath /dev/null \
   && printf 'def test_smoke():\n    assert True\n' > test_smoke.py \
@@ -182,7 +182,7 @@ bash "$DIR/stamp.sh" "$PYR" --profile python >/dev/null
 run "$PYR" >/dev/null && ok "stamped python repo clean" || bad "stamped python repo clean" "$(run "$PYR" || true)"
 sed -i '/include Makefile.quality/d' "$PYR/Makefile"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*Makefile" && ok "dropped Makefile include caught" || bad "dropped Makefile include caught" "$out"
+grep -q "DRIFT.*Makefile" <<<"$out" && ok "dropped Makefile include caught" || bad "dropped Makefile include caught" "$out"
 # restore it: $PYR is reused by every python case below, and an unrestored
 # mutation here would leak a second, unrelated DRIFT into all of them
 printf 'include Makefile.quality\n' >> "$PYR/Makefile"
@@ -191,7 +191,7 @@ R="$(fresh)"
 python3 -c "
 import json; p='$R/.quality-kit.json'; d=json.load(open(p)); d['version']='0.0.9'; json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*0.0.9" && ok "pin/kit mismatch caught" || bad "pin/kit mismatch caught" "$out"
+grep -q "DRIFT.*0.0.9" <<<"$out" && ok "pin/kit mismatch caught" || bad "pin/kit mismatch caught" "$out"
 
 # sanctioned adjustment 2: brief-verbatim `cmd; rc=$?` would abort here under
 # set -e on the expected nonzero (66) exit — bracket with `rc=0; cmd || rc=$?`
@@ -204,7 +204,7 @@ rc=0; KIT_DIR="$KITROOT" bash "$CD" "$(mktemp -d)" 2>/dev/null || rc=$?
 R="$(fresh)"
 printf '{"extends":"./tsconfig.quality.json","_a":"/*","compilerOptions":{"strict":true,"noUncheckedIndexedAccess":false},"_b":"*/"}' > "$R/tsconfig.json"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*noUncheckedIndexedAccess" && ok "comment-in-string decoy does not hide flag override" || bad "comment-in-string decoy does not hide flag override" "$out"
+grep -q "DRIFT.*noUncheckedIndexedAccess" <<<"$out" && ok "comment-in-string decoy does not hide flag override" || bad "comment-in-string decoy does not hide flag override" "$out"
 
 # M1 regression: a legit string value containing comment-like characters
 # (e.g. a glob) must parse cleanly, not crash the comment stripper.
@@ -218,14 +218,14 @@ R="$(fresh)"
 python3 -c "
 import json; p='$R/tsconfig.json'; d=json.load(open(p)); d['extends']=['./tsconfig.quality.json','./evil.json']; json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*extends" && ok "extends reordered (quality not last) caught" || bad "extends reordered (quality not last) caught" "$out"
+grep -q "DRIFT.*extends" <<<"$out" && ok "extends reordered (quality not last) caught" || bad "extends reordered (quality not last) caught" "$out"
 
 # I1(b): a decoy path that merely contains the real filename as a substring.
 R="$(fresh)"
 python3 -c "
 import json; p='$R/tsconfig.json'; d=json.load(open(p)); d['extends']='./sub/tsconfig.quality.json'; json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*extends" && ok "extends path decoy caught" || bad "extends path decoy caught" "$out"
+grep -q "DRIFT.*extends" <<<"$out" && ok "extends path decoy caught" || bad "extends path decoy caught" "$out"
 
 # I1(c): legit pre-existing extends chain, quality fragment last — clean.
 R="$(fresh)"
@@ -247,14 +247,14 @@ p='$R/package.json'; d=json.load(open(p))
 d['scripts']=json.load(open('$KITROOT/ts/package-scripts.node.json'))
 json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*inconsistent with dependencies" && ok "profile relabeled within ts family (next dependency) caught" || bad "profile relabeled within ts family (next dependency) caught" "$out"
+grep -q "DRIFT.*inconsistent with dependencies" <<<"$out" && ok "profile relabeled within ts family (next dependency) caught" || bad "profile relabeled within ts family (next dependency) caught" "$out"
 
 # I3: the nextjs `next >= 16.3.1` floor (cockpit#87). Below it, `next build`
 # segfaults under CI=1 against the kit's pinned typescript@7 while a local build
 # passes — so the gate is the only place this is visible before production.
 R="$(fresh 16.2.4)"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*next 16.2.4 is below" && ok "next below the floor caught" || bad "next below the floor caught" "$out"
+grep -q "DRIFT.*next 16.2.4 is below" <<<"$out" && ok "next below the floor caught" || bad "next below the floor caught" "$out"
 
 R="$(fresh 17.0.0)"   # a future major is above the floor, not below it
 run "$R" >/dev/null && ok "next above the floor stays clean" || bad "next above the floor stays clean" "$(run "$R" || true)"
@@ -262,7 +262,7 @@ run "$R" >/dev/null && ok "next above the floor stays clean" || bad "next above 
 # a prerelease of the floor sorts BELOW the floor — 16.3.1-canary.0 is not 16.3.1
 R="$(fresh 16.3.1-canary.0)"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*is below" && ok "prerelease of the floor caught" || bad "prerelease of the floor caught" "$out"
+grep -q "DRIFT.*is below" <<<"$out" && ok "prerelease of the floor caught" || bad "prerelease of the floor caught" "$out"
 
 # the RANGE in package.json must not be what's trusted: ^16.3.1 declared while
 # the lockfile — the thing npm ci installs — still pins a segfaulting 16.2.4.
@@ -270,22 +270,22 @@ R="$(fresh 16.2.4)"
 python3 -c "
 import json; p='$R/package.json'; d=json.load(open(p)); d['dependencies']['next']='^16.3.1'; json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*is below" && ok "conforming range cannot mask a stale lockfile" || bad "conforming range cannot mask a stale lockfile" "$out"
+grep -q "DRIFT.*is below" <<<"$out" && ok "conforming range cannot mask a stale lockfile" || bad "conforming range cannot mask a stale lockfile" "$out"
 
 # fail-closed: no lockfile means the floor is unverifiable, which must not read as a pass
 R="$(fresh)"; rm -f "$R/package-lock.json"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*without package-lock.json" && ok "missing lockfile fails closed" || bad "missing lockfile fails closed" "$out"
+grep -q "DRIFT.*without package-lock.json" <<<"$out" && ok "missing lockfile fails closed" || bad "missing lockfile fails closed" "$out"
 
 # fail-closed: a lockfile present but pinning no next at all
 R="$(fresh)"; printf '{"lockfileVersion":3,"packages":{}}' > "$R/package-lock.json"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*pins no next version" && ok "lockfile without next fails closed" || bad "lockfile without next fails closed" "$out"
+grep -q "DRIFT.*pins no next version" <<<"$out" && ok "lockfile without next fails closed" || bad "lockfile without next fails closed" "$out"
 
 # lockfileVersion 1 keyed its deps flat rather than by install path
 R="$(fresh)"; printf '{"lockfileVersion":1,"dependencies":{"next":{"version":"16.2.4"}}}' > "$R/package-lock.json"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*is below" && ok "v1 lockfile shape still checked" || bad "v1 lockfile shape still checked" "$out"
+grep -q "DRIFT.*is below" <<<"$out" && ok "v1 lockfile shape still checked" || bad "v1 lockfile shape still checked" "$out"
 
 # the floor is a nextjs-profile rule — a vite repo carrying an old next-like pin is not its business
 R="$(fresh 16.2.4)"
@@ -296,7 +296,7 @@ cp "$KITROOT/ts/oxlint.config.vite.ts" "$R/oxlint.config.ts"
 python3 -c "
 import json; p='$R/package.json'; d=json.load(open(p)); d['scripts']=json.load(open('$KITROOT/ts/package-scripts.vite.json')); json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "is below" && bad "the floor does not apply off the nextjs profile" "$out" || ok "the floor does not apply off the nextjs profile"
+[ "$(grep -c "is below" <<<"$out")" != 0 ] && bad "the floor does not apply off the nextjs profile" "$out" || ok "the floor does not apply off the nextjs profile"
 
 # --- I3b: the same floor, read out of a pnpm lockfile (#7) --------------------
 # The floor check exists because the LOCKFILE is what CI installs, so under pnpm
@@ -340,7 +340,7 @@ cmp -s "$KITROOT/ts/quality.pnpm.yml" "$R/.github/workflows/quality.yml" \
 # has to pick its expected file by MANAGER, not by a fixed name
 R="$(fresh_pnpm)"; cp "$KITROOT/ts/quality.npm.yml" "$R/.github/workflows/quality.yml"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*quality.yml diverges" && ok "pnpm repo carrying the npm workflow caught" || bad "pnpm repo carrying the npm workflow caught" "$out"
+grep -q "DRIFT.*quality.yml diverges" <<<"$out" && ok "pnpm repo carrying the npm workflow caught" || bad "pnpm repo carrying the npm workflow caught" "$out"
 
 # A generation-6 repo has to declare an exact pnpm 8, or stamp.sh refuses it: the
 # workflow's `corepack enable pnpm` would otherwise resolve a pnpm that cannot read
@@ -350,15 +350,15 @@ run "$R" >/dev/null && ok "lockfileVersion 6 resolves the floor" || bad "lockfil
 
 R="$(fresh_pnpm 16.2.4)"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*next 16.2.4 is below" && ok "pnpm-locked next below the floor caught (v9)" || bad "pnpm-locked next below the floor caught (v9)" "$out"
+grep -q "DRIFT.*next 16.2.4 is below" <<<"$out" && ok "pnpm-locked next below the floor caught (v9)" || bad "pnpm-locked next below the floor caught (v9)" "$out"
 
 R="$(fresh_pnpm 16.2.4 6.0 '"packageManager":"pnpm@8.15.9",')"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*next 16.2.4 is below" && ok "pnpm-locked next below the floor caught (v6)" || bad "pnpm-locked next below the floor caught (v6)" "$out"
+grep -q "DRIFT.*next 16.2.4 is below" <<<"$out" && ok "pnpm-locked next below the floor caught (v6)" || bad "pnpm-locked next below the floor caught (v6)" "$out"
 
 # the remedy has to name a command the repo can run — telling a pnpm repo to
 # `npm install next@latest` is a fix that corrupts what it was meant to repair
-echo "$out" | grep -q "pnpm add next@latest" && ok "the pnpm remedy names a pnpm command" || bad "the pnpm remedy names a pnpm command" "$out"
+grep -q "pnpm add next@latest" <<<"$out" && ok "the pnpm remedy names a pnpm command" || bad "the pnpm remedy names a pnpm command" "$out"
 
 # fail-closed: a pnpm repo with no pnpm-lock.yaml. The declared packageManager is
 # what still identifies it as pnpm, so the message must name pnpm-lock.yaml —
@@ -366,7 +366,7 @@ echo "$out" | grep -q "pnpm add next@latest" && ok "the pnpm remedy names a pnpm
 R="$(fresh_pnpm 16.3.1 9.0 '"packageManager":"pnpm@9.1.0",')"
 rm -f "$R/pnpm-lock.yaml"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*without pnpm-lock.yaml" && ok "pnpm repo with no pnpm-lock.yaml fails closed" || bad "pnpm repo with no pnpm-lock.yaml fails closed" "$out"
+grep -q "DRIFT.*without pnpm-lock.yaml" <<<"$out" && ok "pnpm repo with no pnpm-lock.yaml fails closed" || bad "pnpm repo with no pnpm-lock.yaml fails closed" "$out"
 
 # fail-closed: an unrecognised schema. 5.4 (pnpm 7) really did key deps flat, and
 # a future version may key them somewhere else again — reading a version out of a
@@ -374,25 +374,25 @@ echo "$out" | grep -q "DRIFT.*without pnpm-lock.yaml" && ok "pnpm repo with no p
 R="$(fresh_pnpm)"
 printf "lockfileVersion: '5.4'\n\ndependencies:\n  next: 16.2.4\n" > "$R/pnpm-lock.yaml"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*lockfileVersion" && ok "unrecognised pnpm lockfile schema fails closed" || bad "unrecognised pnpm lockfile schema fails closed" "$out"
+grep -q "DRIFT.*lockfileVersion" <<<"$out" && ok "unrecognised pnpm lockfile schema fails closed" || bad "unrecognised pnpm lockfile schema fails closed" "$out"
 
 # ...and it must not have quietly PASSED by finding nothing, which is the shape a
 # guessing reader degrades into
-echo "$out" | grep -q "does not know how to read" && ok "the unrecognised-schema message refuses to guess" || bad "the unrecognised-schema message refuses to guess" "$out"
+grep -q "does not know how to read" <<<"$out" && ok "the unrecognised-schema message refuses to guess" || bad "the unrecognised-schema message refuses to guess" "$out"
 
 # fail-closed: a pnpm lockfile that pins no next at all (a workspace declaring it
 # in a package rather than at the root lands here too — #7 part 5)
 R="$(fresh_pnpm)"
 printf "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      react:\n        specifier: ^19\n        version: 19.2.0\n" > "$R/pnpm-lock.yaml"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*pins no next version" && ok "pnpm lockfile without next fails closed" || bad "pnpm lockfile without next fails closed" "$out"
+grep -q "DRIFT.*pins no next version" <<<"$out" && ok "pnpm lockfile without next fails closed" || bad "pnpm lockfile without next fails closed" "$out"
 
 # BOTH lockfiles present is ambiguous: the gate must refuse rather than pick one,
 # or a repo installing pnpm gets its floor verified against an npm lockfile that
 # nothing keeps up to date.
 R="$(fresh_pnpm)"; printf '{"lockfileVersion":3,"packages":{"node_modules/next":{"version":"16.3.1"}}}' > "$R/package-lock.json"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*unsupported package manager: detected \[npm pnpm\]" && ok "both lockfiles present fails closed" || bad "both lockfiles present fails closed" "$out"
+grep -q "DRIFT.*unsupported package manager: detected \[npm pnpm\]" <<<"$out" && ok "both lockfiles present fails closed" || bad "both lockfiles present fails closed" "$out"
 
 # yarn must not reach a green gate by being read as npm. The npm lockfile is
 # REPLACED, not merely joined: leaving it in place would only exercise the
@@ -400,7 +400,7 @@ echo "$out" | grep -q "DRIFT.*unsupported package manager: detected \[npm pnpm\]
 # stay green through that test.
 R="$(fresh)"; mv "$R/package-lock.json" "$R/yarn.lock"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*unsupported package manager: detected \[yarn\]" && ok "yarn alone is refused by the gate, not treated as npm" || bad "yarn alone is refused by the gate, not treated as npm" "$out"
+grep -q "DRIFT.*unsupported package manager: detected \[yarn\]" <<<"$out" && ok "yarn alone is refused by the gate, not treated as npm" || bad "yarn alone is refused by the gate, not treated as npm" "$out"
 
 # ...and neither does a manager the kit has never heard of. The gate reads the same
 # detector as the stamper, so a declaration it emitted nothing for used to leave the
@@ -409,7 +409,7 @@ R="$(fresh)"; rm "$R/package-lock.json"
 python3 -c "
 import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['packageManager']='deno@2.1.4'; json.dump(d,open(p,'w'))" "$R/package.json"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*unsupported package manager: detected \[unsupported:deno\]" \
+grep -q "DRIFT.*unsupported package manager: detected \[unsupported:deno\]" <<<"$out" \
   && ok "an unrecognised packageManager is refused by the gate, not read as npm" \
   || bad "an unrecognised packageManager is refused by the gate, not read as npm" "$out"
 
@@ -444,13 +444,13 @@ while IFS=';' read -r rng want; do
   out="$(run "$R" || true)"
   case "$want" in
     clean)
-      echo "$out" | grep -q "engines.node" \
+      [ "$(grep -c "engines.node" <<<"$out")" != 0 ] \
         && bad "engines.node '$rng' accepted" "$out" || ok "engines.node '$rng' accepted" ;;
     below)
-      echo "$out" | grep -q "DRIFT.*engines.node.*below the 22.12.0" \
+      grep -q "DRIFT.*engines.node.*below the 22.12.0" <<<"$out" \
         && ok "engines.node '$rng' rejected as below the floor" || bad "engines.node '$rng' rejected as below the floor" "$out" ;;
     unparseable)
-      echo "$out" | grep -q "DRIFT.*cannot parse engines.node" \
+      grep -q "DRIFT.*cannot parse engines.node" <<<"$out" \
         && ok "engines.node '$rng' fails closed as unparseable" || bad "engines.node '$rng' fails closed as unparseable" "$out" ;;
     *)
       bad "engines.node row '$rng' asserts something" "unknown expectation '$want' — a row that matches no case tests nothing" ;;
@@ -504,21 +504,21 @@ ROWS
 for rng in '>=22.12.0 <22.12.0' '>=23 <22' '>=22.12.0 <22.12.0 || >=24 <23' '>=23 <=22' '>=22.12.0 <22'; do
   R="$(fresh)"; set_engines "$R" "$rng"
   out="$(run "$R" || true)"
-  echo "$out" | grep -q "DRIFT.*engines.node.*unsatisfiable" && ok "engines.node '$rng' rejected as unsatisfiable" || bad "engines.node '$rng' rejected as unsatisfiable" "$out"
+  grep -q "DRIFT.*engines.node.*unsatisfiable" <<<"$out" && ok "engines.node '$rng' rejected as unsatisfiable" || bad "engines.node '$rng' rejected as unsatisfiable" "$out"
 done
 # ...but one satisfiable branch is enough, and it is the one that must be judged
 R="$(fresh)"; set_engines "$R" '>=22.12.0 <22.12.0 || >=24'
 run "$R" >/dev/null && ok "engines.node: an empty branch does not condemn a satisfiable one" || bad "engines.node: an empty branch does not condemn a satisfiable one" "$(run "$R" || true)"
 R="$(fresh)"; set_engines "$R" '>=22.12.0 <22.12.0 || >=20'
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*engines.node.*below the 22.12.0" && ok "engines.node: the surviving branch is still floor-checked" || bad "engines.node: the surviving branch is still floor-checked" "$out"
+grep -q "DRIFT.*engines.node.*below the 22.12.0" <<<"$out" && ok "engines.node: the surviving branch is still floor-checked" || bad "engines.node: the surviving branch is still floor-checked" "$out"
 
 # fail closed: no engines block at all is unverifiable, not a pass
 R="$(fresh)"
 python3 -c "
 import json; p='$R/package.json'; d=json.load(open(p)); d.pop('engines',None); json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*declares no engines.node" && ok "missing engines.node fails closed" || bad "missing engines.node fails closed" "$out"
+grep -q "DRIFT.*declares no engines.node" <<<"$out" && ok "missing engines.node fails closed" || bad "missing engines.node fails closed" "$out"
 
 # a non-object engines (or a non-string node) must fail closed with a remedy,
 # not crash the gate into its generic internal-error path
@@ -526,8 +526,8 @@ R="$(fresh)"
 python3 -c "
 import json; p='$R/package.json'; d=json.load(open(p)); d['engines']='node >=22.12.0'; json.dump(d,open(p,'w'))"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*declares no engines.node" && ok "non-object engines fails closed" || bad "non-object engines fails closed" "$out"
-echo "$out" | grep -q "internal gate error" && bad "non-object engines must not crash the gate" "$out" || ok "non-object engines does not crash the gate"
+grep -q "DRIFT.*declares no engines.node" <<<"$out" && ok "non-object engines fails closed" || bad "non-object engines fails closed" "$out"
+[ "$(grep -c "internal gate error" <<<"$out")" != 0 ] && bad "non-object engines must not crash the gate" "$out" || ok "non-object engines does not crash the gate"
 
 # the floor is a TS-toolchain rule, not a nextjs one: every ts profile installs
 # ts/pins.json, so the node profile inherits it too
@@ -535,13 +535,13 @@ NODEREPO="$(fresh_node)"
 run "$NODEREPO" >/dev/null && ok "stamped node-profile repo clean" || bad "stamped node-profile repo clean" "$(run "$NODEREPO" || true)"
 set_engines "$NODEREPO" ">=20"
 out="$(run "$NODEREPO" || true)"
-echo "$out" | grep -q "DRIFT.*engines.node.*below" && ok "the Node floor applies on the node profile too" || bad "the Node floor applies on the node profile too" "$out"
+grep -q "DRIFT.*engines.node.*below" <<<"$out" && ok "the Node floor applies on the node profile too" || bad "the Node floor applies on the node profile too" "$out"
 
 # ...but NOT on python: that profile has no npm toolchain at all (runner=make),
 # so a Node floor there would be meaningless noise.
 printf '{"name":"p","engines":{"node":">=20"}}' > "$PYR/package.json"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "engines.node" && bad "the Node floor does not apply on the python profile" "$out" || ok "the Node floor does not apply on the python profile"
+[ "$(grep -c "engines.node" <<<"$out")" != 0 ] && bad "the Node floor does not apply on the python profile" "$out" || ok "the Node floor does not apply on the python profile"
 rm -f "$PYR/package.json"
 
 # --- overrides schema (static, no toolchain needed) ---
@@ -551,65 +551,65 @@ import json,sys; p=sys.argv[1]; d=json.load(open(p)); exec(sys.argv[2]); json.du
 
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']['permanent']={'x/y':{'level':'off','why':''}}"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*why" && ok "empty why rejected" || bad "empty why rejected" "$out"
+grep -q "DRIFT.*why" <<<"$out" && ok "empty why rejected" || bad "empty why rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']['permanent']={'x/y':{'level':'off','why':'ok'}}; d['ruleOverrides']['burnDown']={'x/y':3}"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*both" && ok "rule in both sections rejected" || bad "rule in both sections rejected" "$out"
+grep -q "DRIFT.*both" <<<"$out" && ok "rule in both sections rejected" || bad "rule in both sections rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']['permanent']={'x/y':{'level':'error','why':'ok'}}"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*level" && ok "bad permanent level rejected" || bad "bad permanent level rejected" "$out"
+grep -q "DRIFT.*level" <<<"$out" && ok "bad permanent level rejected" || bad "bad permanent level rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']['burnDown']={'x/y':0}"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*positive" && ok "zero burnDown count rejected" || bad "zero burnDown count rejected" "$out"
+grep -q "DRIFT.*positive" <<<"$out" && ok "zero burnDown count rejected" || bad "zero burnDown count rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']['burnDown']={'x/y':'many'}"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*positive" && ok "non-int burnDown count rejected" || bad "non-int burnDown count rejected" "$out"
+grep -q "DRIFT.*positive" <<<"$out" && ok "non-int burnDown count rejected" || bad "non-int burnDown count rejected" "$out"
 
 # bool is an int subclass in python — {"rule": true} must not sail through as count 1
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']['burnDown']={'x/y':True}"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*positive" && ok "bool burnDown count rejected" || bad "bool burnDown count rejected (bool must not pass as count 1)" "$out"
+grep -q "DRIFT.*positive" <<<"$out" && ok "bool burnDown count rejected" || bad "bool burnDown count rejected (bool must not pass as count 1)" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ignoreOverrides']=[{'glob':'x'}]"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*ignoreOverrides" && ok "non-string ignoreOverrides rejected" || bad "non-string ignoreOverrides rejected" "$out"
+grep -q "DRIFT.*ignoreOverrides" <<<"$out" && ok "non-string ignoreOverrides rejected" || bad "non-string ignoreOverrides rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']='nope'"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*ruleOverrides" && ok "malformed ruleOverrides rejected" || bad "malformed ruleOverrides rejected" "$out"
+grep -q "DRIFT.*ruleOverrides" <<<"$out" && ok "malformed ruleOverrides rejected" || bad "malformed ruleOverrides rejected" "$out"
 
 # burnDown/permanent must each be an object, or the per-rule loops below would
 # AttributeError on .items() instead of naming a remedy
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']={'burnDown':'oops','permanent':{}}"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*must both be objects" && ok "non-object burnDown container rejected" || bad "non-object burnDown container rejected (would crash instead of naming a remedy)" "$out"
+grep -q "DRIFT.*must both be objects" <<<"$out" && ok "non-object burnDown container rejected" || bad "non-object burnDown container rejected (would crash instead of naming a remedy)" "$out"
 
 # a permanent[rule] entry that isn't an object would crash spec.get(...) below
 R="$(fresh)"; qk_mut "$R" "d['ruleOverrides']['permanent']={'x/y':'off'}"
 out="$(run "$R" || true)"
-echo "$out" | grep -q "DRIFT.*must be an object with level and why" && ok "non-object permanent entry rejected" || bad "non-object permanent entry rejected (would crash instead of naming a remedy)" "$out"
+grep -q "DRIFT.*must be an object with level and why" <<<"$out" && ok "non-object permanent entry rejected" || bad "non-object permanent entry rejected (would crash instead of naming a remedy)" "$out"
 
 # an ignore glob silences every rule on its path and hides it from the burn-down
 # count, so it owes a why like a permanent rule-off does (ignoreOverridesWhy)
 R="$(fresh)"; qk_mut "$R" "d['ignoreOverrides']=['src/generated/**']"
 out="$(run "$R" || true)"
-echo "$out" | grep -qF "DRIFT: ignoreOverrides[src/generated/**] needs a non-empty why" && ok "ignoreOverrides glob without a why rejected" || bad "ignoreOverrides glob without a why rejected" "$out"
+grep -qF "DRIFT: ignoreOverrides[src/generated/**] needs a non-empty why" <<<"$out" && ok "ignoreOverrides glob without a why rejected" || bad "ignoreOverrides glob without a why rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ignoreOverrides']=['src/generated/**']; d['ignoreOverridesWhy']={'src/generated/**':'  '}"
 out="$(run "$R" || true)"
-echo "$out" | grep -qF "DRIFT: ignoreOverrides[src/generated/**] needs a non-empty why" && ok "blank ignoreOverrides why rejected" || bad "blank ignoreOverrides why rejected" "$out"
+grep -qF "DRIFT: ignoreOverrides[src/generated/**] needs a non-empty why" <<<"$out" && ok "blank ignoreOverrides why rejected" || bad "blank ignoreOverrides why rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ignoreOverrides']=['src/generated/**']; d['ignoreOverridesWhy']=['codegen output']"
 out="$(run "$R" || true)"
-echo "$out" | grep -qF "DRIFT: ignoreOverridesWhy must be an object" && ok "non-object ignoreOverridesWhy rejected" || bad "non-object ignoreOverridesWhy rejected" "$out"
+grep -qF "DRIFT: ignoreOverridesWhy must be an object" <<<"$out" && ok "non-object ignoreOverridesWhy rejected" || bad "non-object ignoreOverridesWhy rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ignoreOverridesWhy']={'vendor/**':'third-party code'}"
 out="$(run "$R" || true)"
-echo "$out" | grep -qF "DRIFT: ignoreOverridesWhy[vendor/**] justifies a glob that is not in ignoreOverrides" && ok "stale ignoreOverridesWhy entry rejected" || bad "stale ignoreOverridesWhy entry rejected" "$out"
+grep -qF "DRIFT: ignoreOverridesWhy[vendor/**] justifies a glob that is not in ignoreOverrides" <<<"$out" && ok "stale ignoreOverridesWhy entry rejected" || bad "stale ignoreOverridesWhy entry rejected" "$out"
 
 R="$(fresh)"; qk_mut "$R" "d['ignoreOverrides']=['src/generated/**']; d['ignoreOverridesWhy']={'src/generated/**':'codegen output, regenerated on build'}"
 run "$R" >/dev/null && ok "ignoreOverrides glob with a why stays clean" || bad "ignoreOverrides glob with a why stays clean" "$(run "$R" || true)"
@@ -630,7 +630,7 @@ import json; p='$PYR/.quality-kit.json'; d=json.load(open(p))
 d['ruleOverrides']={'burnDown':{},'permanent':{'F401':{'level':'warn','why':'staged'}}}
 json.dump(d,open(p,'w'))"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*warn" && ok "python profile rejects warn level" || bad "python profile rejects warn level" "$out"
+grep -q "DRIFT.*warn" <<<"$out" && ok "python profile rejects warn level" || bad "python profile rejects warn level" "$out"
 python3 -c "
 import json; p='$PYR/.quality-kit.json'; d=json.load(open(p))
 d['ruleOverrides']={'burnDown':{},'permanent':{}}; json.dump(d,open(p,'w'))"
@@ -639,7 +639,7 @@ d['ruleOverrides']={'burnDown':{},'permanent':{}}; json.dump(d,open(p,'w'))"
 # byte-owned as a copied one — the declaration site is .quality-kit.json)
 printf '\nextend-ignore = ["F401"]\n' >> "$PYR/ruff.toml"
 out="$(run "$PYR" || true)"
-echo "$out" | grep -q "DRIFT.*ruff.toml" && ok "hand-edited ruff.toml caught" || bad "hand-edited ruff.toml caught" "$out"
+grep -q "DRIFT.*ruff.toml" <<<"$out" && ok "hand-edited ruff.toml caught" || bad "hand-edited ruff.toml caught" "$out"
 bash "$DIR/render-ruff.sh" "$PYR" > "$PYR/ruff.toml"
 
 # --- #105: bounded test parallelism, no secrets in argv, ruleOverrides.drift ---
@@ -653,7 +653,7 @@ $errout"; }
 # drift_has <out> <needle>... — some DRIFT: line contains every needle
 drift_has() { local l; l="$(echo "$1" | grep '^DRIFT:' || true)"; shift
   for n in "$@"; do l="$(echo "$l" | grep -F -- "$n" || true)"; done; [ -n "$l" ]; }
-no_line() { ! echo "$out" | grep -qF -- "$1"; }
+no_line() { [ "$(grep -cF -- "$1" <<<"$out")" = 0 ]; }
 chk() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n" "rc=$rc $out"; fi; }
 add_scripts() { python3 -c "
 import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['scripts'].update(json.loads(sys.argv[2])); json.dump(d,open(p,'w'))" "$1/package.json" "$2"; }
@@ -702,7 +702,7 @@ chk "#105 vite.config.ts alone with a bound leaves no vitest-max-workers line" n
 R="$(fresh_node)"; printf 'const test = { maxWorkers: 2 };\nexport default { test };\n' > "$R/vitest.config.ts"; gate "$R"
 chk "#105 unevaluable test settings hand off: exit 0" [ "$rc" = 0 ]
 chk "#105 unevaluable test settings hand off: a note: line names the rule" \
-  bash -c 'echo "$1" | grep "^note:" | grep -qF -- "$2"' _ "$errout" "$VMW"
+  bash -c 'grep -qF -- "$2" <<<"$(grep "^note:" <<<"$1")"' _ "$errout" "$VMW"
 chk "#105 unevaluable test settings hand off: no vitest-max-workers DRIFT" eval '! drift_has "$out" "$VMW"'
 
 P="$(fresh_py)"; gate "$P"
@@ -788,7 +788,7 @@ qk_mut "$R" "d['ruleOverrides']={'burnDown':{},'permanent':{},'drift':{'quality-
 gate "$R"
 chk "#105 a warn override with a why passes" [ "$rc" = 0 ]
 chk "#105 a warn override still reports on a warn: line" \
-  bash -c 'echo "$1" | grep "^warn:" | grep -qF -- "$2"' _ "$errout" "$VMW"
+  bash -c 'grep -qF -- "$2" <<<"$(grep "^warn:" <<<"$1")"' _ "$errout" "$VMW"
 chk "#105 a warn override leaves no vitest-max-workers DRIFT" eval '! drift_has "$out" "$VMW"'
 qk_mut "$R" "d['ruleOverrides']['drift']={'quality-kit/vitest-max-workers':{'level':'off','why':'dedicated CI runner'}}"; gate "$R"
 chk "#105 an off override passes" [ "$rc" = 0 ]
@@ -856,11 +856,11 @@ W="$(fresh)"; stub_oxlint "$W" "func-style func-style"
 qk_mut "$W" "d['ruleOverrides']['burnDown']={'func-style':2}"
 (cd "$W" && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -q -m stamped)
 rc=0; out="$(ratchet "$W")" || rc=$?
-[ "$rc" = 0 ] && ! echo "$out" | grep -q "working tree is dirty" \
+[ "$rc" = 0 ] && [ "$(grep -c "working tree is dirty" <<<"$out")" = 0 ] \
   && ok "a clean tree gives the ratchet no dirty-tree warning" || bad "a clean tree gives the ratchet no dirty-tree warning" "rc=$rc $out"
 touch "$W/work file.ts"
 rc=0; out="$(ratchet "$W")" || rc=$?
-[ "$rc" = 0 ] && echo "$out" | grep -q "working tree is dirty" \
+[ "$rc" = 0 ] && grep -q "working tree is dirty" <<<"$out" \
   && ok "the ratchet surfaces the dirty-tree warning without failing on it" || bad "the ratchet surfaces the dirty-tree warning without failing on it" "rc=$rc $out"
 
 # A scratch file makes this a dirty tree, not an unreliable count. An at-ceiling
@@ -871,7 +871,7 @@ chk "at-ceiling rule prints no locations" no_line ':4 func-style'
 qk_mut "$W" "d['ruleOverrides']['burnDown']={'func-style':1}"
 rc=0; out="$(QK_RATCHET_BASE=HEAD ratchet "$W")" || rc=$?
 [ "$rc" = 1 ] && grep -A1 'DRIFT: burn-down regressed: func-style 2 > recorded 1' <<<"$out" | grep -qxF '  work file.ts:2:4 func-style' \
-  && ! grep -q 'smoke.test.ts:1:4' <<<"$out" \
+  && [ "$(grep -c 'smoke.test.ts:1:4' <<<"$out")" = 0 ] \
   && ok "regression names the changed file directly below its DRIFT line" || bad "regression names the changed file directly below its DRIFT line" "$out"
 
 stub_oxlint "$W" "$(printf 'func-style %.0s' {1..24})"
@@ -885,7 +885,7 @@ rc=0; out="$(QK_RATCHET_BASE=missing-ref ratchet "$W")" || rc=$?
 W="$(fresh)"; stub_oxlint "$W" crash
 qk_mut "$W" "d['ruleOverrides']['burnDown']={'func-style':2}"
 rc=0; out="$(ratchet "$W")" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "linter failed to run" && echo "$out" | grep -q "did not produce a valid" \
+[ "$rc" != 0 ] && grep -q "linter failed to run" <<<"$out" && grep -q "did not produce a valid" <<<"$out" \
   && ok "the ratchet surfaces the linter's own failure diagnostic" || bad "the ratchet surfaces the linter's own failure diagnostic" "rc=$rc $out"
 
 # #1005, the armed pair: the STAMPED .quality/ratchet.sh, run as a repo runs it (from the
@@ -902,19 +902,19 @@ NUA='typescript(no-unsafe-assignment)'
 W="$(fresh)"; qk_mut "$W" "d['ruleOverrides']['burnDown']={'typescript/no-unsafe-assignment':2}"
 stub_codes "$W" "$NUA" "$NUA"
 rc=0; out="$(fast_ratchet "$W")" || rc=$?
-[ "$rc" = 0 ] && echo "$out" | grep -q "within their recorded counts" \
+[ "$rc" = 0 ] && grep -q "within their recorded counts" <<<"$out" \
   && ok "stamped ratchet passes at the recorded count" || bad "stamped ratchet passes at the recorded count" "rc=$rc $out"
 stub_codes "$W" "$NUA" "$NUA" "$NUA"
 rc=0; out="$(fast_ratchet "$W")" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "DRIFT: burn-down regressed: typescript/no-unsafe-assignment 3 > recorded 2" \
+[ "$rc" != 0 ] && grep -q "DRIFT: burn-down regressed: typescript/no-unsafe-assignment 3 > recorded 2" <<<"$out" \
   && ok "stamped ratchet fails on one new hit, naming the rule" || bad "stamped ratchet fails on one new hit, naming the rule" "rc=$rc $out"
 # same verdict through check-drift --ratchet: one implementation behind both entry points
 rc=0; out="$(ratchet "$W")" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "DRIFT: burn-down regressed: typescript/no-unsafe-assignment 3 > recorded 2" \
+[ "$rc" != 0 ] && grep -q "DRIFT: burn-down regressed: typescript/no-unsafe-assignment 3 > recorded 2" <<<"$out" \
   && ok "check-drift --ratchet gives the same verdict" || bad "check-drift --ratchet gives the same verdict" "rc=$rc $out"
 rm -r "$W/node_modules"
 rc=0; out="$(fast_ratchet "$W")" || rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "DRIFT: ratchet needs the repo's node_modules" \
+[ "$rc" != 0 ] && grep -q "DRIFT: ratchet needs the repo's node_modules" <<<"$out" \
   && ok "stamped ratchet fails closed without the toolchain" || bad "stamped ratchet fails closed without the toolchain" "rc=$rc $out"
 # no ledger: instant pass, no linter needed (node_modules is gone)
 qk_mut "$W" "d['ruleOverrides']['burnDown']={}"
@@ -946,12 +946,12 @@ if [ -n "${OXLINT_BIN:-}" ]; then
   [ "$rc" = 0 ] && ok "real oxlint: exact burn-down counts pass (ts)" || bad "real oxlint: exact burn-down counts pass (ts)" "rc=$rc $out"
   qk_mut "$T" "d['ruleOverrides']['burnDown']={'func-style':1,'unicorn/prefer-node-protocol':1}"
   out="$(ratchet "$T" || true)"
-  echo "$out" | grep -q "DRIFT: burn-down regressed: func-style 2 > recorded 1" \
+  grep -q "DRIFT: burn-down regressed: func-style 2 > recorded 1" <<<"$out" \
     && ok "real oxlint: a regressed count fails (ts)" || bad "real oxlint: a regressed count fails (ts)" "$out"
   printf 'const y = () => 2;\nexport function a() { return y(); }\nexport function b() { return y(); }\n' > "$T/probe.ts"
   qk_mut "$T" "d['ruleOverrides']['burnDown']={'func-style':2,'unicorn/prefer-node-protocol':1}"
   out="$(ratchet "$T" || true)"
-  echo "$out" | grep -q "DRIFT: burn-down complete for unicorn/prefer-node-protocol" \
+  grep -q "DRIFT: burn-down complete for unicorn/prefer-node-protocol" <<<"$out" \
     && ok "real oxlint: a plugin rule at zero reports complete (ts)" || bad "real oxlint: a plugin rule at zero reports complete (ts)" "$out"
 else
   echo "SKIP real-oxlint TS ratchet (OXLINT_BIN unset)"
@@ -969,7 +969,7 @@ if command -v uvx >/dev/null 2>&1; then
   qk_mut "$Q" "d['ruleOverrides']['burnDown']={'F401':2}"
   bash "$DIR/render-ruff.sh" "$Q" > "$Q/ruff.toml"
   out="$(ratchet "$Q" || true)"
-  echo "$out" | grep -q "DRIFT.*F401" && ok "grown count caught (python)" || bad "grown count caught (python)" "$out"
+  grep -q "DRIFT.*F401" <<<"$out" && ok "grown count caught (python)" || bad "grown count caught (python)" "$out"
   grep -qxF '  a.py:2:8 F401' <<<"$out" && ok "ruff locations are repo-relative" || bad "ruff locations are repo-relative" "$out"
 
   qk_mut "$Q" "d['ruleOverrides']['burnDown']={'F401':3}"
@@ -984,7 +984,7 @@ if command -v uvx >/dev/null 2>&1; then
   qk_mut "$Q" "d['ruleOverrides']['burnDown']={'B008':4}"
   bash "$DIR/render-ruff.sh" "$Q" > "$Q/ruff.toml"
   out="$(ratchet "$Q" || true)"
-  echo "$out" | grep -q "DRIFT.*B008.*remove" && ok "completed burn-down demands removal (python)" || bad "completed burn-down demands removal (python)" "$out"
+  grep -q "DRIFT.*B008.*remove" <<<"$out" && ok "completed burn-down demands removal (python)" || bad "completed burn-down demands removal (python)" "$out"
 
   # A1 (the merge blocker): a linter CRASH mid-run (malformed ruff.toml, same
   # config-parse failure baseline-rules.test.sh already proves exits 4) must
@@ -993,14 +993,14 @@ if command -v uvx >/dev/null 2>&1; then
   qk_mut "$Q" "d['ruleOverrides']['burnDown']={'F401':3}"
   printf 'this is not valid toml [[[\n' > "$Q/ruff.toml"
   out="$(ratchet "$Q" || true)"
-  echo "$out" | grep -q "DRIFT.*linter failed to run" && ok "linter crash reported, not silently absorbed (python)" || bad "linter crash reported, not silently absorbed (python)" "$out"
+  grep -q "DRIFT.*linter failed to run" <<<"$out" && ok "linter crash reported, not silently absorbed (python)" || bad "linter crash reported, not silently absorbed (python)" "$out"
   # the erroneous per-rule "complete, remove it" remedy (what a crash
   # misread as zero violations would have produced for every burn-down rule)
   # must not appear — note the fix's OWN message legitimately contains the
   # bare word "complete" ("must not be read as 'all burn-down complete'"), so
   # this checks the specific broken phrasing, not a bare substring.
-  echo "$out" | grep -q "burn-down complete for" && bad "crash must not read as burn-down complete" "$out" || ok "crash not read as burn-down complete"
-  echo "$out" | grep -q "remove the entry" && bad "crash must not demand removing the ledger entry" "$out" || ok "crash does not demand removing the entry"
+  [ "$(grep -c "burn-down complete for" <<<"$out")" != 0 ] && bad "crash must not read as burn-down complete" "$out" || ok "crash not read as burn-down complete"
+  [ "$(grep -c "remove the entry" <<<"$out")" != 0 ] && bad "crash must not demand removing the ledger entry" "$out" || ok "crash does not demand removing the entry"
 
   # FIX (CodeRabbit): malformed ruleOverrides (a string, not a dict) must not
   # traceback under --ratchet either — the ratchet's own BURN extraction now
@@ -1010,8 +1010,8 @@ if command -v uvx >/dev/null 2>&1; then
   bash "$DIR/render-ruff.sh" "$Q" > "$Q/ruff.toml"
   qk_mut "$Q" "d['ruleOverrides']='nope'"
   out="$(ratchet "$Q" || true)"
-  echo "$out" | grep -q "DRIFT.*ruleOverrides" && ok "malformed ruleOverrides caught under --ratchet" || bad "malformed ruleOverrides caught under --ratchet" "$out"
-  echo "$out" | grep -q "Traceback" && bad "malformed ruleOverrides under --ratchet must not traceback" "$out" || ok "malformed ruleOverrides under --ratchet does not traceback"
+  grep -q "DRIFT.*ruleOverrides" <<<"$out" && ok "malformed ruleOverrides caught under --ratchet" || bad "malformed ruleOverrides caught under --ratchet" "$out"
+  [ "$(grep -c "Traceback" <<<"$out")" != 0 ] && bad "malformed ruleOverrides under --ratchet must not traceback" "$out" || ok "malformed ruleOverrides under --ratchet does not traceback"
 
   # FIX (CodeRabbit follow-up): a malformed NESTED burnDown (non-dict) must also
   # be coerced — otherwise it builds a garbage --select and surfaces a
@@ -1021,9 +1021,9 @@ if command -v uvx >/dev/null 2>&1; then
   qk_mut "$Q" "d['ruleOverrides']={'burnDown':'nope','permanent':{}}"
   bash "$DIR/render-ruff.sh" "$Q" > "$Q/ruff.toml"
   out="$(ratchet "$Q" || true)"
-  echo "$out" | grep -q "DRIFT.*burnDown.*both be objects" && ok "malformed nested burnDown caught under --ratchet" || bad "malformed nested burnDown caught under --ratchet" "$out"
-  echo "$out" | grep -q "Traceback" && bad "malformed nested burnDown under --ratchet must not traceback" "$out" || ok "malformed nested burnDown under --ratchet does not traceback"
-  echo "$out" | grep -q "linter failed to run" && bad "malformed nested burnDown must not surface a misleading linter-failed DRIFT" "$out" || ok "malformed nested burnDown gives no misleading linter-failed message"
+  grep -q "DRIFT.*burnDown.*both be objects" <<<"$out" && ok "malformed nested burnDown caught under --ratchet" || bad "malformed nested burnDown caught under --ratchet" "$out"
+  [ "$(grep -c "Traceback" <<<"$out")" != 0 ] && bad "malformed nested burnDown under --ratchet must not traceback" "$out" || ok "malformed nested burnDown under --ratchet does not traceback"
+  [ "$(grep -c "linter failed to run" <<<"$out")" != 0 ] && bad "malformed nested burnDown must not surface a misleading linter-failed DRIFT" "$out" || ok "malformed nested burnDown gives no misleading linter-failed message"
 else
   echo "SKIP python ratchet (no uvx available)"
 fi
@@ -1033,7 +1033,7 @@ fi
 # runs the gate on $R and wants exactly that output and exit 66.
 expect_marker() { local out rc=0; out="$(run "$R")" || rc=$?
   [ "$rc" = 66 ] && [ "$out" = "$2" ] && ok "$1" || bad "$1" "rc=$rc $out"
-  echo "$out" | grep -qE "Traceback|KeyError|JSONDecodeError" && bad "$1: no traceback" "$out" || ok "$1: no traceback"; }
+  [ "$(grep -cE "Traceback|KeyError|JSONDecodeError" <<<"$out")" != 0 ] && bad "$1: no traceback" "$out" || ok "$1: no traceback"; }
 for k in profile version runner; do
   R="$(fresh)"; qk_mut "$R" "del d['$k']"
   expect_marker "marker without $k caught" "DRIFT: .quality-kit.json missing key '$k' — run quality-kit/bin/stamp.sh"
@@ -1048,7 +1048,7 @@ R="$(fresh)"; echo '{' > "$R/.quality-kit.json"
 expect_marker "invalid JSON marker caught" "DRIFT: .quality-kit.json is not valid JSON — run quality-kit/bin/stamp.sh"
 R="$(fresh)"; rm "$R/.quality-kit.json"
 expect_marker "missing marker caught" "DRIFT: missing .quality-kit.json — run quality-kit/bin/stamp.sh"
-R="$(fresh)"; out="$(run "$R")" && ! echo "$out" | grep -q '^DRIFT:' \
+R="$(fresh)"; out="$(run "$R")" && [ "$(grep -c '^DRIFT:' <<<"$out")" = 0 ] \
   && ok "fresh marker with all keys is clean" || bad "fresh marker with all keys is clean" "$out"
 
 # --- the go profile: a generated .golangci.yml and the pinned toolchain line ---
@@ -1088,7 +1088,7 @@ fresh_go() { copy_of make_fresh_go "$@"; }
 go_drift() { gate "$2"; if [ "$rc" != 0 ] && drift_has "$out" "$3"; then ok "$1"; else bad "$1" "rc=$rc $out"; fi; }
 
 R="$(make_fresh_go)"; gate "$R"
-chk "go: a freshly stamped module is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+chk "go: a freshly stamped module is clean" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 rc=0; out="$(KIT_DIR="$KITROOT" bash "$CD" "$R" --ratchet 2>&1)" || rc=$?
 chk "go: --ratchet is clean on a fresh module" eval '[ "$rc" = 0 ]'
 
@@ -1132,7 +1132,7 @@ printf 'module example.com/sub\n\ngo 1.27\n' > "$R/sub/go.mod"
 go_drift "go: an ignored, untracked nested go.mod is drift" "$R" "sub/go.mod is a second Go module root"
 # go's ./... skips testdata and directories starting with . or _, so a go.mod there splits nothing off
 R="$(fresh_go)"; for d in testdata/m _tools/m .cache/m; do mkdir -p "$R/$d"; printf 'module example.com/x\n' > "$R/$d/go.mod"; done
-gate "$R"; chk "go: a go.mod under testdata, _tools or .cache is not a second module root" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+gate "$R"; chk "go: a go.mod under testdata, _tools or .cache is not a second module root" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 R="$(fresh_go)"; sed -i 's|^module .*|module example.com/renamed|' "$R/go.mod"
 go_drift "go: a contract module that is not go.mod's is drift" "$R" "refused by go-config.py"
 # the root makefile is exactly Makefile: make runs GNUmakefile, else makefile, else Makefile, and on a
@@ -1154,16 +1154,16 @@ rc=0; out="$(QUOTING_STYLE=c KIT_DIR="$KITROOT" bash "$CD" "$R" 2>&1)" || rc=$?
 [ "$rc" != 0 ] && drift_has "$out" "rename or remove GNUmakefile" && ok "go: a GNUmakefile is drift under QUOTING_STYLE=c" || bad "go: a GNUmakefile is drift under QUOTING_STYLE=c" "rc=$rc $out"
 R="$(fresh_go)"; : > "$R/notes
 makefile"
-gate "$R"; chk "go: a file named notes<newline>makefile is not a makefile" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+gate "$R"; chk "go: a file named notes<newline>makefile is not a makefile" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 # a symlinked repo root is followed
 R="$(fresh_go)"; printf 'all: ;\n' > "$R/GNUmakefile"; L="$(mktemp -d)/link"; ln -s "$R" "$L"
 go_drift "go: a stray GNUmakefile in a symlinked repo root is drift" "$L" "rename or remove GNUmakefile"
 # a checkout directory named makefile is not an entry of the root
 R="$(fresh_go)"; P="$(mktemp -d)"; mv "$R" "$P/makefile"
-gate "$P/makefile"; chk "go: a repo checked out in a directory named makefile is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+gate "$P/makefile"; chk "go: a repo checked out in a directory named makefile is clean" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 # the root Makefile is the kit's: an edit there is only the root Makefile's own drift
 R="$(fresh_go)"; sed -i '/include Makefile.quality/d' "$R/Makefile"
-gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift" eval '[ "$rc" != 0 ] && drift_has "$out" "Makefile diverges from kit" && ! echo "$out" | grep -q "spelled exactly"'
+gate "$R"; chk "go: a Makefile without the include is the root Makefile's own drift" eval '[ "$rc" != 0 ] && drift_has "$out" "Makefile diverges from kit" && [ "$(grep -c "spelled exactly" <<<"$out")" = 0 ]'
 R="$(fresh_go)"; printf 'include Makefile-quality\n' > "$R/Makefile"
 go_drift "go: a near-miss include in the Makefile is drift" "$R" "Makefile diverges from kit"
 # each way a repo-owned root Makefile could run something other than the kit's recipes
@@ -1197,7 +1197,7 @@ go_drift "go: a contract system with no directory is drift" "$R" "system internl
 R="$(fresh_go)"; mkdir -p "$R/internal/store"; printf '// Package store is a fixture.\npackage store\n' > "$R/internal/store/s.go"
 printf '{"module": "example.com/gofix", "systems": {"internal/store": {"may_import": []}}, "modules": {}}\n' > "$R/.quality/go-contract.json"
 (cd "$R" && python3 -I "$KITROOT/bin/go-config.py" "$KITROOT" "$R" > .golangci.yml)
-gate "$R"; chk "go: a contract system whose directory exists is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+gate "$R"; chk "go: a contract system whose directory exists is clean" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 
 # golangci-lint reads .golangci.json, .toml and .yaml before .golangci.yml: any one of them
 # replaces the generated config for a bare run.
@@ -1213,7 +1213,7 @@ go_drift "go: the kit's TS workflow beside profile go is drift" "$R" "quality.ym
 # a repo-owned workflow at the same path, wiring the drift check and make validate, is the repo's own
 R="$(fresh_go)"; mkdir -p "$R/.github/workflows"
 printf 'name: quality\non: [pull_request]\njobs:\n  quality:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash kit/bin/check-drift.sh .\n      - run: make validate\n' > "$R/.github/workflows/quality.yml"
-gate "$R"; chk "go: a repo-owned .github/workflows/quality.yml is clean" eval '[ "$rc" = 0 ] && ! echo "$out" | grep -q "^DRIFT:"'
+gate "$R"; chk "go: a repo-owned .github/workflows/quality.yml is clean" eval '[ "$rc" = 0 ] && [ "$(grep -c "^DRIFT:" <<<"$out")" = 0 ]'
 R="$(fresh_go)"; qk_mut "$R" "d['ruleOverrides']['burnDown']['forbidigo'] = 3"
 go_drift "go: a burn-down entry is drift (no ledger on go)" "$R" "go profile"
 R="$(fresh_go)"; qk_mut "$R" "d['profile'] = 'python'"
