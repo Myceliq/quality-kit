@@ -30,6 +30,10 @@ refused() {
 }
 for value in '4 -run=^_' '' ' ' 0 04 -1 4x '4;true' $'4\n' $'\n4' '4 ' ' 4' $'4\t'; do refused env "$value"; done
 for value in '4 -run=^_' '' '4 '; do refused cmdline "$value"; done
+# The check keeps no helper variable a command-line assignment could empty.
+rc=0; out="$(unset GO_TEST_P; make -s -n -f "$ROOT/go/Makefile.quality" test-unit go_test_p_rest= 'GO_TEST_P=4;true' 2>&1)" || rc=$?
+[ "$rc" != 0 ] && [[ "$out" == *"got '4;true'"* ]] \
+  || { echo "GO_TEST_P='4;true' with go_test_p_rest= on the command line was not refused: exit $rc: $out" >&2; exit 1; }
 
 # The raw value is checked, so a $(shell ...) in it is reported and never run.
 TMP="$(mktemp -d)"
