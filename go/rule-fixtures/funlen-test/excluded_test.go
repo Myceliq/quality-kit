@@ -51,7 +51,6 @@ func TestCount(t *testing.T) {
 	want--
 	want--
 	want--
-	want--
 
 	if want < 0 {
 		t.Fatalf("Count() left %d", want)

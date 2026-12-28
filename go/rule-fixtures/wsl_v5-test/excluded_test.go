@@ -9,12 +9,12 @@ import (
 	"example.com/fixture"
 )
 
-func TestSum(t *testing.T) {
+func TestScore(t *testing.T) {
 	t.Parallel()
 
-	got := fixture.Sum(1, 2)
-	want := 4
+	got := fixture.Score(1, 2)
+	want := 5 // left doubles to 2, right steps to 3: 2 is not larger, so 2 + 3
 	if got != want {
-		t.Fatalf("Sum(1, 2) = %d, want %d", got, want)
+		t.Fatalf("Score(1, 2) = %d, want %d", got, want)
 	}
 }
