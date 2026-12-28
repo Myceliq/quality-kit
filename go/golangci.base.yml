@@ -18,8 +18,8 @@ run:
 
 linters:
   default: all
-  # Each rule drops one report that another rule makes, and a go/rule-fixtures pair proves it
-  # (go/golangci-rules.test.sh counts these against its EXCLUDED list).
+  # Each rule drops a set of reports, and a go/rule-fixtures pair proves what it drops and what
+  # it keeps (go/golangci-rules.test.sh counts these against its EXCLUDED list).
   exclusions:
     rules:
       # forbidigo reports exec.Command (#184), so noctx's report of the same call would be a duplicate:

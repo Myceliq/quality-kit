@@ -136,9 +136,10 @@ EXCLUDED=(forbidigo-exec forbidigo-readall funlen-test wsl_v5-test exhaustruct_v
 # exclusion block. CFG is read as block-style YAML by indentation (the stdlib has no YAML
 # parser); flow style under linters.settings is reported rather than misread.
 cross_check() {
-  python3 -I - "$1" "$2" "${#EXCLUDED[@]}" "${CONFIGURED[@]}" 2>/dev/null <<'PY' || echo "error|cannot read linters.settings of $1"
+  python3 -I - "$1" "$2" "${#EXCLUDED[@]}" "${EXCLUDED[@]}" "${CONFIGURED[@]}" 2>/dev/null <<'PY' || echo "error|cannot read linters.settings of $1"
 import os, re, sys
-cfg, fx, n_excluded, want = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
+cfg, fx, n_excluded = sys.argv[1], sys.argv[2], int(sys.argv[3])
+excluded, want = sys.argv[4 : 4 + n_excluded], sys.argv[4 + n_excluded :]
 EXCL = ["linters", "exclusions"]
 exclusion_rules = 0
 # A mapping key, plain or quoted, then ":" and the end of the line or a value.
@@ -195,6 +196,11 @@ for o in out:
 for w in want:
     if not os.path.isdir(os.path.join(fx, w)):
         print(f"{w}|configured but has no fixture dir go/rule-fixtures/{w}")
+# an EXCLUDED entry only in EXCLUDED would otherwise go unrun without a word: the loop over
+# rule-fixtures/ runs only the dirs that are there
+for w in excluded:
+    if w not in want and not os.path.isdir(os.path.join(fx, w)):
+        print(f"{w}|proves an exclusion rule but has no fixture dir go/rule-fixtures/{w}")
 for b in sorted(blocks - {w.split("-")[0] for w in want}):
     print(f"{b}|has a settings block but is not in CONFIGURED")
 n = sum(w.startswith("forbidigo-") for w in want)
@@ -323,6 +329,8 @@ xarm() {
 C="$TMP/cfg-arm.yml" NOPAT='^forbidigo\|4 forbid patterns but 3 forbidigo-\* entries'
 cp -R "$FX" "$TMP/fx-arm"; rm -r "$TMP/fx-arm/nolintlint"
 xarm "a configured rule with no fixture dir fails" '^nolintlint\|configured but has no fixture dir' "$CFG" "$TMP/fx-arm"
+cp -R "$FX" "$TMP/fx-arm-excl"; rm -r "$TMP/fx-arm-excl/funlen-test"
+xarm "an exclusion rule's fixture with no dir fails" '^funlen-test\|proves an exclusion rule but has no fixture dir' "$CFG" "$TMP/fx-arm-excl"
 after '  settings:' $'    funlen:\n      lines: 40' <"$CFG" >"$C"
 xarm "a settings block missing from CONFIGURED fails" '^funlen\|has a settings block but is not in CONFIGURED' "$C"
 after '  settings:' $'    "funlen":\n      lines: 40' <"$CFG" >"$C"
@@ -339,7 +347,7 @@ after '  exclusions:' $'    presets: [comments]' <"$CFG" >"$C"
 xarm "a linters.exclusions key other than rules fails" '^linters\.exclusions\.presets\|is an exclusion block' "$C"
 after '    rules:' $'      - linters: [forbidigo]\n        path: x\\.go' <"$CFG" >"$C"
 xarm "an exclusion rule with no EXCLUDED fixture fails" '^linters\.exclusions\.rules\|6 exclusion rules but 5 EXCLUDED' "$C"
-# and one fewer: the noctx rule's two lines dropped, so the shipped config's two items really are counted
+# and one fewer: the noctx rule's two lines dropped, so the shipped config's five items really are counted
 awk '/^      - linters: \[noctx\]$/ { skip = 2 } skip > 0 { skip--; next } { print }' "$CFG" >"$C"
 xarm "a dropped exclusion rule fails" '^linters\.exclusions\.rules\|4 exclusion rules but 5 EXCLUDED' "$C"
 { cat "$CFG"; printf 'issues:\n  max-same-issues: 0\n'; } >"$C"

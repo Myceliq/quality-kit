@@ -28,7 +28,9 @@ Rules (the drift check enforces these in any repo that wires it into its CI):
   and re-stamp instead.
 - Every golangci-lint linter is on, bar three deprecated duplicates (`exhaustruct`,
   `wsl`, `gomodguard`) whose successors (`exhaustruct_v5`, `wsl_v5`,
-  `gomodguard_v2`) are on. The only exception mechanism is a
+  `gomodguard_v2`) are on. `_test.go` files skip `funlen`, `wsl_v5` and
+  `exhaustruct_v5`, so a test needs no split, padding or `//nolint` for those
+  three; every other linter still checks test files. The only exception mechanism is a
   `//nolint:<linter> // <reason>`, never a config edit. Put it on the offending
   line: on a declaration (a `func`, `type` or `var`) golangci-lint applies it to
   the whole declaration. Each one is counted: a genuinely needed one = bump
