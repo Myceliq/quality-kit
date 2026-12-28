@@ -34,6 +34,17 @@ linters:
       - linters: [forbidigo]
         text: '^use of `io\.ReadAll` forbidden'
         source: '^\s*(return |[\w.]+(, *[\w.]+)* :?= )?io\.ReadAll\(io\.LimitReader\([^;"`/()]*\)\)$'
+      # Test files skip three shape linters: funlen, wsl_v5 and exhaustruct_v5 make test tables and
+      # test functions pad out (a field per row, a blank line per step, a split per 60 lines).
+      # Every other linter still reads _test.go files, and non-test code keeps all three. One rule
+      # per linter, each proved by its <linter>-test fixture: the linter reports incorrect.go and
+      # stays silent on the same code in that fixture's excluded_test.go.
+      - linters: [funlen]
+        path: _test\.go$
+      - linters: [wsl_v5]
+        path: _test\.go$
+      - linters: [exhaustruct_v5]
+        path: _test\.go$
   disable:
     - exhaustruct # superseded by exhaustruct_v5, which is on — operator ruling 2026-12-14
     - wsl # superseded by wsl_v5, which is on — operator ruling 2026-12-14

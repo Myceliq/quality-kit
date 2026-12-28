@@ -883,6 +883,11 @@ swaps same-typed values (#223). Exactly three linters are disabled, by operator 
 `exhaustruct`, `wsl` and `gomodguard`, each deprecated and each superseded by a
 successor (`exhaustruct_v5`, `wsl_v5`, `gomodguard_v2`) that is on. Complexity and
 length limits stay at each linter's own default; the kit sets no number.
+`_test.go` files skip three of them: `funlen`, `wsl_v5` and `exhaustruct_v5`,
+which make test tables and test functions pad out. Every other linter still reads
+test files. The `funlen-test`, `wsl_v5-test` and `exhaustruct_v5-test` fixtures
+prove each exclusion: the linter reports `incorrect.go` and stays silent on the
+same code in the fixture's `excluded_test.go`.
 
 **Banned calls (forbidigo).** `fmt.Print*`, `print` and `println`;
 `exec.Command` (use `exec.CommandContext`); and `io.ReadAll` / `ioutil.ReadAll`,

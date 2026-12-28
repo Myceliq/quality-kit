@@ -129,7 +129,7 @@ check_dir() {
 CONFIGURED=(depguard forbidigo-exec forbidigo-print forbidigo-readall govet-enable-all nolintlint nolintlint-specific)
 # The fixtures that prove an exclusion rule (linters.exclusions.rules): one entry per rule, so a rule added
 # without a pair that proves what it drops and what it keeps fails the cross-check.
-EXCLUDED=(forbidigo-exec forbidigo-readall)
+EXCLUDED=(forbidigo-exec forbidigo-readall funlen-test wsl_v5-test exhaustruct_v5-test)
 
 # cross_check CFG FX — "<name>|<why>" per CONFIGURED entry with no fixture dir in FX, per
 # settings block or forbid pattern in CFG that CONFIGURED does not account for, and per
@@ -338,10 +338,10 @@ xarm "a flow-style settings block fails" '^linters\.settings\.funlen\|is flow st
 after '  exclusions:' $'    presets: [comments]' <"$CFG" >"$C"
 xarm "a linters.exclusions key other than rules fails" '^linters\.exclusions\.presets\|is an exclusion block' "$C"
 after '    rules:' $'      - linters: [forbidigo]\n        path: x\\.go' <"$CFG" >"$C"
-xarm "an exclusion rule with no EXCLUDED fixture fails" '^linters\.exclusions\.rules\|3 exclusion rules but 2 EXCLUDED' "$C"
+xarm "an exclusion rule with no EXCLUDED fixture fails" '^linters\.exclusions\.rules\|6 exclusion rules but 5 EXCLUDED' "$C"
 # and one fewer: the noctx rule's two lines dropped, so the shipped config's two items really are counted
 awk '/^      - linters: \[noctx\]$/ { skip = 2 } skip > 0 { skip--; next } { print }' "$CFG" >"$C"
-xarm "a dropped exclusion rule fails" '^linters\.exclusions\.rules\|1 exclusion rules but 2 EXCLUDED' "$C"
+xarm "a dropped exclusion rule fails" '^linters\.exclusions\.rules\|4 exclusion rules but 5 EXCLUDED' "$C"
 { cat "$CFG"; printf 'issues:\n  max-same-issues: 0\n'; } >"$C"
 xarm "a top-level issues block fails" '^issues\|is an exclusion block' "$C"
 # formatters: is the generated config's last top-level key, so this lands under it.
