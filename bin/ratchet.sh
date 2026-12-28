@@ -3,9 +3,10 @@
 #       ruleOverrides.burnDown and fail when one grew past its recorded count or
 #       reached zero (the entry must then be removed).
 # Where: quality-kit/bin; stamped as .quality/ratchet.sh beside .quality/baseline-rules.sh.
-#        Run by check-drift.sh --ratchet (CI) and by the canonical validate:fast (local).
-# Why:  one implementation for both entry points (booking-platform #1005): a fix that
-#       passed validate:fast used to go red only at CI's ratchet step. It finds
+#        CI runs it through check-drift.sh --ratchet, in every profile. The Python
+#        validate-fast runs it locally too; the TypeScript validate:fast does not, so
+#        there CI is the only place that runs it.
+# Why:  one implementation for both entry points (booking-platform #1005). It finds
 #       baseline-rules.sh next to itself, so the same file runs from the kit's bin/
 #       and from a stamped repo's .quality/.
 set -euo pipefail
