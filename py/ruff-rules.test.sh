@@ -20,22 +20,71 @@ bad() { echo "FAIL $1: $2"; fail=1; }
 # The ruff issue #134 measured with (software-factory's pin). The kit pins no ruff of
 # its own; a different ruff can change what a code flags, so any other version is refused.
 PIN="0.15.2"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+# check_ruff_version <cmd...> — exit 0 iff `<cmd...> --version` prints "ruff $PIN" on stdout
+# alone (stderr is kept separate so uvx's download progress does not spoil the check, and
+# reported alongside stdout when the version is wrong). Prints detail to stderr on failure.
+check_ruff_version() {
+  local errf ver err rc=0 exit_note=""
+  errf="$(mktemp "$TMP/ver-err.XXXXXX")"
+  ver="$("$@" --version 2>"$errf")" || rc=$?
+  err="$(cat "$errf")"
+  rm -f "$errf"
+  if [ "$rc" = 0 ] && [ "$ver" = "ruff $PIN" ]; then
+    return 0
+  fi
+  [ "$rc" = 0 ] || exit_note=" (exit $rc)"
+  printf "%s reports stdout='%s'%s%s\n" "$*" "$ver" "${err:+ stderr='$err'}" "$exit_note" >&2
+  return 1
+}
+
+# Version-check self-tests with stand-in executables; run even where neither ruff nor uvx is installed.
+cat >"$TMP/ruff-ok-stderr" <<EOF
+#!/bin/sh
+echo "Downloading ruff (12.3 MiB)" >&2
+echo "ruff $PIN"
+EOF
+cat >"$TMP/ruff-wrong-ver" <<'EOF'
+#!/bin/sh
+echo "Downloading ruff (12.3 MiB)" >&2
+echo "ruff 0.14.0"
+EOF
+cat >"$TMP/ruff-stderr-only" <<EOF
+#!/bin/sh
+echo "ruff $PIN" >&2
+EOF
+chmod +x "$TMP/ruff-ok-stderr" "$TMP/ruff-wrong-ver" "$TMP/ruff-stderr-only"
+
+rc=0; msg="$(check_ruff_version "$TMP/ruff-ok-stderr" 2>&1)" || rc=$?
+[ "$rc" = 0 ] \
+  && ok "version check accepts ruff $PIN on stdout when stderr carries progress" \
+  || bad "version check accepts ruff $PIN on stdout when stderr carries progress" "rc=$rc $msg"
+
+rc=0; msg="$(check_ruff_version "$TMP/ruff-wrong-ver" 2>&1)" || rc=$?
+[ "$rc" != 0 ] && grep -qF "ruff 0.14.0" <<<"$msg" && grep -qF "Downloading ruff" <<<"$msg" \
+  && ok "version check refuses another version on stdout and reports stdout and stderr" \
+  || bad "version check refuses another version on stdout and reports stdout and stderr" "rc=$rc $msg"
+
+rc=0; msg="$(check_ruff_version "$TMP/ruff-stderr-only" 2>&1)" || rc=$?
+[ "$rc" != 0 ] && grep -qF "stderr='ruff $PIN'" <<<"$msg" \
+  && ok "version check refuses ruff $PIN on stderr only" \
+  || bad "version check refuses ruff $PIN on stderr only" "rc=$rc $msg"
+
 if [ -n "${RUFF_BIN:-}" ]; then RUFF=("$RUFF_BIN")
 elif [ "$(ruff --version 2>/dev/null || true)" = "ruff $PIN" ]; then RUFF=(ruff)
 elif command -v uvx >/dev/null 2>&1; then RUFF=(uvx "ruff@$PIN")
 else
   echo "SKIP ruff rule fixtures (set RUFF_BIN to ruff $PIN, or install uvx)"
-  exit 0
+  [ "$fail" = 0 ] && { echo "ALL PASS"; exit 0; } || { echo FAILURES; exit 1; }
 fi
-ver="$("${RUFF[@]}" --version 2>&1 || true)"
-if [ "$ver" != "ruff $PIN" ]; then
-  bad "ruff is the pinned $PIN" "${RUFF[*]} reports '$ver'"
+if msg="$(check_ruff_version "${RUFF[@]}" 2>&1)"; then
+  ok "ruff is the pinned $PIN"
+else
+  bad "ruff is the pinned $PIN" "$msg"
   echo FAILURES; exit 1
 fi
-ok "ruff is the pinned $PIN"
-
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
 
 # check CONFIG — one "<code>|<problem>" line per problem with CONFIG over a copy of
 # the fixtures; prints nothing when every selected code's pair holds. One ruff run

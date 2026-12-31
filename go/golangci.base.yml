@@ -15,6 +15,9 @@ run:
   # The base of the ${base-path} globs the generated depguard rules use: the go.mod directory,
   # wherever the checkout sits and wherever this config file does.
   relative-path-mode: gomod
+  # Wait for golangci-lint's per-machine lock instead of exiting 3 when another run holds it:
+  # several checkouts share one machine, and a lint that never ran is not a finding.
+  allow-serial-runners: true
 
 linters:
   default: all

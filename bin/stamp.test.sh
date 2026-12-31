@@ -836,17 +836,6 @@ rm -r "$FZ"
 # -shuffle=on, -p and environment), minus -race, and the case fails if no `-race` was dropped, so the
 # SKIP line never claims a drop that did not happen. CI keeps -race: it runs this suite without the
 # flag, so no case-local go. The stamped test-unit is unchanged; this is the kit's own stamp test.
-# cgo_ok [dir]: 0 when cgo is available in dir's go environment (CGO_ENABLED=1 and `go env CC`
-# resolves there), 1 when it is confirmed absent, 2 when `go env` itself failed. Only 1 drops -race:
-# a failed probe keeps it, so the real run decides and fails loudly.
-cgo_ok() {
-  local enabled cc
-  enabled="$(cd "${1:-.}" && GOTOOLCHAIN=local go env CGO_ENABLED 2>/dev/null)" || return 2
-  [ "$enabled" = 1 ] || return 1
-  cc="$(cd "${1:-.}" && GOTOOLCHAIN=local go env CC 2>/dev/null)" || return 2
-  cc="${cc%% *}"
-  [ -n "$cc" ] && (cd "${1:-.}" && command -v "$cc" >/dev/null 2>&1) || return 1
-}
 # validate_args [dir]: dir is the module the case runs in, where cgo is probed. Sets VALIDATE_ARGS
 # and, when -race is dropped, NORACE_GO to the real go the case-local one runs (resolved on the
 # caller's PATH).
@@ -864,14 +853,6 @@ validate_args() {
   else
     echo "VULN go: make validate runs vuln (govulncheck ./...): FACTORY_GATE is not 1"
   fi
-}
-# norace_go <dir> <real go>: writes <dir>/go. For `go test` it drops each argument that is exactly
-# `-race` and then touches <dir>/dropped; every other argument and every other go command pass
-# through unchanged. It execs <real go>, an absolute path, never a PATH lookup that could find itself.
-norace_go() {
-  printf '#!/bin/sh\nif [ "${1:-}" = test ]; then\n  for a; do shift; if [ "$a" = -race ]; then : > "%s/dropped"; else set -- "$@" "$a"; fi; done\nfi\nexec "%s" "$@"\n' \
-    "$1" "$2" > "$1/go"
-  chmod +x "$1/go"
 }
 # run_validate_case <run>: the case itself, `<run> make VALIDATE_ARGS`. <run> puts RACE_WRAP (when
 # set) first on its PATH. RACE_WRAP is set for that one call only and its directory is removed after,
@@ -1303,7 +1284,7 @@ GO
   # control, so the case below is not vacuous); `make lint` still reads the generated file and
   # reports the forbidden call.
   printf 'version: "2"\nlinters:\n  default: none\n  enable: [ineffassign]\n' > "$V/.golangci.yaml"
-  rc=0; out="$(cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 golangci-lint run ./... 2>&1)" || rc=$?
+  rc=0; out="$(cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 golangci-lint run --allow-serial-runners ./... 2>&1)" || rc=$?
   [ "$rc" = 0 ] && [ "$(grep -c 'forbidigo' <<<"$out")" = 0 ] \
     && ok "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" || bad "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" "rc=$rc $out"
   rc=0; out="$(mk lint)" || rc=$?
