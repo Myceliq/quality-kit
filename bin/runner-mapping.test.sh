@@ -37,6 +37,35 @@ for name, keys in jobs.items():
 PY
 }
 
+timeout_violations() { # timeout_violations <workflow>: one line per job without a whole-number timeout-minutes in 1..30
+  python3 - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+lines = [l for l in text.split("\n") if l.strip() and not l.lstrip().startswith("#")]
+if lines.count("jobs:") != 1:
+    sys.exit("no single top-level jobs: block")
+jobs, name = {}, None
+for l in lines[lines.index("jobs:") + 1:]:
+    if not l.startswith(" "):
+        break
+    if re.match(r"  \S", l):
+        name = l.strip()
+        jobs[name] = []
+    elif name and re.match(r"    \S", l):
+        jobs[name].append(l.strip())
+if not jobs:
+    print("no jobs found")
+for name, keys in jobs.items():
+    timeouts = [k for k in keys if re.match(r"""["']?timeout-minutes["']?\s*:""", k)]
+    if len(timeouts) != 1:
+        print(f"{name} {timeouts}")
+        continue
+    m = re.fullmatch(r"timeout-minutes:\s*([1-9][0-9]*)(?:\s+#.*)?", timeouts[0])
+    if not m or not (1 <= int(m[1]) <= 30):
+        print(f"{name} {timeouts}")
+PY
+}
+
 # What: where <workflow>'s first job runs when HEAVY_RUNNER is <variable> and the event is <payload>.
 # Why:  the expression is what keeps a fork's code off a self-hosted machine, so the shipped text is
 #       evaluated, not only pinned. This is a stand-in for GitHub's evaluator, for the operators the
@@ -123,6 +152,29 @@ CASES
   { cat "$ROOT/$t"; printf '\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n'; } > "$TMP/m.yml"
   [[ "$(violations "$TMP/m.yml" 2>&1)" == "second: "* ]] && ok "$t: a second job on a bare runner is refused" \
     || bad "$t: a second job on a bare runner is refused" "accepted"
+
+  # Every job carries a bounded timeout-minutes (whole number 1..30), so a hung run cannot hold a
+  # runner for GitHub's 6-hour default (#230). Control: dropping the line fails the same check.
+  out="$(timeout_violations "$ROOT/$t" 2>&1)" || out="unreadable: $out"
+  [ -z "$out" ] && ok "$t: every job has a whole-number timeout-minutes in 1..30" \
+    || bad "$t: every job has a whole-number timeout-minutes in 1..30" "$out"
+
+  grep -v '^    timeout-minutes:' "$ROOT/$t" > "$TMP/no-timeout.yml"
+  ! cmp -s "$ROOT/$t" "$TMP/no-timeout.yml" \
+    && [[ "$(timeout_violations "$TMP/no-timeout.yml" 2>&1)" == "quality: "* ]] \
+    && ok "$t: control — a copy without timeout-minutes is refused" \
+    || bad "$t: control — a copy without timeout-minutes is refused" "accepted"
+
+  while IFS='|' read -r what val; do
+    V="$val" awk '/^    timeout-minutes: / { print "    timeout-minutes: " ENVIRON["V"]; next } { print }' "$ROOT/$t" > "$TMP/bad-timeout.yml"
+    [[ "$(timeout_violations "$TMP/bad-timeout.yml" 2>&1)" == "quality: "* ]] \
+      && ok "$t: timeout-minutes $what is refused" \
+      || bad "$t: timeout-minutes $what is refused" "accepted"
+  done <<'CASES'
+zero|0
+above 30|31
+non-integer|20.5
+CASES
 done
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
