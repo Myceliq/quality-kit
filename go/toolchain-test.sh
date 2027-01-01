@@ -1,7 +1,7 @@
 # What: the kit's go suites' one rule for a toolchain that is not go/PINS'. Sourced (never run, never
 #       stamped) after the suite defines bad() and sources go/PINS.
-# Where: quality-kit/go; used by bin/stamp.test.sh, bin/check-drift.test.sh, bin/go-config.test.sh and
-#        go/golangci-rules.test.sh.
+# Where: quality-kit/go; used by bin/stamp.test.sh, bin/check-drift.test.sh, bin/go-config.test.sh,
+#        bin/loc-budget.test.sh, go/golangci-rules.test.sh and go/test-parallelism.test.sh.
 # Why:  a Go other than the pin reads and builds the fixtures differently: an older one refuses their
 #       `go 1.27` line under GOTOOLCHAIN=local and rejects an `ignore` directive, so a case that needs
 #       a real tool runs only on the pinned one. A missing or different tool FAILS, the same rule
