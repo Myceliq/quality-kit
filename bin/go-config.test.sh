@@ -37,7 +37,9 @@ release_lock() {
     rm -f "$T/holder-sleep.pid"
   fi
 }
+linter=""
 cleanup() {
+  [ -z "$linter" ] || kill "$linter" 2>/dev/null || true
   release_lock
   rm -rf "$T"
 }
@@ -478,18 +480,36 @@ else
       release_lock
     fi
 
-    # Generated config: holds allow-serial-runners: true, so it waits ~3s for the lock and exits 0.
-    if hold_lock 3 "allow-serial-runners"; then
+    # Generated config: with allow-serial-runners: true it waits for the lock and then exits 0. A run that
+    # ignored the lock would end while it is still held, so the lock is kept for more than twice as long as the
+    # same run takes without a holder, and given up only after the linter was seen still waiting.
+    lint_serial() {
+      cd "$M" && TMPDIR="$LTMP" exec "$GL" run --config "$T/serial.yml" --enable-only depguard \
+        --issues-exit-code 0 --show-stats=false ./...
+    }
+    t0=$SECONDS
+    rc=0
+    (lint_serial) >"$T/serial-free.out" 2>&1 || rc=$?
+    free_run=$((SECONDS - t0))
+    if [ "$rc" != 0 ]; then
+      bad "control: the generated config exits 0 while nobody holds the lock" \
+        "exit $rc: $(tr '\n' ' ' <"$T/serial-free.out")"
+    elif hold_lock 300 "allow-serial-runners"; then
+      (lint_serial) >"$T/serial.out" 2>&1 &
+      linter=$!
+      sleep "$((2 * free_run + 4))"
+      waited=no
+      if kill -0 "$linter" 2>/dev/null && kill -0 "$holder" 2>/dev/null; then waited=yes; fi
+      release_lock
       rc=0
-      (cd "$M" && TMPDIR="$LTMP" "$GL" run --config "$T/serial.yml" --enable-only depguard \
-        --issues-exit-code 0 --show-stats=false ./... >"$T/serial.out" 2>&1) || rc=$?
-      if [ "$rc" = 0 ]; then
+      wait "$linter" || rc=$?
+      linter=""
+      if [ "$rc" = 0 ] && [ "$waited" = yes ]; then
         ok "the generated config waits for a held lock (allow-serial-runners) and exits 0"
       else
         bad "the generated config waits for a held lock (allow-serial-runners) and exits 0" \
-          "exit $rc: $(tr '\n' ' ' <"$T/serial.out")"
+          "exit $rc, still waiting while the lock was held: $waited: $(tr '\n' ' ' <"$T/serial.out")"
       fi
-      release_lock
     fi
   fi
 fi
