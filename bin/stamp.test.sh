@@ -1303,7 +1303,7 @@ GO
   # control, so the case below is not vacuous); `make lint` still reads the generated file and
   # reports the forbidden call.
   printf 'version: "2"\nlinters:\n  default: none\n  enable: [ineffassign]\n' > "$V/.golangci.yaml"
-  rc=0; out="$(cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 golangci-lint run ./... 2>&1)" || rc=$?
+  rc=0; out="$(cd "$V" && PATH="$GOPATHS" GOTOOLCHAIN=local GOFLAGS=-p=4 GOMEMLIMIT=2GiB nice -n 10 golangci-lint run --allow-serial-runners ./... 2>&1)" || rc=$?
   [ "$rc" = 0 ] && [ "$(grep -c 'forbidigo' <<<"$out")" = 0 ] \
     && ok "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" || bad "go: control — a bare golangci-lint run obeys a sibling .golangci.yaml" "rc=$rc $out"
   rc=0; out="$(mk lint)" || rc=$?

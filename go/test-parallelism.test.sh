@@ -70,6 +70,8 @@ rc=0; out="$(cd "$M" && GO_TEST_P=4 make -s test-unit 2>&1)" || rc=$?
 [ "$rc" != 0 ] && [[ "$out" == *'the failing test ran'* ]] \
   || { echo "GO_TEST_P=4: test-unit did not fail on the failing test: exit $rc: $out" >&2; exit 1; }
 
+# -race needs a C compiler. The factory's sealed gate and its commit check both give this repository one
+# (software-factory#6202, software-factory#6225), so there is no fallback for FACTORY_GATE=1 here.
 rc=0; out="$(cd "$M" && go test -race -shuffle=on -p 4 -run=^_ ./... 2>&1)" || rc=$?
 [ "$rc" = 0 ] && [[ "$out" == *'[no tests to run]'* ]] && [[ "$out" != *'the failing test ran'* ]] \
   || { echo "control: go test -race -shuffle=on -p 4 -run=^_ ./... did not pass with no tests run: exit $rc: $out" >&2; exit 1; }

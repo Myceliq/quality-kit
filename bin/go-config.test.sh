@@ -20,7 +20,30 @@ bad() { echo "FAIL $1: $2"; fail=1; }
 . "$KIT/go/toolchain-test.sh"
 
 T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
+holder=""
+release_lock() {
+  local was_alive=0 spid=""
+  if [ -n "${holder:-}" ]; then
+    if kill -0 "$holder" 2>/dev/null; then was_alive=1; fi
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    holder=""
+  fi
+  if [ -f "${T:-}/holder-sleep.pid" ]; then
+    if [ "$was_alive" = 1 ]; then
+      spid="$(cat "$T/holder-sleep.pid" 2>/dev/null || true)"
+      [ -z "$spid" ] || kill "$spid" 2>/dev/null || true
+    fi
+    rm -f "$T/holder-sleep.pid"
+  fi
+}
+linter=""
+cleanup() {
+  [ -z "$linter" ] || kill "$linter" 2>/dev/null || true
+  release_lock
+  rm -rf "$T"
+}
+trap cleanup EXIT
 gen() { python3 -I "$GEN" "$KIT" "$T" "$@"; } # gen <contract>
 
 # --- the skeleton: one main rule, standard library only ---
@@ -57,6 +80,8 @@ grep -qxF '          files: ["${base-path}/p/**", "!${base-path}/p/q/**"]' "$T/n
 grep -q '\*\*/' "$T/nest.yml" && bad "no system glob is unanchored" "$(grep -n '\*\*/' "$T/nest.yml" | head -3)" || ok "no system glob is unanchored"
 grep -qx 'run:' "$T/nest.yml" && grep -qx '  relative-path-mode: gomod' "$T/nest.yml" \
   && ok "the config makes \${base-path} the go.mod directory" || bad "the config makes \${base-path} the go.mod directory" "run.relative-path-mode: gomod is missing"
+grep -qx '  allow-serial-runners: true' "$T/nest.yml" \
+  && ok "the config sets run.allow-serial-runners: true" || bad "the config sets run.allow-serial-runners: true" "run.allow-serial-runners: true is missing"
 # a parent is denied its nested system unless it lists it
 [ "$(grep -c 'pkg: "m.io/x/p/q' "$T/nest.yml")" = 2 ] && grep -q 'system p/q is not in may_import of p' "$T/nest.yml" \
   && ok "a parent system denies its nested system" || bad "a parent system denies its nested system" "no deny entries"
@@ -395,5 +420,98 @@ armed "an import of a module nested in an allowed module's path is reported unti
 printf '{"module": "example.com/s", "modules": {"example.org/big": "the allowed one", "example.org/big/sub": "its own reason"}}\n' >"$T/splitmod2.json"
 got="$(reported "$SP" "$T/splitmod2.json")" || got="error: $got"
 armed "listing the nested module silences it" "$got" ""
+
+# allow-serial-runners (#211): when another process holds $TMPDIR/golangci-lint.lock, a config
+# without it exits 3 ("parallel golangci-lint is running"), while the generated config waits and
+# exits 0. Private TMPDIR under $T so this neither disturbs nor depends on other runs.
+if ! command -v flock >/dev/null 2>&1; then
+  echo "SKIP allow-serial-runners lock wait (flock not on PATH)"
+else
+  LTMP="$T/lock-tmp"
+  mkdir -p "$LTMP"
+  python3 -I "$GEN" "$KIT" "$M" "$T/allowed.json" >"$T/serial.yml"
+  grep -v '^  allow-serial-runners:' "$T/serial.yml" >"$T/noserial.yml"
+  if cmp -s "$T/serial.yml" "$T/noserial.yml"; then
+    bad "control: removing allow-serial-runners changes the generated config" "allow-serial-runners line not found"
+  else
+    # hold_lock <seconds> <label> — hold $LTMP/golangci-lint.lock in the background via flock
+    # and wait (bounded) until flock -n observes it held.
+    hold_lock() {
+      local secs="$1" label="$2" prc
+      rm -f "$T/holder-sleep.pid"
+      flock -o -- "$LTMP/golangci-lint.lock" sh -c 'echo "$$" >"$1"; exec sleep "$2"' _ "$T/holder-sleep.pid" "$secs" </dev/null >/dev/null 2>&1 &
+      holder=$!
+      for _ in $(seq 50); do
+        prc=0
+        flock -n -E 75 -- "$LTMP/golangci-lint.lock" true 2>"$T/flock.err" || prc=$?
+        if [ "$prc" = 75 ] && [ -s "$T/holder-sleep.pid" ]; then
+          return 0
+        elif [ "$prc" != 0 ] && [ "$prc" != 75 ]; then
+          bad "$label: flock -n probe on golangci-lint.lock works" "exit $prc: $(tr '\n' ' ' <"$T/flock.err")"
+          release_lock
+          return 1
+        fi
+        sleep 0.05
+      done
+      bad "$label: flock held golangci-lint.lock before starting the linter" "lock not observed held"
+      release_lock
+      return 1
+    }
+
+    # Control first, while the lock is held. Use a generous hold duration (killed right after
+    # the run) so slow startup or a short lock retry cannot outlast the holder.
+    if hold_lock 20 "control"; then
+      t0=$SECONDS
+      rc=0
+      (cd "$M" && TMPDIR="$LTMP" "$GL" run --config "$T/noserial.yml" --enable-only depguard \
+        --issues-exit-code 0 --show-stats=false ./... >"$T/noserial.out" 2>&1) || rc=$?
+      elapsed=$((SECONDS - t0))
+      if [ "$rc" = 3 ] && grep -qF "parallel golangci-lint is running" "$T/noserial.out"; then
+        ok "control: without allow-serial-runners, golangci-lint exits 3 while the lock is held"
+      else
+        still=no; prc=0
+        flock -n -E 75 "$LTMP/golangci-lint.lock" true 2>/dev/null || prc=$?
+        if [ "$prc" = 75 ]; then still=yes; fi
+        alive=no
+        if kill -0 "$holder" 2>/dev/null; then alive=yes; fi
+        bad "control: without allow-serial-runners, golangci-lint exits 3 while the lock is held" \
+          "exit $rc (elapsed=${elapsed}s, lock_held=$still, holder_alive=$alive): $(tr '\n' ' ' <"$T/noserial.out")"
+      fi
+      release_lock
+    fi
+
+    # Generated config: with allow-serial-runners: true it waits for the lock and then exits 0. A run that
+    # ignored the lock would end while it is still held, so the lock is kept for more than twice as long as the
+    # same run takes without a holder, and given up only after the linter was seen still waiting.
+    lint_serial() {
+      cd "$M" && TMPDIR="$LTMP" exec "$GL" run --config "$T/serial.yml" --enable-only depguard \
+        --issues-exit-code 0 --show-stats=false ./...
+    }
+    t0=$SECONDS
+    rc=0
+    (lint_serial) >"$T/serial-free.out" 2>&1 || rc=$?
+    free_run=$((SECONDS - t0))
+    if [ "$rc" != 0 ]; then
+      bad "control: the generated config exits 0 while nobody holds the lock" \
+        "exit $rc: $(tr '\n' ' ' <"$T/serial-free.out")"
+    elif hold_lock 300 "allow-serial-runners"; then
+      (lint_serial) >"$T/serial.out" 2>&1 &
+      linter=$!
+      sleep "$((2 * free_run + 4))"
+      waited=no
+      if kill -0 "$linter" 2>/dev/null && kill -0 "$holder" 2>/dev/null; then waited=yes; fi
+      release_lock
+      rc=0
+      wait "$linter" || rc=$?
+      linter=""
+      if [ "$rc" = 0 ] && [ "$waited" = yes ]; then
+        ok "the generated config waits for a held lock (allow-serial-runners) and exits 0"
+      else
+        bad "the generated config waits for a held lock (allow-serial-runners) and exits 0" \
+          "exit $rc, still waiting while the lock was held: $waited: $(tr '\n' ' ' <"$T/serial.out")"
+      fi
+    fi
+  fi
+fi
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
