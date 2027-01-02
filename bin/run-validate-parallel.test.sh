@@ -358,12 +358,27 @@ rvp_pid=$!
 for _ in $(seq 1 50); do [ -f "$TMP/rvp-child.pid" ] && break; sleep 0.05; done
 rvp_child="$(cat "$TMP/rvp-child.pid" 2>/dev/null || true)"
 kill -TERM "$rvp_pid" 2>/dev/null || true
-wait "$rvp_pid" 2>/dev/null || true
-if [ -n "$rvp_child" ] && ! kill -0 "$rvp_child" 2>/dev/null; then
-  ok "SIGTERM terminates stage process groups including TERM-ignoring children"
+rvp_exited=0
+for _ in $(seq 1 80); do
+  if ! kill -0 "$rvp_pid" 2>/dev/null; then
+    rvp_exited=1
+    break
+  fi
+  sleep 0.1
+done
+if [ "$rvp_exited" = 0 ]; then
+  kill -9 "$rvp_pid" ${rvp_child:+"$rvp_child"} 2>/dev/null || true
+  wait "$rvp_pid" 2>/dev/null || true
+  bad "SIGTERM terminates stage process groups including TERM-ignoring children" "timed out waiting for rvp_pid=$rvp_pid child=$rvp_child"
 else
-  [ -n "$rvp_child" ] && kill -KILL "$rvp_child" 2>/dev/null || true
-  bad "SIGTERM terminates stage process groups including TERM-ignoring children" "child=$rvp_child"
+  rvp_rc=0
+  wait "$rvp_pid" 2>/dev/null || rvp_rc=$?
+  if [ "$rvp_rc" -ne 0 ] && [ -n "$rvp_child" ] && ! kill -0 "$rvp_child" 2>/dev/null; then
+    ok "SIGTERM terminates stage process groups including TERM-ignoring children"
+  else
+    [ -n "$rvp_child" ] && kill -KILL "$rvp_child" 2>/dev/null || true
+    bad "SIGTERM terminates stage process groups including TERM-ignoring children" "rc=$rvp_rc child=$rvp_child"
+  fi
 fi
 
 # 12. Armed negative: parallel unit_tests preserves pipefail (false | cat fails)

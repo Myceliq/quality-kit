@@ -89,7 +89,27 @@ mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|fail
   mkdir -p "$bin"
   for t in oxfmt oxlint tsc next; do
     rc=0; [ "$t" != "$3" ] || rc=1
-    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit %s\n' "$t" "$2" "$rc" > "$bin/$t"
+    if [ "$t" = next ]; then
+      printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit %s\n' "$t" "$2" "$rc" > "$bin/$t"
+    else
+      cat > "$bin/$t" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${SYNC_DIR:-}" ]; then
+  touch "\$SYNC_DIR/$t.started"
+  synced=0
+  for _ in \$(seq 1 100); do
+    if [ -f "\$SYNC_DIR/oxfmt.started" ] && [ -f "\$SYNC_DIR/oxlint.started" ] \\
+      && [ -f "\$SYNC_DIR/tsc.started" ] && [ -f "\$SYNC_DIR/vitest.started" ]; then
+      synced=1; break
+    fi
+    sleep 0.05
+  done
+  [ "\$synced" = 1 ] || { echo "sync timeout: $t" >&2; exit 1; }
+fi
+echo "$t \$*" >> "$2"
+exit $rc
+EOF
+    fi
   done
   cat > "$bin/vitest" <<EOF
 #!/usr/bin/env bash
@@ -99,6 +119,18 @@ case "\$*" in "list --filesOnly"*)
   case "$4" in *nolist) exit 1 ;; noselected | passnone) files='[]' ;; *) files='[{"file": "x"}]' ;; esac
   out="\${@: -1}"; echo "\$files" > "\${out#--json=}"; exit 0 ;;
 esac
+if [ -n "\${SYNC_DIR:-}" ]; then
+  touch "\$SYNC_DIR/vitest.started"
+  synced=0
+  for _ in \$(seq 1 100); do
+    if [ -f "\$SYNC_DIR/oxfmt.started" ] && [ -f "\$SYNC_DIR/oxlint.started" ] \\
+      && [ -f "\$SYNC_DIR/tsc.started" ] && [ -f "\$SYNC_DIR/vitest.started" ]; then
+      synced=1; break
+    fi
+    sleep 0.05
+  done
+  [ "\$synced" = 1 ] || { echo "sync timeout: vitest" >&2; exit 1; }
+fi
 echo "vitest \$*" >> "$2"
 case "$4:\$*" in
   nofiles:*--changed*) echo 'No test files found, exiting with code 0' ;;
@@ -280,7 +312,8 @@ done
 
 # --- every non-test validate command still runs in full ----------------------------
 fixture npm nextjs ok - src/a.ts
-step pull_request "$B"
+mkdir -p "$TMP/sync-pr"
+SYNC_DIR="$TMP/sync-pr" step pull_request "$B"
 log_parallel_is "pull request still runs format, lint, typecheck and build" \
   "$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' "vitest run --changed $B" 'next build')"
 : > "$LOG"
@@ -310,7 +343,7 @@ else
 fi
 : > "$LOG"
 QK_VALIDATE_PARALLEL=0 step pull_request "$B"
-if [ "$RC" != 0 ] && [ "$(grep -cE '^(vitest|next build)' "$LOG" || true)" = 0 ]; then
+if [ "$RC" != 0 ] && grep -qx 'tsc --noEmit' "$LOG" && [ "$(grep -cE '^(vitest|next build)' "$LOG" || true)" = 0 ]; then
   ok "a failing non-test command with QK_VALIDATE_PARALLEL=0 short-circuits before vitest and build"
 else
   bad "a failing non-test command with QK_VALIDATE_PARALLEL=0 short-circuits before vitest and build" "rc=$RC log: [$(cat "$LOG")] out: $(cat "$TMP/step.out")"
@@ -420,7 +453,8 @@ full_log="$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' '
 
 fixture npm nextjs ok - src/a.ts
 merge_group_set '"full"'
-step merge_group "$B"
+mkdir -p "$TMP/sync-mg"
+SYNC_DIR="$TMP/sync-mg" step merge_group "$B"
 log_parallel_is "npm: merge group with mergeGroup \"full\" runs the whole validate" "$full_log"
 : > "$LOG"
 QK_VALIDATE_PARALLEL=0 step merge_group "$B"
