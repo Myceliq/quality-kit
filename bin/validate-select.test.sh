@@ -481,8 +481,12 @@ for C in '{not json' '[]' '{"unitSelection": "select"}' '{"unitSelection": {"mer
          '{"unitSelection": {"mergeGroup": "fulll"}}'; do
   fixture npm nextjs ok - src/a.ts
   printf '%s\n' "$C" > "$W/.quality-kit.json"
-  step merge_group "$B"
+  sync_bad="$(mktemp -d "$TMP/sync-bad.XXXXXX")"
+  SYNC_DIR="$sync_bad" step merge_group "$B"
   log_parallel_is "npm: merge group with .quality-kit.json [$C] falls closed to the full suite" "$full_log"
+  : > "$LOG"
+  QK_VALIDATE_PARALLEL=0 step merge_group "$B"
+  log_is "npm: merge group with .quality-kit.json [$C] and QK_VALIDATE_PARALLEL=0 keeps exact ordered chain" "$full_log"
 done
 
 fixture pnpm nextjs ok - src/a.ts
@@ -1081,6 +1085,21 @@ for v in npm pnpm; do
   (cd "$W" && echo 'export const second = "none";' > scripts/generated.js && gitc -c core.hooksPath=/dev/null commit -qam generated)
   select_run "$v" pull_request
   expect_sel "$v: a package the change's install script wrote is not the one the selector imports" selected "$FULL src/c.test.ts" "selected - 1"
+done
+# Armed negative: mismatched RUNNER_SHA256 fails closed before prevalidate or any stage
+# on 'Validate with the selected unit tests' for both npm and pnpm.
+for v in npm pnpm; do
+  fixture "$v" two ok - src/a.ts
+  rm -f "$TMP/sel-prevalidate.ran"
+  (cd "$W" && PRE_MARKER="$TMP/sel-prevalidate.ran" python3 -c 'import json,os,shlex; p="package.json"; d=json.load(open(p)); d["scripts"]["prevalidate"]="touch " + shlex.quote(os.environ["PRE_MARKER"]); json.dump(d, open(p, "w"))')
+  OVERRIDE_RUNNER_SHA256=0000000000000000000000000000000000000000000000000000000000000000 select_run "$v" pull_request
+  if [ "$MODE" = selected ] && [ "$RC" != 0 ] && grep -q 'sha256 mismatch' "$TMP/step.out" \
+    && [ ! -e "$TMP/sel-prevalidate.ran" ] && [ ! -s "$LOG" ]; then
+    ok "$v: armed: mismatched RUNNER_SHA256 fails closed on selected Validate before prevalidate or any stage"
+  else
+    bad "$v: armed: mismatched RUNNER_SHA256 fails closed on selected Validate before prevalidate or any stage" \
+      "mode=[$MODE] rc=$RC sentinel=$(ls -la "$TMP/sel-prevalidate.ran" 2>/dev/null || echo absent) log: [$(cat "$LOG" 2>/dev/null || true)] out: $(cat "$TMP/step.out")"
+  fi
 done
 fi
 
