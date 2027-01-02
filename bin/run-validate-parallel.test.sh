@@ -148,8 +148,10 @@ export TEST_LOG="$TMP/log_req" FAIL_STAGE=validate:repo
 rc=0
 out="$(cd "$d" && PATH="$TMP/bin:$PATH" bash "$RVP" "npm run test:unit && npm run validate:repo && npm run build" 2>&1)" || rc=$?
 unset FAIL_STAGE
+want_req="$(printf '%s\n' start:unit_tests end:unit_tests start:validate:repo end:validate:repo)"
 if [ "$rc" != 0 ] && grep -q 'required validate:repo script is missing from package.json — running serially' <<<"$out" \
-  && [ "$(grep -c '^start:build$' "$TEST_LOG" || true)" = 0 ]; then
+  && grep -q 'boom:validate:repo' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$want_req" ]; then
   ok "required validate:repo missing from package.json falls back to serial and skips build"
 else
   bad "required validate:repo missing from package.json falls back to serial and skips build" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
