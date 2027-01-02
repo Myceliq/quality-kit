@@ -212,18 +212,18 @@ log_is() { # log_is <name> <expected whole log>
   local got; got="$(cat "$LOG" 2>/dev/null || true)"
   [ "$RC" = 0 ] && [ "$got" = "$2" ] && ok "$1" || bad "$1" "rc=$RC log: [$got] output: $(cat "$TMP/step.out")"
 }
-log_parallel_is() { # log_parallel_is <name> <expected lines>: exact multiset, and next build after static checks
-  local got want_sorted got_sorted build_ln pre_max
+log_parallel_is() { # log_parallel_is <name> <expected lines>: exact multiset, and next build strictly last after Wave 1
+  local got want_sorted got_sorted build_ln wave1_max
   got="$(cat "$LOG" 2>/dev/null || true)"
   got_sorted="$(printf '%s\n' "$got" | LC_ALL=C sort)"
   want_sorted="$(printf '%s\n' "$2" | LC_ALL=C sort)"
   build_ln="$(grep -n '^next build$' <<<"$got" | head -n1 | cut -d: -f1 || true)"
-  pre_max="$(grep -nE '^(oxfmt|oxlint|tsc) ' <<<"$got" | tail -n1 | cut -d: -f1 || true)"
+  wave1_max="$(grep -nE '^(oxfmt|oxlint|tsc|vitest) ' <<<"$got" | tail -n1 | cut -d: -f1 || true)"
   if [ "$RC" = 0 ] && [ "$got_sorted" = "$want_sorted" ] \
-    && { [ -z "$build_ln" ] || [ -z "$pre_max" ] || [ "$build_ln" -gt "$pre_max" ]; }; then
+    && { [ -z "$build_ln" ] || [ -z "$wave1_max" ] || [ "$build_ln" -gt "$wave1_max" ]; }; then
     ok "$1"
   else
-    bad "$1" "rc=$RC build_ln=${build_ln:-none} pre_max=${pre_max:-none} log: [$got] output: $(cat "$TMP/step.out")"
+    bad "$1" "rc=$RC build_ln=${build_ln:-none} wave1_max=${wave1_max:-none} log: [$got] output: $(cat "$TMP/step.out")"
   fi
 }
 

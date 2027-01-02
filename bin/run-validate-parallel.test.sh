@@ -38,6 +38,17 @@ fi
 if [ -n "${BUILD_SYNC_DIR:-}" ] && [ "$script" = build ]; then
   touch "$BUILD_SYNC_DIR/build.started"
 fi
+if [ -n "${BUILD_SYNC_DIR:-}" ] && [ "$script" = validate:repo ]; then
+  build_synced=0
+  for _ in $(seq 1 100); do
+    if [ -f "$BUILD_SYNC_DIR/build.started" ]; then
+      build_synced=1
+      break
+    fi
+    sleep 0.02
+  done
+  [ "$build_synced" = 1 ] || { echo "sync timeout waiting for build.started in validate:repo" >&2; exit 1; }
+fi
 if [ -n "${STAGE_SLEEP:-}" ]; then sleep "$STAGE_SLEEP"; fi
 echo "end:$script" >> "$TEST_LOG"
 if [ "${FAIL_STAGE:-}" = "$script" ]; then
@@ -107,44 +118,66 @@ else
     "rc=$rc wave1_end=$wave1_end repo_start=$repo_start repo_end=$repo_end build_start=$build_start log=$(cat "$TEST_LOG") out=$out"
 fi
 
-# 1b. Opt-in parallelValidateRepo: true runs validate:repo concurrently with unit_tests and gates build on static checks only
-export TEST_LOG="$TMP/log1b" SYNC_DIR="$TMP/sync1b" SYNC_WAIT_REPO=1
-mkdir -p "$SYNC_DIR" "$TMP/d-par-repo"
-printf '{"parallelValidateRepo": true}\n' > "$TMP/d-par-repo/.quality-kit.json"
+# 1b. Opt-in parallelValidateOverlap: true runs validate:repo concurrently with unit_tests and launches build as soon as static checks pass
+export TEST_LOG="$TMP/log1b" SYNC_DIR="$TMP/sync1b" SYNC_WAIT_REPO=1 BUILD_SYNC_DIR="$TMP/buildsync1b"
+mkdir -p "$SYNC_DIR" "$BUILD_SYNC_DIR" "$TMP/d-par-repo"
+printf '{"parallelValidateOverlap": true}\n' > "$TMP/d-par-repo/.quality-kit.json"
 : > "$TEST_LOG"
 rc=0
 out="$(cd "$TMP/d-par-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+unset BUILD_SYNC_DIR
 build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
 pre_last="$(grep -nE '^end:(format:check|lint|typecheck)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
+unit_end="$(grep -n '^end:unit_tests$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
+repo_end="$(grep -n '^end:validate:repo$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
 if [ "$rc" = 0 ] \
   && [ -f "$SYNC_DIR/unit_tests.started" ] && [ -f "$SYNC_DIR/validate_repo.started" ] \
-  && [ "$build_start" -gt "$pre_last" ] \
+  && [ "$build_start" -gt "$pre_last" ] && [ "$build_start" -lt "$unit_end" ] && [ "$build_start" -lt "$repo_end" ] \
   && grep -q 'validate-parallel: 6 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
-  ok "parallelValidateRepo: true runs validate:repo concurrently with unit_tests and gates build on static checks"
+  ok "parallelValidateOverlap: true overlaps validate:repo, unit_tests, and build after static checks"
 else
-  bad "parallelValidateRepo: true runs validate:repo concurrently with unit_tests and gates build on static checks" \
-    "rc=$rc build_start=$build_start pre_last=$pre_last log=$(cat "$TEST_LOG") out=$out"
+  bad "parallelValidateOverlap: true overlaps validate:repo, unit_tests, and build after static checks" \
+    "rc=$rc build_start=$build_start pre_last=$pre_last unit_end=$unit_end repo_end=$repo_end log=$(cat "$TEST_LOG") out=$out"
 fi
 unset SYNC_DIR SYNC_WAIT_REPO
 
-# 1c. package.json without validate:repo in default mode: build runs after static checks without waiting for unit_tests or validate:repo
+# 1c. Default mode without validate:repo in chain: unit_tests runs concurrently with static checks; build waits for ALL of Wave 1
 mkdir -p "$TMP/d-no-repo" "$TMP/sync1c"
 printf '{"scripts":{"format:check":"x","lint":"x","typecheck":"x","test:unit":"x","build":"x"}}\n' > "$TMP/d-no-repo/package.json"
-export TEST_LOG="$TMP/log1c" BUILD_SYNC_DIR="$TMP/sync1c"
+export TEST_LOG="$TMP/log1c" SYNC_DIR="$TMP/sync1c" SYNC_WAIT_REPO=0
 : > "$TEST_LOG"
 rc=0
-out="$(cd "$TMP/d-no-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
-unset BUILD_SYNC_DIR
+out="$(cd "$TMP/d-no-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "npm run format:check && npm run lint && npm run typecheck && npm run test:unit && npm run build" 2>&1)" || rc=$?
+unset SYNC_DIR SYNC_WAIT_REPO
 pre_last="$(grep -nE '^end:(format:check|lint|typecheck)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
+unit_end="$(grep -n '^end:unit_tests$' "$TEST_LOG" | cut -d: -f1 || echo 999)"
 build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
-unit_end="$(grep -n '^end:unit_tests$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
-if [ "$rc" = 0 ] && [ "$build_start" -gt "$pre_last" ] && [ "$build_start" -lt "$unit_end" ] \
-  && grep -q 'validate-parallel: 6 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
-  ok "default mode starts build after static checks without waiting for unit_tests when validate:repo is absent from package.json"
+if [ "$rc" = 0 ] && [ "$build_start" -gt "$pre_last" ] && [ "$build_start" -gt "$unit_end" ] \
+  && grep -q 'validate-parallel: 5 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
+  ok "default mode waits for static checks and unit_tests before starting build"
 else
-  bad "default mode starts build after static checks without waiting for unit_tests when validate:repo is absent from package.json" \
+  bad "default mode waits for static checks and unit_tests before starting build" \
     "rc=$rc build_start=$build_start pre_last=$pre_last unit_end=$unit_end log=$(cat "$TEST_LOG") out=$out"
 fi
+
+# 1f. Required validate:repo (no --if-present) missing from package.json falls back to serial (default and overlap)
+for ov in "default" "overlap"; do
+  d="$TMP/d-req-repo-$ov"
+  mkdir -p "$d"
+  printf '{"scripts":{"test:unit":"x","build":"x"}}\n' > "$d/package.json"
+  [ "$ov" = "overlap" ] && printf '{"parallelValidateOverlap": true}\n' > "$d/.quality-kit.json"
+  export TEST_LOG="$TMP/log_req_$ov" FAIL_STAGE=validate:repo
+  : > "$TEST_LOG"
+  rc=0
+  out="$(cd "$d" && PATH="$TMP/bin:$PATH" bash "$RVP" "npm run test:unit && npm run validate:repo && npm run build" 2>&1)" || rc=$?
+  unset FAIL_STAGE
+  if [ "$rc" != 0 ] && grep -q 'required validate:repo script is missing from package.json — running serially' <<<"$out" \
+    && [ "$(grep -c '^start:build$' "$TEST_LOG" || true)" = 0 ]; then
+    ok "required validate:repo missing from package.json falls back to serial and skips build ($ov)"
+  else
+    bad "required validate:repo missing from package.json falls back to serial and skips build ($ov)" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+  fi
+done
 
 # 1d. parallelValidate: false opts out cleanly to serial execution
 mkdir -p "$TMP/d-optout"
@@ -178,7 +211,7 @@ for hook in posttest:unit prebuild postbuild; do
   fi
 done
 
-# 2. Wall-clock speedup: parallelValidateRepo: true finishes 6 x 0.5s stages in < 3s serial
+# 2. Wall-clock speedup: parallelValidateOverlap: true finishes 6 x 0.5s stages in < 3s serial
 export TEST_LOG="$TMP/log2" STAGE_SLEEP=0.5
 : > "$TEST_LOG"
 SECONDS=0
@@ -192,30 +225,33 @@ else
 fi
 unset STAGE_SLEEP
 
-# 3. Armed negative: failing static check fails the gate and skips build
+# 3. Armed negative: failing static check fails the gate and skips Wave 2 & Wave 3
 export TEST_LOG="$TMP/log3" FAIL_STAGE=typecheck
 : > "$TEST_LOG"
 rc=0
 out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
 if [ "$rc" = 1 ] && grep -q 'boom:typecheck' <<<"$out" \
   && grep -q 'skipped: static check failed' <<<"$out" \
+  && [ "$(grep -c '^start:validate:repo$' "$TEST_LOG" || true)" = 0 ] \
   && [ "$(grep -c '^start:build$' "$TEST_LOG" || true)" = 0 ] \
-  && grep -q 'validate-parallel: 5 stage(s) ran, 1 failed, 1 skipped' <<<"$out"; then
-  ok "armed: failing static check fails the gate and skips build"
+  && grep -q 'validate-parallel: 4 stage(s) ran, 1 failed, 2 skipped' <<<"$out"; then
+  ok "armed: failing static check fails the gate and skips validate:repo and build"
 else
-  bad "armed: failing static check fails the gate and skips build" "rc=$rc out=$out log=$(cat "$TEST_LOG")"
+  bad "armed: failing static check fails the gate and skips validate:repo and build" "rc=$rc out=$out log=$(cat "$TEST_LOG")"
 fi
 
-# 4. Armed negative: failing unit_tests fails the gate
+# 4. Armed negative: failing unit_tests fails the gate and skips Wave 2 & Wave 3
 export TEST_LOG="$TMP/log4" FAIL_STAGE=unit_tests
 : > "$TEST_LOG"
 rc=0
 out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
 if [ "$rc" = 1 ] && grep -q 'boom:unit_tests' <<<"$out" \
-  && grep -q 'validate-parallel: 6 stage(s) ran, 1 failed, 0 skipped' <<<"$out"; then
-  ok "armed: failing unit_tests fails the gate"
+  && [ "$(grep -c '^start:validate:repo$' "$TEST_LOG" || true)" = 0 ] \
+  && [ "$(grep -c '^start:build$' "$TEST_LOG" || true)" = 0 ] \
+  && grep -q 'validate-parallel: 4 stage(s) ran, 1 failed, 2 skipped' <<<"$out"; then
+  ok "armed: failing unit_tests fails the gate and skips validate:repo and build"
 else
-  bad "armed: failing unit_tests fails the gate" "rc=$rc out=$out"
+  bad "armed: failing unit_tests fails the gate and skips validate:repo and build" "rc=$rc out=$out"
 fi
 
 # 5. Armed negative: failing build fails the gate
@@ -427,6 +463,30 @@ if [ "$rc" = 0 ] && grep -q '^ok:test:unit$' <<<"$out" \
   ok "script name with expansion suffix is not rewritten in serial fallback"
 else
   bad "script name with expansion suffix is not rewritten in serial fallback" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 18. Unquoted escaped delimiter (`\;`) is not treated as a command boundary in serial fallback
+export TEST_LOG="$TMP/log18"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" 'echo foo\; npm run test:unit && npm run test:unit' 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q '^foo; npm run test:unit$' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:unit_tests end:unit_tests)" ]; then
+  ok "escaped semicolon does not trigger premature unit_tests substitution in serial fallback"
+else
+  bad "escaped semicolon does not trigger premature unit_tests substitution in serial fallback" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 19. Adjacent output redirection (`>file`) is a valid token boundary in serial fallback
+export TEST_LOG="$TMP/log19"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "npm run test:unit>$TMP/redir.out" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q '^ok:unit_tests' "$TMP/redir.out" 2>/dev/null \
+  && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:unit_tests end:unit_tests)" ]; then
+  ok "adjacent redirection is a valid token boundary in serial fallback"
+else
+  bad "adjacent redirection is a valid token boundary in serial fallback" "rc=$rc redir=$(cat "$TMP/redir.out" 2>/dev/null || true) log=$(cat "$TEST_LOG") out=$out"
 fi
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

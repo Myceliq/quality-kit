@@ -6,13 +6,16 @@
 #       most of CI's wall-clock waiting on one stage at a time. Only the known independent kit
 #       stages (format:check, lint, typecheck, test:unit, validate:repo, build) are parallelized,
 #       with each stage launched without eval in its own process group:
-#         - default: static checks (format:check, lint, typecheck) and test:unit run in parallel;
-#           validate:repo runs strictly after them; build runs after validate:repo (when present in
-#           package.json, or after static checks when absent);
-#         - opt-in `.quality-kit.json` `"parallelValidateRepo": true`: validate:repo runs in
-#           parallel with test:unit and static checks, and build is gated on static checks only;
-#         - opt-out `.quality-kit.json` `"parallelValidate": false`, or any `pre*`/`post*`
-#           lifecycle hook on a chained stage: falls back to serial execution.
+#         - default: Wave 1 = static checks (format:check, lint, typecheck) + test:unit in parallel;
+#           Wave 2 = validate:repo (if present in chain) strictly after Wave 1 finishes and passes;
+#           Wave 3 = build (if present in chain) strictly after Wave 2 (or Wave 1 if no validate:repo)
+#           finishes and passes;
+#         - opt-in `.quality-kit.json` `"parallelValidateOverlap": true`: validate:repo runs in
+#           parallel with Wave 1, and build launches as soon as static checks pass (concurrently
+#           with test:unit and validate:repo);
+#         - opt-out `.quality-kit.json` `"parallelValidate": false`, any `pre*`/`post*` lifecycle
+#           hook on a chained stage, or a required `validate:repo` (no `--if-present`) missing from
+#           `package.json`: falls back to serial execution.
 #       Any unknown or non-standard validate string falls back to serial execution unchanged.
 set -euo pipefail
 
@@ -32,7 +35,7 @@ serial_fallback() {
   if ! replaced="$(python3 -I - "$validate_cmd" <<'PY'
 import re, sys
 cmd = sys.argv[1]
-tok = re.compile(r"(?:npm|pnpm) run test:unit(?=$|[ \t;&|\n)])")
+tok = re.compile(r"(?:npm|pnpm) run test:unit(?=$|[ \t;&|\n)<>])")
 assign = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 i, n, quote, esc, at_cmd = 0, len(cmd), "", False, True
 out = cmd
@@ -49,6 +52,14 @@ while i < n:
             esc = True
         elif c == '"':
             quote = ""
+        i += 1
+    elif esc:
+        # Unquoted backslash escapes the next character so \; \& \| \# do not act as syntax.
+        esc = False
+        at_cmd = False
+        i += 1
+    elif c == "\\":
+        esc = True
         i += 1
     elif c == "#" and (i == 0 or cmd[i - 1] in " \t;&|()\n{"):
         j = cmd.find("\n", i)
@@ -180,24 +191,23 @@ if "validate:repo" in names:
 
 # Optional .quality-kit.json controls; fail closed to defaults on missing/invalid values.
 par_validate = True
-par_validate_repo = False
+par_overlap = False
 if os.path.exists(".quality-kit.json"):
     try:
         qk = json.load(open(".quality-kit.json", encoding="utf-8"))
         if isinstance(qk, dict):
             if qk.get("parallelValidate") is False:
                 par_validate = False
-            if qk.get("parallelValidateRepo") is True:
-                par_validate_repo = True
+            if qk.get("parallelValidateOverlap") is True:
+                par_overlap = True
     except (OSError, ValueError):
         pass
 if not par_validate:
     print("REASON\tparallelValidate is false in .quality-kit.json")
     sys.exit(2)
 
-# Check package.json scripts for pre*/post* lifecycle hooks on any chained stage
-# and whether validate:repo is actually defined. Fail closed if package.json exists but is unreadable.
-repo_present = "validate:repo" in names
+# Check package.json scripts for pre*/post* lifecycle hooks on any chained stage and verify a
+# required validate:repo (no --if-present) actually exists. Fail closed if unreadable.
 if os.path.exists("package.json"):
     try:
         pkg = json.load(open("package.json", encoding="utf-8"))
@@ -216,9 +226,12 @@ if os.path.exists("package.json"):
         if f"post{name}" in scripts:
             print(f"REASON\tlifecycle hook post{name} is defined in package.json")
             sys.exit(2)
-    repo_present = ("validate:repo" in names) and ("validate:repo" in scripts)
+    for _, script, if_present, _ in rows:
+        if script == "validate:repo" and if_present == "-" and "validate:repo" not in scripts:
+            print("REASON\trequired validate:repo script is missing from package.json")
+            sys.exit(2)
 
-print(f"CFG\t{1 if par_validate_repo else 0}\t{1 if repo_present else 0}")
+print(f"CFG\t{1 if par_overlap else 0}")
 for r in rows:
     print("\t".join(str(x) for x in r))
 PY
@@ -279,8 +292,7 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal INT TERM HUP
 
-par_validate_repo=0
-repo_present=0
+par_overlap=0
 mgrs=()
 scripts=()
 if_presents=()
@@ -288,8 +300,7 @@ is_units=()
 kinds=() # pre | unit | repo | build
 while IFS=$'\t' read -r a b c d; do
   if [ "$a" = "CFG" ]; then
-    par_validate_repo="$b"
-    repo_present="$c"
+    par_overlap="$b"
     continue
   fi
   mgr="$a"; script="$b"; if_present="$c"; is_unit="$d"
@@ -370,7 +381,8 @@ for i in "${!scripts[@]}"; do
 done
 
 skipped=()
-if [ "$par_validate_repo" = 1 ]; then
+skip_reasons=()
+if [ "$par_overlap" = 1 ]; then
   # Opt-in: static checks, test:unit, and validate:repo run concurrently; build is gated on static checks only.
   for i in "${pre_indices[@]}" "${unit_indices[@]}" "${repo_indices[@]}"; do
     launch_stage "$i"
@@ -385,11 +397,12 @@ if [ "$par_validate_repo" = 1 ]; then
       launch_stage "$i"
     else
       skipped[i]=1
+      skip_reasons[i]="static check failed"
     fi
   done
 else
-  # Default: static checks + test:unit run in parallel; validate:repo runs after all of them;
-  # build runs after validate:repo (when present in package.json) or after static checks (when absent).
+  # Default: strict 3-wave execution.
+  # Wave 1: static checks + test:unit concurrently.
   for i in "${pre_indices[@]}" "${unit_indices[@]}"; do
     launch_stage "$i"
   done
@@ -398,35 +411,32 @@ else
     reap_stage "$i"
     [ "${wait_rcs[$i]}" -eq 0 ] || pre_failed=1
   done
-  if [ "$repo_present" = 1 ]; then
-    for i in "${unit_indices[@]}"; do
-      [ -z "${pids[$i]:-}" ] || reap_stage "$i"
-    done
-    repo_failed=0
-    for i in "${repo_indices[@]}"; do
+  wave1_failed="$pre_failed"
+  for i in "${unit_indices[@]}"; do
+    reap_stage "$i"
+    [ "${wait_rcs[$i]}" -eq 0 ] || wave1_failed=1
+  done
+  # Wave 2: validate:repo strictly after Wave 1 finishes and passes.
+  wave2_failed="$wave1_failed"
+  for i in "${repo_indices[@]}"; do
+    if [ "$wave1_failed" = 0 ]; then
       launch_stage "$i"
       reap_stage "$i"
-      [ "${wait_rcs[$i]}" -eq 0 ] || repo_failed=1
-    done
-    for i in "${build_indices[@]}"; do
-      if [ "$pre_failed" = 0 ] && [ "$repo_failed" = 0 ]; then
-        launch_stage "$i"
-      else
-        skipped[i]=1
-      fi
-    done
-  else
-    for i in "${build_indices[@]}"; do
-      if [ "$pre_failed" = 0 ]; then
-        launch_stage "$i"
-      else
-        skipped[i]=1
-      fi
-    done
-    for i in "${repo_indices[@]}"; do
+      [ "${wait_rcs[$i]}" -eq 0 ] || wave2_failed=1
+    else
+      skipped[i]=1
+      skip_reasons[i]="$( [ "$pre_failed" = 1 ] && echo "static check failed" || echo "test:unit failed" )"
+    fi
+  done
+  # Wave 3: build strictly after Wave 2 (or Wave 1 if no validate:repo) finishes and passes.
+  for i in "${build_indices[@]}"; do
+    if [ "$wave2_failed" = 0 ]; then
       launch_stage "$i"
-    done
-  fi
+    else
+      skipped[i]=1
+      skip_reasons[i]="$( [ "$pre_failed" = 1 ] && echo "static check failed" || echo "earlier stage failed" )"
+    fi
+  done
 fi
 
 # Wait for every launched stage to finish so logs are complete and never interleaved.
@@ -443,7 +453,7 @@ for i in "${!scripts[@]}"; do
   label="$(stage_label "$i")"
   if [ "${skipped[$i]:-0}" = 1 ]; then
     skip_count=$((skip_count + 1))
-    echo "=== $label (skipped: static check failed) ==="
+    echo "=== $label (skipped: ${skip_reasons[$i]:-earlier stage failed}) ==="
     continue
   fi
   ran=$((ran + 1))
