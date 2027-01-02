@@ -187,8 +187,23 @@ PY
 }
 
 run_step() { # run_step <script> <EVENT_NAME> <BASE_SHA> — sets RC
-  local sha
-  sha="${OVERRIDE_RUNNER_SHA256-$(sha256sum "$W/.quality-kit-src/bin/run-validate-parallel.sh" | awk '{print $1}')}"
+  local sha probe
+  if [ -n "${OVERRIDE_RUNNER_SHA256+set}" ]; then
+    sha="$OVERRIDE_RUNNER_SHA256"
+  else
+    # Produce RUNNER_SHA256 via the real Kit self-test step script in an isolated HOME/dir
+    # with a no-op selftest.sh so the producer contract is exercised without running all suites.
+    probe="$TMP/kit-sha-probe"
+    rm -rf "$probe"
+    mkdir -p "$probe/.quality-kit-src/bin" "$probe/home"
+    cp "$W/.quality-kit-src/bin/run-validate-parallel.sh" "$probe/.quality-kit-src/bin/run-validate-parallel.sh"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$probe/.quality-kit-src/bin/selftest.sh"
+    : > "$probe/gh-out"
+    step_part "$W/.github/workflows/quality.yml" run 'Kit self-test' > "$probe/kit-selftest.sh"
+    (cd "$probe" && HOME="$probe/home" GITHUB_OUTPUT="$probe/gh-out" bash -e "$probe/kit-selftest.sh") >/dev/null 2>&1
+    sha="$(sed -n 's/^runner_sha256=//p' "$probe/gh-out")"
+    [ -n "$sha" ] || { echo "FAIL run_step: Kit self-test emitted empty runner_sha256" >&2; RC=99; return 0; }
+  fi
   RC=0
   (cd "$W" && EVENT_NAME="$2" BASE_SHA="$3" RUNNER_SHA256="$sha" PATH="$TMP/pm-bin:$PATH" bash -e "$1") >"$TMP/step.out" 2>&1 || RC=$?
 }
@@ -251,10 +266,15 @@ want_env="$(printf '%s\n' '          EVENT_NAME: ${{ github.event_name }}' \
 for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
   env_block="$(step_part "$wf" env)" || env_block=""
   run_block="$(step_part "$wf" run)" || run_block=""
-  if [ "$env_block" = "$want_env" ] && [ -n "$run_block" ] && [[ "$run_block" != *'${{'* ]]; then
-    ok "$(basename "$wf"): the base sha reaches the Validate step through env only"
+  sel_env_block="$(step_part "$wf" env 'Validate with the selected unit tests')" || sel_env_block=""
+  kit_id="$(step_part "$wf" id 'Kit self-test')" || kit_id=""
+  if [ "$env_block" = "$want_env" ] && [ -n "$run_block" ] && [[ "$run_block" != *'${{'* ]] \
+    && [ "$kit_id" = kit_selftest ] \
+    && grep -qxF '          RUNNER_SHA256: ${{ steps.kit_selftest.outputs.runner_sha256 }}' <<<"$sel_env_block"; then
+    ok "$(basename "$wf"): Kit self-test id and both Validate steps wire RUNNER_SHA256 through env only"
   else
-    bad "$(basename "$wf"): the base sha reaches the Validate step through env only" "env: [$env_block]"
+    bad "$(basename "$wf"): Kit self-test id and both Validate steps wire RUNNER_SHA256 through env only" \
+      "kit_id=[$kit_id] env: [$env_block] sel_env: [$sel_env_block]"
   fi
 done
 
@@ -288,6 +308,13 @@ if [ "$RC" != 0 ] && ! grep -qx 'next build' "$LOG" && grep -q 'skipped: static 
 else
   bad "a failing non-test command fails the step and skips build" "rc=$RC log: [$(cat "$LOG")] out: $(cat "$TMP/step.out")"
 fi
+: > "$LOG"
+QK_VALIDATE_PARALLEL=0 step pull_request "$B"
+if [ "$RC" != 0 ] && [ "$(grep -cE '^(vitest|next build)' "$LOG" || true)" = 0 ]; then
+  ok "a failing non-test command with QK_VALIDATE_PARALLEL=0 short-circuits before vitest and build"
+else
+  bad "a failing non-test command with QK_VALIDATE_PARALLEL=0 short-circuits before vitest and build" "rc=$RC log: [$(cat "$LOG")] out: $(cat "$TMP/step.out")"
+fi
 
 # Armed negative: prevalidate truncating .quality-kit-src/bin/run-validate-parallel.sh cannot bypass validation
 fixture npm nextjs ok tsc src/a.ts
@@ -302,7 +329,7 @@ fi
 # Armed negative: mismatched RUNNER_SHA256 fails closed before running prevalidate or any stage
 fixture npm nextjs ok - src/a.ts
 rm -f "$TMP/prevalidate.ran"
-(cd "$W" && PRE_MARKER="$TMP/prevalidate.ran" python3 -c 'import json,os; p="package.json"; d=json.load(open(p)); d["scripts"]["prevalidate"]="touch " + os.environ["PRE_MARKER"]; json.dump(d, open(p, "w"))')
+(cd "$W" && PRE_MARKER="$TMP/prevalidate.ran" python3 -c 'import json,os,shlex; p="package.json"; d=json.load(open(p)); d["scripts"]["prevalidate"]="touch " + shlex.quote(os.environ["PRE_MARKER"]); json.dump(d, open(p, "w"))')
 OVERRIDE_RUNNER_SHA256=0000000000000000000000000000000000000000000000000000000000000000 step pull_request "$B"
 if [ "$RC" != 0 ] && grep -q 'sha256 mismatch' "$TMP/step.out" && [ ! -e "$TMP/prevalidate.ran" ] && [ ! -s "$LOG" ]; then
   ok "armed: mismatched RUNNER_SHA256 fails closed before executing prevalidate or any stage"

@@ -33,6 +33,7 @@ serial_fallback() {
 import re, sys
 cmd = sys.argv[1]
 tok = re.compile(r"(?:npm|pnpm) run test:unit(?=$|[ \t;&|\n)<>])")
+kw = re.compile(r"(?:if|then|elif|else|do|while|until|time|!|\{)(?=$|[ \t\n;&|()])")
 assign = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 i, n, quote, esc, at_cmd = 0, len(cmd), "", False, True
 out = cmd
@@ -56,6 +57,10 @@ while i < n:
         at_cmd = False
         i += 1
     elif c == "\\":
+        if i + 1 < n and cmd[i + 1] == "\n":
+            # Line continuation is removed before tokenization; preserve at_cmd.
+            i += 2
+            continue
         esc = True
         i += 1
     elif c == "#" and (i == 0 or cmd[i - 1] in " \t;&|()\n{"):
@@ -84,6 +89,10 @@ while i < n:
         if m:
             out = cmd[:i] + "unit_tests" + cmd[m.end():]
             break
+        km = kw.match(cmd, i)
+        if km:
+            i = km.end()
+            continue
         am = assign.match(cmd, i)
         if am:
             # Advance across one shell assignment value (including quoted/escaped segments).

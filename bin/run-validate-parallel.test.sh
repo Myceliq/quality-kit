@@ -459,4 +459,28 @@ else
   bad "adjacent redirection is a valid token boundary in serial fallback" "rc=$rc redir=$(cat "$TMP/redir.out" 2>/dev/null || true) log=$(cat "$TEST_LOG") out=$out"
 fi
 
+# 20. Shell control keyword keeps command position in serial fallback
+export TEST_LOG="$TMP/log20"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "if true; then npm run test:unit; fi" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q 'ok:unit_tests' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:unit_tests end:unit_tests)" ]; then
+  ok "control keyword 'if ... then' preserves unit_tests substitution in serial fallback"
+else
+  bad "control keyword 'if ... then' preserves unit_tests substitution in serial fallback" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 21. Line continuation (`\\\n`) keeps command position in serial fallback
+export TEST_LOG="$TMP/log21"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" $'echo ok && \\\n npm run test:unit' 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q '^ok$' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:unit_tests end:unit_tests)" ]; then
+  ok "escaped newline line continuation preserves unit_tests substitution in serial fallback"
+else
+  bad "escaped newline line continuation preserves unit_tests substitution in serial fallback" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
