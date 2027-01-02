@@ -35,6 +35,9 @@ if [ -n "${SYNC_DIR:-}" ] && [[ "$script" == format:check || "$script" == lint |
   done
   [ "$synced" = 1 ] || { echo "sync timeout: $script" >&2; exit 1; }
 fi
+if [ -n "${BUILD_SYNC_DIR:-}" ] && [ "$script" = build ]; then
+  touch "$BUILD_SYNC_DIR/build.started"
+fi
 if [ -n "${STAGE_SLEEP:-}" ]; then sleep "$STAGE_SLEEP"; fi
 echo "end:$script" >> "$TEST_LOG"
 if [ "${FAIL_STAGE:-}" = "$script" ]; then
@@ -63,6 +66,17 @@ unit_tests() {
       sleep 0.02
     done
     [ "$synced" = 1 ] || { echo "sync timeout: unit_tests" >&2; return 1; }
+  fi
+  if [ -n "${BUILD_SYNC_DIR:-}" ]; then
+    build_synced=0
+    for _ in $(seq 1 100); do
+      if [ -f "$BUILD_SYNC_DIR/build.started" ]; then
+        build_synced=1
+        break
+      fi
+      sleep 0.02
+    done
+    [ "$build_synced" = 1 ] || { echo "sync timeout waiting for build.started" >&2; return 1; }
   fi
   if [ -n "${STAGE_SLEEP:-}" ]; then sleep "$STAGE_SLEEP"; fi
   echo "end:unit_tests" >> "$TEST_LOG"
@@ -113,21 +127,23 @@ else
 fi
 unset SYNC_DIR SYNC_WAIT_REPO
 
-# 1c. package.json without validate:repo in default mode: build runs after static checks without waiting for validate:repo
-mkdir -p "$TMP/d-no-repo"
+# 1c. package.json without validate:repo in default mode: build runs after static checks without waiting for unit_tests or validate:repo
+mkdir -p "$TMP/d-no-repo" "$TMP/sync1c"
 printf '{"scripts":{"format:check":"x","lint":"x","typecheck":"x","test:unit":"x","build":"x"}}\n' > "$TMP/d-no-repo/package.json"
-export TEST_LOG="$TMP/log1c"
+export TEST_LOG="$TMP/log1c" BUILD_SYNC_DIR="$TMP/sync1c"
 : > "$TEST_LOG"
 rc=0
 out="$(cd "$TMP/d-no-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+unset BUILD_SYNC_DIR
 pre_last="$(grep -nE '^end:(format:check|lint|typecheck)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
 build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
-if [ "$rc" = 0 ] && [ "$build_start" -gt "$pre_last" ] \
+unit_end="$(grep -n '^end:unit_tests$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
+if [ "$rc" = 0 ] && [ "$build_start" -gt "$pre_last" ] && [ "$build_start" -lt "$unit_end" ] \
   && grep -q 'validate-parallel: 6 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
-  ok "default mode gates build on static checks when validate:repo is absent from package.json"
+  ok "default mode starts build after static checks without waiting for unit_tests when validate:repo is absent from package.json"
 else
-  bad "default mode gates build on static checks when validate:repo is absent from package.json" \
-    "rc=$rc build_start=$build_start pre_last=$pre_last log=$(cat "$TEST_LOG") out=$out"
+  bad "default mode starts build after static checks without waiting for unit_tests when validate:repo is absent from package.json" \
+    "rc=$rc build_start=$build_start pre_last=$pre_last unit_end=$unit_end log=$(cat "$TEST_LOG") out=$out"
 fi
 
 # 1d. parallelValidate: false opts out cleanly to serial execution
@@ -145,8 +161,8 @@ else
   bad "parallelValidate: false falls back cleanly to strict serial order" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
 fi
 
-# 1e. Lifecycle hooks (posttest:unit, prebuild) trigger serial fallback
-for hook in posttest:unit prebuild; do
+# 1e. Lifecycle hooks (posttest:unit, prebuild, postbuild) trigger serial fallback
+for hook in posttest:unit prebuild postbuild; do
   d="$TMP/d-hook-${hook//:/_}"
   mkdir -p "$d"
   printf '{"scripts":{"%s":"echo hook"}}\n' "$hook" > "$d/package.json"
@@ -241,6 +257,7 @@ check_fb() { # check_fb <cmd> <expected TEST_LOG lines>
   fi
 }
 check_fb "npm run build && npm run test:unit" "$(printf '%s\n' start:build end:build start:unit_tests end:unit_tests)"
+check_fb "npm run validate:repo && npm run test:unit" "$(printf '%s\n' start:validate:repo end:validate:repo start:unit_tests end:unit_tests)"
 check_fb "npm run generate && npm run test:unit" "$(printf '%s\n' start:generate end:generate start:unit_tests end:unit_tests)"
 check_fb "npm run lint && FOO=1 npm run test:unit" "$(printf '%s\n' start:lint end:lint start:unit_tests end:unit_tests)"
 check_fb "npm run lint; npm run test:unit" "$(printf '%s\n' start:lint end:lint start:unit_tests end:unit_tests)"
@@ -386,6 +403,30 @@ if [ "$rc" = 0 ] && grep -q 'ok:unit_tests' <<<"$out" && grep -q '^npm run test:
   ok "quoted npm run test:unit is preserved while the real command becomes unit_tests"
 else
   bad "quoted npm run test:unit is preserved while the real command becomes unit_tests" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 16. Mid-word '#' is not a shell comment in serial fallback
+export TEST_LOG="$TMP/log16"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "echo foo#bar && npm run test:unit" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q '^foo#bar$' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:unit_tests end:unit_tests)" ]; then
+  ok "mid-word '#' does not suppress unit_tests substitution in serial fallback"
+else
+  bad "mid-word '#' does not suppress unit_tests substitution in serial fallback" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 17. Expansion suffix (`test:unit${SUFFIX}`) is not rewritten to `unit_tests${SUFFIX}` in serial fallback
+export TEST_LOG="$TMP/log17"
+: > "$TEST_LOG"
+rc=0
+out="$(SUFFIX="" PATH="$TMP/bin:$PATH" bash "$RVP" 'FOO=1 npm run test:unit${SUFFIX}' 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q '^ok:test:unit$' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:test:unit end:test:unit)" ]; then
+  ok "script name with expansion suffix is not rewritten in serial fallback"
+else
+  bad "script name with expansion suffix is not rewritten in serial fallback" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
 fi
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

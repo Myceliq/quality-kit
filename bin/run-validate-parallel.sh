@@ -12,8 +12,7 @@
 #         - opt-in `.quality-kit.json` `"parallelValidateRepo": true`: validate:repo runs in
 #           parallel with test:unit and static checks, and build is gated on static checks only;
 #         - opt-out `.quality-kit.json` `"parallelValidate": false`, or any `pre*`/`post*`
-#           lifecycle hook on a chained stage (except `postbuild`, which runs at the very end
-#           inside `build`): falls back to serial execution.
+#           lifecycle hook on a chained stage: falls back to serial execution.
 #       Any unknown or non-standard validate string falls back to serial execution unchanged.
 set -euo pipefail
 
@@ -33,7 +32,7 @@ serial_fallback() {
   if ! replaced="$(python3 -I - "$validate_cmd" <<'PY'
 import re, sys
 cmd = sys.argv[1]
-tok = re.compile(r"(?:npm|pnpm) run test:unit(?![A-Za-z0-9_.:/-])")
+tok = re.compile(r"(?:npm|pnpm) run test:unit(?=$|[ \t;&|\n)])")
 assign = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 i, n, quote, esc, at_cmd = 0, len(cmd), "", False, True
 out = cmd
@@ -51,7 +50,7 @@ while i < n:
         elif c == '"':
             quote = ""
         i += 1
-    elif c == "#":
+    elif c == "#" and (i == 0 or cmd[i - 1] in " \t;&|()\n{"):
         j = cmd.find("\n", i)
         if j == -1:
             break
@@ -169,10 +168,15 @@ for part in parts:
 
 if unit_count != 1:
     sys.exit(1)
-# `build` must be last so parallelizing never runs a later stage before a build it depends on.
+# `build` must be last, and `validate:repo` (if present) must sit strictly after all static/unit
+# stages (right before `build` if present, else last).
 names = [r[1] for r in rows]
 if "build" in names and names[-1] != "build":
     sys.exit(1)
+if "validate:repo" in names:
+    want_repo_idx = len(names) - 2 if "build" in names else len(names) - 1
+    if names.index("validate:repo") != want_repo_idx:
+        sys.exit(1)
 
 # Optional .quality-kit.json controls; fail closed to defaults on missing/invalid values.
 par_validate = True
@@ -191,7 +195,7 @@ if not par_validate:
     print("REASON\tparallelValidate is false in .quality-kit.json")
     sys.exit(2)
 
-# Check package.json scripts for pre*/post* lifecycle hooks (postbuild runs last inside build)
+# Check package.json scripts for pre*/post* lifecycle hooks on any chained stage
 # and whether validate:repo is actually defined. Fail closed if package.json exists but is unreadable.
 repo_present = "validate:repo" in names
 if os.path.exists("package.json"):
@@ -209,7 +213,7 @@ if os.path.exists("package.json"):
         if f"pre{name}" in scripts:
             print(f"REASON\tlifecycle hook pre{name} is defined in package.json")
             sys.exit(2)
-        if name != "build" and f"post{name}" in scripts:
+        if f"post{name}" in scripts:
             print(f"REASON\tlifecycle hook post{name} is defined in package.json")
             sys.exit(2)
     repo_present = ("validate:repo" in names) and ("validate:repo" in scripts)
