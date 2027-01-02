@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # What: behavior tests for bin/run-validate-parallel.sh. Where: quality-kit/bin.
-# Why:  parallelizing validate stages must cut wall-clock safely, keep build gated on static
-#       checks, never swallow a failure, and fall back to serial for non-standard commands.
+# Why:  parallelizing validate stages must cut wall-clock safely, preserve validate:repo and
+#       lifecycle-hook ordering by default, honor .quality-kit.json opt-in/opt-out controls,
+#       never swallow a failure, and fall back to serial for non-standard commands.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 RVP="$DIR/run-validate-parallel.sh"
@@ -26,7 +27,7 @@ if [ -n "${SYNC_DIR:-}" ] && [[ "$script" == format:check || "$script" == lint |
   for _ in $(seq 1 100); do
     if [ -f "$SYNC_DIR/unit_tests.started" ] && [ -f "$SYNC_DIR/format_check.started" ] \
       && [ -f "$SYNC_DIR/lint.started" ] && [ -f "$SYNC_DIR/typecheck.started" ] \
-      && [ -f "$SYNC_DIR/validate_repo.started" ]; then
+      && { [ "${SYNC_WAIT_REPO:-0}" != 1 ] || [ -f "$SYNC_DIR/validate_repo.started" ]; }; then
       synced=1
       break
     fi
@@ -47,7 +48,6 @@ chmod +x "$TMP/bin/npm" "$TMP/bin/pnpm"
 
 STD_CMD="npm run format:check && npm run lint && npm run typecheck && npm run test:unit && npm run validate:repo --if-present && npm run build"
 
-# 1. All non-build stages run concurrently, and build runs strictly after static checks
 unit_tests() {
   echo "start:unit_tests" >> "$TEST_LOG"
   if [ -n "${SYNC_DIR:-}" ]; then
@@ -55,7 +55,8 @@ unit_tests() {
     synced=0
     for _ in $(seq 1 100); do
       if [ -f "$SYNC_DIR/format_check.started" ] && [ -f "$SYNC_DIR/lint.started" ] \
-        && [ -f "$SYNC_DIR/typecheck.started" ] && [ -f "$SYNC_DIR/validate_repo.started" ]; then
+        && [ -f "$SYNC_DIR/typecheck.started" ] \
+        && { [ "${SYNC_WAIT_REPO:-0}" != 1 ] || [ -f "$SYNC_DIR/validate_repo.started" ]; }; then
         synced=1
         break
       fi
@@ -70,31 +71,103 @@ unit_tests() {
 }
 export -f unit_tests
 
-export TEST_LOG="$TMP/log1" SYNC_DIR="$TMP/sync1" base=abc changed=src/a.ts
-mkdir -p "$SYNC_DIR"
+# 1a. Default mode: static checks + unit_tests run concurrently; validate:repo strictly AFTER all 4; build strictly AFTER validate:repo
+export TEST_LOG="$TMP/log1a" SYNC_DIR="$TMP/sync1a" SYNC_WAIT_REPO=0 base=abc changed=src/a.ts
+mkdir -p "$SYNC_DIR" "$TMP/d-default"
 : > "$TEST_LOG"
 rc=0
-out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+out="$(cd "$TMP/d-default" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+wave1_end="$(grep -nE '^end:(format:check|lint|typecheck|unit_tests)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
+repo_start="$(grep -n '^start:validate:repo$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
+repo_end="$(grep -n '^end:validate:repo$' "$TEST_LOG" | cut -d: -f1 || echo 999)"
+build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
+if [ "$rc" = 0 ] \
+  && [ -f "$SYNC_DIR/unit_tests.started" ] \
+  && [ "$repo_start" -gt "$wave1_end" ] \
+  && [ "$build_start" -gt "$repo_end" ] \
+  && grep -q 'ok:unit_tests base=abc changed=src/a.ts' <<<"$out" \
+  && grep -q 'validate-parallel: 6 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
+  ok "default mode runs static+unit concurrently, then validate:repo, then build"
+else
+  bad "default mode runs static+unit concurrently, then validate:repo, then build" \
+    "rc=$rc wave1_end=$wave1_end repo_start=$repo_start repo_end=$repo_end build_start=$build_start log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 1b. Opt-in parallelValidateRepo: true runs validate:repo concurrently with unit_tests and gates build on static checks only
+export TEST_LOG="$TMP/log1b" SYNC_DIR="$TMP/sync1b" SYNC_WAIT_REPO=1
+mkdir -p "$SYNC_DIR" "$TMP/d-par-repo"
+printf '{"parallelValidateRepo": true}\n' > "$TMP/d-par-repo/.quality-kit.json"
+: > "$TEST_LOG"
+rc=0
+out="$(cd "$TMP/d-par-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
 build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
 pre_last="$(grep -nE '^end:(format:check|lint|typecheck)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
 if [ "$rc" = 0 ] \
   && [ -f "$SYNC_DIR/unit_tests.started" ] && [ -f "$SYNC_DIR/validate_repo.started" ] \
   && [ "$build_start" -gt "$pre_last" ] \
-  && grep -q 'ok:unit_tests base=abc changed=src/a.ts' <<<"$out" \
   && grep -q 'validate-parallel: 6 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
-  ok "standard validate runs non-build stages concurrently and gates build on static checks"
+  ok "parallelValidateRepo: true runs validate:repo concurrently with unit_tests and gates build on static checks"
 else
-  bad "standard validate runs non-build stages concurrently and gates build on static checks" \
+  bad "parallelValidateRepo: true runs validate:repo concurrently with unit_tests and gates build on static checks" \
     "rc=$rc build_start=$build_start pre_last=$pre_last log=$(cat "$TEST_LOG") out=$out"
 fi
-unset SYNC_DIR
+unset SYNC_DIR SYNC_WAIT_REPO
 
-# 2. Wall-clock speedup: 5 concurrent 0.5s stages + 0.5s build completes in < 2.2s (vs 3.0s serial)
+# 1c. package.json without validate:repo in default mode: build runs after static checks without waiting for validate:repo
+mkdir -p "$TMP/d-no-repo"
+printf '{"scripts":{"format:check":"x","lint":"x","typecheck":"x","test:unit":"x","build":"x"}}\n' > "$TMP/d-no-repo/package.json"
+export TEST_LOG="$TMP/log1c"
+: > "$TEST_LOG"
+rc=0
+out="$(cd "$TMP/d-no-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+pre_last="$(grep -nE '^end:(format:check|lint|typecheck)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
+build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
+if [ "$rc" = 0 ] && [ "$build_start" -gt "$pre_last" ] \
+  && grep -q 'validate-parallel: 6 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
+  ok "default mode gates build on static checks when validate:repo is absent from package.json"
+else
+  bad "default mode gates build on static checks when validate:repo is absent from package.json" \
+    "rc=$rc build_start=$build_start pre_last=$pre_last log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 1d. parallelValidate: false opts out cleanly to serial execution
+mkdir -p "$TMP/d-optout"
+printf '{"parallelValidate": false}\n' > "$TMP/d-optout/.quality-kit.json"
+export TEST_LOG="$TMP/log1d"
+: > "$TEST_LOG"
+rc=0
+out="$(cd "$TMP/d-optout" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+want_serial="$(printf '%s\n' start:format:check end:format:check start:lint end:lint start:typecheck end:typecheck start:unit_tests end:unit_tests start:validate:repo end:validate:repo start:build end:build)"
+if [ "$rc" = 0 ] && grep -q 'parallelValidate is false in .quality-kit.json — running serially' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$want_serial" ]; then
+  ok "parallelValidate: false falls back cleanly to strict serial order"
+else
+  bad "parallelValidate: false falls back cleanly to strict serial order" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 1e. Lifecycle hooks (posttest:unit, prebuild) trigger serial fallback
+for hook in posttest:unit prebuild; do
+  d="$TMP/d-hook-${hook//:/_}"
+  mkdir -p "$d"
+  printf '{"scripts":{"%s":"echo hook"}}\n' "$hook" > "$d/package.json"
+  export TEST_LOG="$TMP/log_hook_${hook//:/_}"
+  : > "$TEST_LOG"
+  rc=0
+  out="$(cd "$d" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+  if [ "$rc" = 0 ] && grep -q "lifecycle hook $hook is defined in package.json — running serially" <<<"$out" \
+    && [ "$(cat "$TEST_LOG")" = "$want_serial" ]; then
+    ok "lifecycle hook $hook falls back to strict serial order"
+  else
+    bad "lifecycle hook $hook falls back to strict serial order" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+  fi
+done
+
+# 2. Wall-clock speedup: parallelValidateRepo: true finishes 6 x 0.5s stages in < 3s serial
 export TEST_LOG="$TMP/log2" STAGE_SLEEP=0.5
 : > "$TEST_LOG"
 SECONDS=0
 rc=0
-out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+out="$(cd "$TMP/d-par-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
 par_s=$SECONDS
 if [ "$rc" = 0 ] && [ "$par_s" -lt 3 ]; then
   ok "parallel validate finishes 6 x 0.5s stages in ${par_s}s (< 3s serial)"
@@ -110,7 +183,7 @@ rc=0
 out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
 if [ "$rc" = 1 ] && grep -q 'boom:typecheck' <<<"$out" \
   && grep -q 'skipped: static check failed' <<<"$out" \
-  && ! grep -q '^start:build$' "$TEST_LOG" \
+  && [ "$(grep -c '^start:build$' "$TEST_LOG" || true)" = 0 ] \
   && grep -q 'validate-parallel: 5 stage(s) ran, 1 failed, 1 skipped' <<<"$out"; then
   ok "armed: failing static check fails the gate and skips build"
 else
@@ -153,26 +226,28 @@ else
   bad "pnpm validate without build runs all 4 stages in parallel" "rc=$rc out=$out"
 fi
 
-# 7. Unknown, reordered, and non-standard validate strings fall back cleanly to serial execution
-for bad_cmd in \
-  "npm run build && npm run test:unit" \
-  "npm run generate && npm run test:unit" \
-  "npm run lint && FOO=1 npm run test:unit" \
-  "npm run lint; npm run test:unit" \
-  "npm run lint && npm run test:unit && npm run test:unit" \
-  "npm run lint && npm run other" \
-  "npm run test:unit"
-do
+# 7. Unknown, reordered, and non-standard validate strings fall back to serial with exact execution logs
+check_fb() { # check_fb <cmd> <expected TEST_LOG lines>
+  local cmd="$1" want="$2" got
   export TEST_LOG="$TMP/log_fb"
   : > "$TEST_LOG"
   rc=0
-  out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$bad_cmd" 2>&1)" || rc=$?
-  if [ "$rc" = 0 ] && grep -q 'non-standard validate command — running serially' <<<"$out"; then
-    ok "unknown/non-standard command falls back to serial: $bad_cmd"
+  out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$cmd" 2>&1)" || rc=$?
+  got="$(cat "$TEST_LOG")"
+  if [ "$rc" = 0 ] && grep -q 'non-standard validate command — running serially' <<<"$out" && [ "$got" = "$want" ]; then
+    ok "unknown/non-standard command falls back to serial with exact log: $cmd"
   else
-    bad "unknown/non-standard command falls back to serial: $bad_cmd" "rc=$rc out=$out"
+    bad "unknown/non-standard command falls back to serial with exact log: $cmd" "rc=$rc got=[$got] want=[$want] out=$out"
   fi
-done
+}
+check_fb "npm run build && npm run test:unit" "$(printf '%s\n' start:build end:build start:unit_tests end:unit_tests)"
+check_fb "npm run generate && npm run test:unit" "$(printf '%s\n' start:generate end:generate start:unit_tests end:unit_tests)"
+check_fb "npm run lint && FOO=1 npm run test:unit" "$(printf '%s\n' start:lint end:lint start:unit_tests end:unit_tests)"
+check_fb "npm run lint; npm run test:unit" "$(printf '%s\n' start:lint end:lint start:unit_tests end:unit_tests)"
+check_fb "npm run lint && npm run test:unit && npm run test:unit" "$(printf '%s\n' start:lint end:lint start:unit_tests end:unit_tests start:test:unit end:test:unit)"
+check_fb "npm run lint && npm run other" "$(printf '%s\n' start:lint end:lint start:other end:other)"
+check_fb "npm run test:unit" "$(printf '%s\n' start:unit_tests end:unit_tests)"
+
 # Verify pnpm serial fallback substitutes the full token (never `punit_tests`)
 export TEST_LOG="$TMP/log_pnpm_fb"
 : > "$TEST_LOG"
@@ -211,7 +286,6 @@ export TEST_LOG="$TMP/log8"
 : > "$TEST_LOG"
 rc=0
 out="$(QK_VALIDATE_PARALLEL=0 PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
-want_serial="$(printf '%s\n' start:format:check end:format:check start:lint end:lint start:typecheck end:typecheck start:unit_tests end:unit_tests start:validate:repo end:validate:repo start:build end:build)"
 if [ "$rc" = 0 ] && grep -q 'QK_VALIDATE_PARALLEL=0 — running serially' <<<"$out" && [ "$(cat "$TEST_LOG")" = "$want_serial" ]; then
   ok "QK_VALIDATE_PARALLEL=0 runs strictly serially"
 else
@@ -307,10 +381,11 @@ export TEST_LOG="$TMP/log15"
 : > "$TEST_LOG"
 rc=0
 out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "echo 'npm run test:unit' && npm run test:unit" 2>&1)" || rc=$?
-if [ "$rc" = 0 ] && grep -q 'ok:unit_tests' <<<"$out" && grep -q '^npm run test:unit$' <<<"$out"; then
+if [ "$rc" = 0 ] && grep -q 'ok:unit_tests' <<<"$out" && grep -q '^npm run test:unit$' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:unit_tests end:unit_tests)" ]; then
   ok "quoted npm run test:unit is preserved while the real command becomes unit_tests"
 else
-  bad "quoted npm run test:unit is preserved while the real command becomes unit_tests" "rc=$rc out=$out"
+  bad "quoted npm run test:unit is preserved while the real command becomes unit_tests" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
 fi
 
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

@@ -6,11 +6,15 @@
 #       most of CI's wall-clock waiting on one stage at a time. Only the known independent kit
 #       stages (format:check, lint, typecheck, test:unit, validate:repo, build) are parallelized,
 #       with each stage launched without eval in its own process group:
-#         - static checks (format:check, lint, typecheck) and non-build stages (test:unit,
-#           validate:repo) start together immediately;
-#         - `build` starts only after every static check passes (avoiding any race on .next/types/
-#           against tsc/oxlint and skipping a slow build when static checks already failed).
-#       Any unknown or non-standard validate string falls back to serial eval unchanged.
+#         - default: static checks (format:check, lint, typecheck) and test:unit run in parallel;
+#           validate:repo runs strictly after them; build runs after validate:repo (when present in
+#           package.json, or after static checks when absent);
+#         - opt-in `.quality-kit.json` `"parallelValidateRepo": true`: validate:repo runs in
+#           parallel with test:unit and static checks, and build is gated on static checks only;
+#         - opt-out `.quality-kit.json` `"parallelValidate": false`, or any `pre*`/`post*`
+#           lifecycle hook on a chained stage (except `postbuild`, which runs at the very end
+#           inside `build`): falls back to serial execution.
+#       Any unknown or non-standard validate string falls back to serial execution unchanged.
 set -euo pipefail
 
 [ "$#" -eq 1 ] || { echo "usage: run-validate-parallel.sh <validate-cmd>" >&2; exit 64; }
@@ -24,11 +28,13 @@ declare -F unit_tests >/dev/null 2>&1 || {
 serial_fallback() {
   local replaced
   echo "validate-parallel: $1 — running serially"
-  # Replace the complete `<npm|pnpm> run test:unit` token so `pnpm run test:unit` never becomes `punit_tests`.
+  # Replace only the first standalone `<npm|pnpm> run test:unit` command outside quotes/comments,
+  # keeping command position across leading NAME=VALUE env assignments.
   if ! replaced="$(python3 -I - "$validate_cmd" <<'PY'
 import re, sys
 cmd = sys.argv[1]
 tok = re.compile(r"(?:npm|pnpm) run test:unit(?![A-Za-z0-9_.:/-])")
+assign = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 i, n, quote, esc, at_cmd = 0, len(cmd), "", False, True
 out = cmd
 while i < n:
@@ -71,6 +77,40 @@ while i < n:
         if m:
             out = cmd[:i] + "unit_tests" + cmd[m.end():]
             break
+        am = assign.match(cmd, i)
+        if am:
+            # Advance across one shell assignment value (including quoted/escaped segments).
+            i = am.end()
+            vq = ""
+            vesc = False
+            while i < n:
+                ch = cmd[i]
+                if vq == "'":
+                    if ch == "'":
+                        vq = ""
+                    i += 1
+                elif vq == '"':
+                    if vesc:
+                        vesc = False
+                    elif ch == "\\":
+                        vesc = True
+                    elif ch == '"':
+                        vq = ""
+                    i += 1
+                elif vesc:
+                    vesc = False
+                    i += 1
+                elif ch == "\\":
+                    vesc = True
+                    i += 1
+                elif ch in ("'", '"'):
+                    vq = ch
+                    i += 1
+                elif ch in " \t;&|\n(){":
+                    break
+                else:
+                    i += 1
+            continue
         at_cmd = False
         i += 1
     else:
@@ -98,7 +138,7 @@ fi
 # -I: caller runs inside the untrusted change's checkout directory.
 parse_ok=1
 parsed="$(python3 -I - "$validate_cmd" <<'PY'
-import re, sys
+import json, os, re, sys
 
 cmd = sys.argv[1]
 if "\n" in cmd or "\r" in cmd:
@@ -125,19 +165,66 @@ for part in parts:
         if if_present:
             sys.exit(1)
         unit_count += 1
-    rows.append(f"{mgr}\t{script}\t{if_present or '-'}\t{is_unit}")
+    rows.append((mgr, script, if_present or "-", is_unit))
 
 if unit_count != 1:
     sys.exit(1)
 # `build` must be last so parallelizing never runs a later stage before a build it depends on.
-names = [r.split("\t")[1] for r in rows]
+names = [r[1] for r in rows]
 if "build" in names and names[-1] != "build":
     sys.exit(1)
-print("\n".join(rows))
+
+# Optional .quality-kit.json controls; fail closed to defaults on missing/invalid values.
+par_validate = True
+par_validate_repo = False
+if os.path.exists(".quality-kit.json"):
+    try:
+        qk = json.load(open(".quality-kit.json", encoding="utf-8"))
+        if isinstance(qk, dict):
+            if qk.get("parallelValidate") is False:
+                par_validate = False
+            if qk.get("parallelValidateRepo") is True:
+                par_validate_repo = True
+    except (OSError, ValueError):
+        pass
+if not par_validate:
+    print("REASON\tparallelValidate is false in .quality-kit.json")
+    sys.exit(2)
+
+# Check package.json scripts for pre*/post* lifecycle hooks (postbuild runs last inside build)
+# and whether validate:repo is actually defined. Fail closed if package.json exists but is unreadable.
+repo_present = "validate:repo" in names
+if os.path.exists("package.json"):
+    try:
+        pkg = json.load(open("package.json", encoding="utf-8"))
+        if not isinstance(pkg, dict):
+            raise ValueError("package.json is not an object")
+        scripts = pkg.get("scripts", {})
+        if not isinstance(scripts, dict):
+            raise ValueError("package.json scripts is not an object")
+    except (OSError, ValueError):
+        print("REASON\tpackage.json could not be inspected for lifecycle hooks")
+        sys.exit(2)
+    for name in names:
+        if f"pre{name}" in scripts:
+            print(f"REASON\tlifecycle hook pre{name} is defined in package.json")
+            sys.exit(2)
+        if name != "build" and f"post{name}" in scripts:
+            print(f"REASON\tlifecycle hook post{name} is defined in package.json")
+            sys.exit(2)
+    repo_present = ("validate:repo" in names) and ("validate:repo" in scripts)
+
+print(f"CFG\t{1 if par_validate_repo else 0}\t{1 if repo_present else 0}")
+for r in rows:
+    print("\t".join(str(x) for x in r))
 PY
 )" || parse_ok=0
 if [ "$parse_ok" = 0 ]; then
-  serial_fallback "non-standard validate command"
+  reason="non-standard validate command"
+  if [[ "$parsed" == REASON$'\t'* ]]; then
+    reason="${parsed#REASON$'\t'}"
+  fi
+  serial_fallback "$reason"
 fi
 
 work="$(mktemp -d)"
@@ -188,12 +275,20 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal INT TERM HUP
 
+par_validate_repo=0
+repo_present=0
 mgrs=()
 scripts=()
 if_presents=()
 is_units=()
-kinds=() # pre | build | other
-while IFS=$'\t' read -r mgr script if_present is_unit; do
+kinds=() # pre | unit | repo | build
+while IFS=$'\t' read -r a b c d; do
+  if [ "$a" = "CFG" ]; then
+    par_validate_repo="$b"
+    repo_present="$c"
+    continue
+  fi
+  mgr="$a"; script="$b"; if_present="$c"; is_unit="$d"
   [ "$if_present" = "-" ] && if_present=""
   mgrs+=("$mgr")
   scripts+=("$script")
@@ -201,8 +296,9 @@ while IFS=$'\t' read -r mgr script if_present is_unit; do
   is_units+=("$is_unit")
   case "$script" in
     format:check | lint | typecheck) kinds+=(pre) ;;
+    test:unit) kinds+=(unit) ;;
+    validate:repo) kinds+=(repo) ;;
     build) kinds+=(build) ;;
-    *) kinds+=(other) ;;
   esac
 done <<<"$parsed"
 
@@ -245,6 +341,7 @@ launch_stage() {
   pgids[idx]=${pids[$idx]}
 }
 
+wait_rcs=()
 reap_stage() { # reap_stage <idx>: wait for leader, retain pgid only while descendants remain live
   local idx="$1" wrc=0 pg="${pgids[$1]:-}"
   wait "${pids[$idx]}" 2>/dev/null || wrc=$?
@@ -256,39 +353,77 @@ reap_stage() { # reap_stage <idx>: wait for leader, retain pgid only while desce
 }
 
 pre_indices=()
-other_indices=()
+unit_indices=()
+repo_indices=()
 build_indices=()
 for i in "${!scripts[@]}"; do
   case "${kinds[$i]}" in
     pre) pre_indices+=("$i") ;;
+    unit) unit_indices+=("$i") ;;
+    repo) repo_indices+=("$i") ;;
     build) build_indices+=("$i") ;;
-    *) other_indices+=("$i") ;;
   esac
 done
 
-# Start static checks and independent stages (test:unit and validate:repo) together.
-for i in "${pre_indices[@]}" "${other_indices[@]}"; do
-  launch_stage "$i"
-done
-
-# Gate build on static checks using wait's exit status (never a writable .rc file).
-wait_rcs=()
-pre_failed=0
-for i in "${pre_indices[@]}"; do
-  reap_stage "$i"
-  if [ "${wait_rcs[$i]}" -ne 0 ]; then
-    pre_failed=1
-  fi
-done
-
 skipped=()
-for i in "${build_indices[@]}"; do
-  if [ "$pre_failed" = 0 ]; then
+if [ "$par_validate_repo" = 1 ]; then
+  # Opt-in: static checks, test:unit, and validate:repo run concurrently; build is gated on static checks only.
+  for i in "${pre_indices[@]}" "${unit_indices[@]}" "${repo_indices[@]}"; do
     launch_stage "$i"
+  done
+  pre_failed=0
+  for i in "${pre_indices[@]}"; do
+    reap_stage "$i"
+    [ "${wait_rcs[$i]}" -eq 0 ] || pre_failed=1
+  done
+  for i in "${build_indices[@]}"; do
+    if [ "$pre_failed" = 0 ]; then
+      launch_stage "$i"
+    else
+      skipped[i]=1
+    fi
+  done
+else
+  # Default: static checks + test:unit run in parallel; validate:repo runs after all of them;
+  # build runs after validate:repo (when present in package.json) or after static checks (when absent).
+  for i in "${pre_indices[@]}" "${unit_indices[@]}"; do
+    launch_stage "$i"
+  done
+  pre_failed=0
+  for i in "${pre_indices[@]}"; do
+    reap_stage "$i"
+    [ "${wait_rcs[$i]}" -eq 0 ] || pre_failed=1
+  done
+  if [ "$repo_present" = 1 ]; then
+    for i in "${unit_indices[@]}"; do
+      [ -z "${pids[$i]:-}" ] || reap_stage "$i"
+    done
+    repo_failed=0
+    for i in "${repo_indices[@]}"; do
+      launch_stage "$i"
+      reap_stage "$i"
+      [ "${wait_rcs[$i]}" -eq 0 ] || repo_failed=1
+    done
+    for i in "${build_indices[@]}"; do
+      if [ "$pre_failed" = 0 ] && [ "$repo_failed" = 0 ]; then
+        launch_stage "$i"
+      else
+        skipped[i]=1
+      fi
+    done
   else
-    skipped[i]=1
+    for i in "${build_indices[@]}"; do
+      if [ "$pre_failed" = 0 ]; then
+        launch_stage "$i"
+      else
+        skipped[i]=1
+      fi
+    done
+    for i in "${repo_indices[@]}"; do
+      launch_stage "$i"
+    done
   fi
-done
+fi
 
 # Wait for every launched stage to finish so logs are complete and never interleaved.
 for i in "${!scripts[@]}"; do

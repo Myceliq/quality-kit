@@ -260,6 +260,10 @@ fixture npm nextjs ok - src/a.ts
 step pull_request "$B"
 log_parallel_is "pull request still runs format, lint, typecheck and build" \
   "$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' "vitest run --changed $B" 'next build')"
+: > "$LOG"
+QK_VALIDATE_PARALLEL=0 step pull_request "$B"
+log_is "pull request with QK_VALIDATE_PARALLEL=0 keeps exact ordered chain" \
+  "$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' "vitest run --changed $B" 'next build')"
 
 fixture npm nextjs ok - src/a.ts
 step push ""
@@ -367,6 +371,9 @@ fixture npm nextjs ok - src/a.ts
 merge_group_set '"full"'
 step merge_group "$B"
 log_parallel_is "npm: merge group with mergeGroup \"full\" runs the whole validate" "$full_log"
+: > "$LOG"
+QK_VALIDATE_PARALLEL=0 step merge_group "$B"
+log_is "npm: merge group with QK_VALIDATE_PARALLEL=0 keeps exact ordered chain" "$full_log"
 
 fixture pnpm nextjs ok - src/a.ts
 merge_group_set '"full"'
