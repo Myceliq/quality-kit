@@ -6,13 +6,10 @@
 #       most of CI's wall-clock waiting on one stage at a time. Only the known independent kit
 #       stages (format:check, lint, typecheck, test:unit, validate:repo, build) are parallelized,
 #       with each stage launched without eval in its own process group:
-#         - default: Wave 1 = static checks (format:check, lint, typecheck) + test:unit in parallel;
-#           Wave 2 = validate:repo (if present in chain) strictly after Wave 1 finishes and passes;
-#           Wave 3 = build (if present in chain) strictly after Wave 2 (or Wave 1 if no validate:repo)
+#         - Wave 1: static checks (format:check, lint, typecheck) + test:unit in parallel;
+#         - Wave 2: validate:repo (if present in chain) strictly after Wave 1 finishes and passes;
+#         - Wave 3: build (if present in chain) strictly after Wave 2 (or Wave 1 if no validate:repo)
 #           finishes and passes;
-#         - opt-in `.quality-kit.json` `"parallelValidateOverlap": true`: validate:repo runs in
-#           parallel with Wave 1, and build launches as soon as static checks pass (concurrently
-#           with test:unit and validate:repo);
 #         - opt-out `.quality-kit.json` `"parallelValidate": false`, any `pre*`/`post*` lifecycle
 #           hook on a chained stage, or a required `validate:repo` (no `--if-present`) missing from
 #           `package.json`: falls back to serial execution.
@@ -189,17 +186,13 @@ if "validate:repo" in names:
     if names.index("validate:repo") != want_repo_idx:
         sys.exit(1)
 
-# Optional .quality-kit.json controls; fail closed to defaults on missing/invalid values.
+# Optional .quality-kit.json opt-out; fail closed to default (enabled) on missing/invalid values.
 par_validate = True
-par_overlap = False
 if os.path.exists(".quality-kit.json"):
     try:
         qk = json.load(open(".quality-kit.json", encoding="utf-8"))
-        if isinstance(qk, dict):
-            if qk.get("parallelValidate") is False:
-                par_validate = False
-            if qk.get("parallelValidateOverlap") is True:
-                par_overlap = True
+        if isinstance(qk, dict) and qk.get("parallelValidate") is False:
+            par_validate = False
     except (OSError, ValueError):
         pass
 if not par_validate:
@@ -231,7 +224,6 @@ if os.path.exists("package.json"):
             print("REASON\trequired validate:repo script is missing from package.json")
             sys.exit(2)
 
-print(f"CFG\t{1 if par_overlap else 0}")
 for r in rows:
     print("\t".join(str(x) for x in r))
 PY
@@ -263,26 +255,26 @@ stop_group() { # stop_group <pid> <sig>
 
 cleanup() {
   local p
-  for p in "${pgids[@]:-}"; do
+  for p in ${pgids[@]+"${pgids[@]}"}; do
     stop_group "$p" TERM
   done
   rm -rf "$work"
 }
 on_signal() {
   local p i
-  for p in "${pgids[@]:-}"; do
+  for p in ${pgids[@]+"${pgids[@]}"}; do
     stop_group "$p" TERM
   done
   for i in 1 2 3 4 5 6 7 8 9 10; do
     alive=0
-    for p in "${pgids[@]:-}"; do
+    for p in ${pgids[@]+"${pgids[@]}"}; do
       case "$p" in "" | 0 | 1 | *[!0-9]*) continue ;; esac
       { kill -0 -- "-$p" 2>/dev/null || kill -0 "$p" 2>/dev/null; } && alive=1
     done
     [ "$alive" = 0 ] && break
     sleep 0.2
   done
-  for p in "${pgids[@]:-}"; do
+  for p in ${pgids[@]+"${pgids[@]}"}; do
     stop_group "$p" KILL
   done
   wait 2>/dev/null || true
@@ -292,18 +284,12 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal INT TERM HUP
 
-par_overlap=0
 mgrs=()
 scripts=()
 if_presents=()
 is_units=()
 kinds=() # pre | unit | repo | build
-while IFS=$'\t' read -r a b c d; do
-  if [ "$a" = "CFG" ]; then
-    par_overlap="$b"
-    continue
-  fi
-  mgr="$a"; script="$b"; if_present="$c"; is_unit="$d"
+while IFS=$'\t' read -r mgr script if_present is_unit; do
   [ "$if_present" = "-" ] && if_present=""
   mgrs+=("$mgr")
   scripts+=("$script")
@@ -382,62 +368,42 @@ done
 
 skipped=()
 skip_reasons=()
-if [ "$par_overlap" = 1 ]; then
-  # Opt-in: static checks, test:unit, and validate:repo run concurrently; build is gated on static checks only.
-  for i in "${pre_indices[@]}" "${unit_indices[@]}" "${repo_indices[@]}"; do
+# Strict 3-wave execution.
+# Wave 1: static checks + test:unit concurrently.
+for i in ${pre_indices[@]+"${pre_indices[@]}"} ${unit_indices[@]+"${unit_indices[@]}"}; do
+  launch_stage "$i"
+done
+pre_failed=0
+for i in ${pre_indices[@]+"${pre_indices[@]}"}; do
+  reap_stage "$i"
+  [ "${wait_rcs[$i]}" -eq 0 ] || pre_failed=1
+done
+wave1_failed="$pre_failed"
+for i in ${unit_indices[@]+"${unit_indices[@]}"}; do
+  reap_stage "$i"
+  [ "${wait_rcs[$i]}" -eq 0 ] || wave1_failed=1
+done
+# Wave 2: validate:repo strictly after Wave 1 finishes and passes.
+wave2_failed="$wave1_failed"
+for i in ${repo_indices[@]+"${repo_indices[@]}"}; do
+  if [ "$wave1_failed" = 0 ]; then
     launch_stage "$i"
-  done
-  pre_failed=0
-  for i in "${pre_indices[@]}"; do
     reap_stage "$i"
-    [ "${wait_rcs[$i]}" -eq 0 ] || pre_failed=1
-  done
-  for i in "${build_indices[@]}"; do
-    if [ "$pre_failed" = 0 ]; then
-      launch_stage "$i"
-    else
-      skipped[i]=1
-      skip_reasons[i]="static check failed"
-    fi
-  done
-else
-  # Default: strict 3-wave execution.
-  # Wave 1: static checks + test:unit concurrently.
-  for i in "${pre_indices[@]}" "${unit_indices[@]}"; do
+    [ "${wait_rcs[$i]}" -eq 0 ] || wave2_failed=1
+  else
+    skipped[i]=1
+    skip_reasons[i]="$( [ "$pre_failed" = 1 ] && echo "static check failed" || echo "test:unit failed" )"
+  fi
+done
+# Wave 3: build strictly after Wave 2 (or Wave 1 if no validate:repo) finishes and passes.
+for i in ${build_indices[@]+"${build_indices[@]}"}; do
+  if [ "$wave2_failed" = 0 ]; then
     launch_stage "$i"
-  done
-  pre_failed=0
-  for i in "${pre_indices[@]}"; do
-    reap_stage "$i"
-    [ "${wait_rcs[$i]}" -eq 0 ] || pre_failed=1
-  done
-  wave1_failed="$pre_failed"
-  for i in "${unit_indices[@]}"; do
-    reap_stage "$i"
-    [ "${wait_rcs[$i]}" -eq 0 ] || wave1_failed=1
-  done
-  # Wave 2: validate:repo strictly after Wave 1 finishes and passes.
-  wave2_failed="$wave1_failed"
-  for i in "${repo_indices[@]}"; do
-    if [ "$wave1_failed" = 0 ]; then
-      launch_stage "$i"
-      reap_stage "$i"
-      [ "${wait_rcs[$i]}" -eq 0 ] || wave2_failed=1
-    else
-      skipped[i]=1
-      skip_reasons[i]="$( [ "$pre_failed" = 1 ] && echo "static check failed" || echo "test:unit failed" )"
-    fi
-  done
-  # Wave 3: build strictly after Wave 2 (or Wave 1 if no validate:repo) finishes and passes.
-  for i in "${build_indices[@]}"; do
-    if [ "$wave2_failed" = 0 ]; then
-      launch_stage "$i"
-    else
-      skipped[i]=1
-      skip_reasons[i]="$( [ "$pre_failed" = 1 ] && echo "static check failed" || echo "earlier stage failed" )"
-    fi
-  done
-fi
+  else
+    skipped[i]=1
+    skip_reasons[i]="$( [ "$pre_failed" = 1 ] && echo "static check failed" || echo "earlier stage failed" )"
+  fi
+done
 
 # Wait for every launched stage to finish so logs are complete and never interleaved.
 for i in "${!scripts[@]}"; do

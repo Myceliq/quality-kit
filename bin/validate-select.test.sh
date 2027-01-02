@@ -301,11 +301,13 @@ fi
 
 # Armed negative: mismatched RUNNER_SHA256 fails closed before running prevalidate or any stage
 fixture npm nextjs ok - src/a.ts
+rm -f "$TMP/prevalidate.ran"
+(cd "$W" && PRE_MARKER="$TMP/prevalidate.ran" python3 -c 'import json,os; p="package.json"; d=json.load(open(p)); d["scripts"]["prevalidate"]="touch " + os.environ["PRE_MARKER"]; json.dump(d, open(p, "w"))')
 OVERRIDE_RUNNER_SHA256=0000000000000000000000000000000000000000000000000000000000000000 step pull_request "$B"
-if [ "$RC" != 0 ] && grep -q 'sha256 mismatch' "$TMP/step.out" && [ ! -s "$LOG" ]; then
-  ok "armed: mismatched RUNNER_SHA256 fails closed before executing any stage"
+if [ "$RC" != 0 ] && grep -q 'sha256 mismatch' "$TMP/step.out" && [ ! -e "$TMP/prevalidate.ran" ] && [ ! -s "$LOG" ]; then
+  ok "armed: mismatched RUNNER_SHA256 fails closed before executing prevalidate or any stage"
 else
-  bad "armed: mismatched RUNNER_SHA256 fails closed before executing any stage" "rc=$RC log: [$(cat "$LOG" 2>/dev/null || true)] out: $(cat "$TMP/step.out")"
+  bad "armed: mismatched RUNNER_SHA256 fails closed before executing prevalidate or any stage" "rc=$RC sentinel=$(ls -la "$TMP/prevalidate.ran" 2>/dev/null || echo absent) log: [$(cat "$LOG" 2>/dev/null || true)] out: $(cat "$TMP/step.out")"
 fi
 
 # --- fail closed to the full unit suite -------------------------------------------

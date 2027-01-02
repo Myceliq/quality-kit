@@ -221,7 +221,7 @@ run_suite() { # run_suite <index> — its whole output in $work/<index>.out, the
 }
 lane() { # lane <number> — prints the index of each suite it has finished
   local i
-  for i in "${claim_order[@]}"; do
+  for i in ${claim_order[@]+"${claim_order[@]}"}; do
     if [ -e "$work/$i.exclusive" ] && [ "$1" -ne 1 ]; then continue; fi
     # noclobber, not mkdir: uutils' mkdir (Ubuntu 26.04) can succeed for two lanes at once.
     (set -C; : >"$work/$i.claim") 2>/dev/null || continue

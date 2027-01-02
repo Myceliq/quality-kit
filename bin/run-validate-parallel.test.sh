@@ -12,7 +12,7 @@ fail=0
 ok()  { echo "PASS $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }
 
-# Stub npm/pnpm: delegates to $TEST_LOG and optional sleep/fail env vars per script name.
+# Stub npm/pnpm: delegates to $TEST_LOG and optional fail/sync env vars per script name.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/npm" <<'EOF'
 #!/usr/bin/env bash
@@ -22,13 +22,12 @@ script="$2"
 [ -z "${MGR_LOG:-}" ] || echo "$(basename "$0"):$script" >> "$MGR_LOG"
 echo "start:$script" >> "$TEST_LOG"
 safe="${script//:/_}"
-if [ -n "${SYNC_DIR:-}" ] && [[ "$script" == format:check || "$script" == lint || "$script" == typecheck || "$script" == validate:repo ]]; then
+if [ -n "${SYNC_DIR:-}" ] && [[ "$script" == format:check || "$script" == lint || "$script" == typecheck ]]; then
   touch "$SYNC_DIR/$safe.started"
   synced=0
   for _ in $(seq 1 100); do
-    if [ -f "$SYNC_DIR/unit_tests.started" ] && [ -f "$SYNC_DIR/format_check.started" ] \
-      && [ -f "$SYNC_DIR/lint.started" ] && [ -f "$SYNC_DIR/typecheck.started" ] \
-      && { [ "${SYNC_WAIT_REPO:-0}" != 1 ] || [ -f "$SYNC_DIR/validate_repo.started" ]; }; then
+    if [ -f "$SYNC_DIR/unit_tests.started" ] \
+      && { [ "${SYNC_ONLY_LINT:-0}" = 1 ] || { [ -f "$SYNC_DIR/format_check.started" ] && [ -f "$SYNC_DIR/lint.started" ] && [ -f "$SYNC_DIR/typecheck.started" ]; }; }; then
       synced=1
       break
     fi
@@ -36,21 +35,6 @@ if [ -n "${SYNC_DIR:-}" ] && [[ "$script" == format:check || "$script" == lint |
   done
   [ "$synced" = 1 ] || { echo "sync timeout: $script" >&2; exit 1; }
 fi
-if [ -n "${BUILD_SYNC_DIR:-}" ] && [ "$script" = build ]; then
-  touch "$BUILD_SYNC_DIR/build.started"
-fi
-if [ -n "${BUILD_SYNC_DIR:-}" ] && [ "$script" = validate:repo ]; then
-  build_synced=0
-  for _ in $(seq 1 100); do
-    if [ -f "$BUILD_SYNC_DIR/build.started" ]; then
-      build_synced=1
-      break
-    fi
-    sleep 0.02
-  done
-  [ "$build_synced" = 1 ] || { echo "sync timeout waiting for build.started in validate:repo" >&2; exit 1; }
-fi
-if [ -n "${STAGE_SLEEP:-}" ]; then sleep "$STAGE_SLEEP"; fi
 echo "end:$script" >> "$TEST_LOG"
 if [ "${FAIL_STAGE:-}" = "$script" ]; then
   echo "boom:$script" >&2
@@ -69,9 +53,9 @@ unit_tests() {
     touch "$SYNC_DIR/unit_tests.started"
     synced=0
     for _ in $(seq 1 100); do
-      if [ -f "$SYNC_DIR/format_check.started" ] && [ -f "$SYNC_DIR/lint.started" ] \
-        && [ -f "$SYNC_DIR/typecheck.started" ] \
-        && { [ "${SYNC_WAIT_REPO:-0}" != 1 ] || [ -f "$SYNC_DIR/validate_repo.started" ]; }; then
+      if [ "${SYNC_ONLY_LINT:-0}" = 1 ]; then
+        if [ -f "$SYNC_DIR/lint.started" ]; then synced=1; break; fi
+      elif [ -f "$SYNC_DIR/format_check.started" ] && [ -f "$SYNC_DIR/lint.started" ] && [ -f "$SYNC_DIR/typecheck.started" ]; then
         synced=1
         break
       fi
@@ -79,18 +63,6 @@ unit_tests() {
     done
     [ "$synced" = 1 ] || { echo "sync timeout: unit_tests" >&2; return 1; }
   fi
-  if [ -n "${BUILD_SYNC_DIR:-}" ]; then
-    build_synced=0
-    for _ in $(seq 1 100); do
-      if [ -f "$BUILD_SYNC_DIR/build.started" ]; then
-        build_synced=1
-        break
-      fi
-      sleep 0.02
-    done
-    [ "$build_synced" = 1 ] || { echo "sync timeout waiting for build.started" >&2; return 1; }
-  fi
-  if [ -n "${STAGE_SLEEP:-}" ]; then sleep "$STAGE_SLEEP"; fi
   echo "end:unit_tests" >> "$TEST_LOG"
   if [ "${FAIL_STAGE:-}" = "unit_tests" ]; then echo "boom:unit_tests" >&2; return 1; fi
   echo "ok:unit_tests base=${base:-} changed=${changed:-}"
@@ -119,37 +91,16 @@ else
     "rc=$rc wave1_end=$wave1_end repo_start=$repo_start repo_end=$repo_end build_start=$build_start log=$(cat "$TEST_LOG") out=$out"
 fi
 
-# 1b. Opt-in parallelValidateOverlap: true runs validate:repo concurrently with unit_tests and launches build as soon as static checks pass
-export TEST_LOG="$TMP/log1b" SYNC_DIR="$TMP/sync1b" SYNC_WAIT_REPO=1 BUILD_SYNC_DIR="$TMP/buildsync1b"
-mkdir -p "$SYNC_DIR" "$BUILD_SYNC_DIR" "$TMP/d-par-repo"
-printf '{"parallelValidateOverlap": true}\n' > "$TMP/d-par-repo/.quality-kit.json"
-: > "$TEST_LOG"
-rc=0
-out="$(cd "$TMP/d-par-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
-unset BUILD_SYNC_DIR
-build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
-pre_last="$(grep -nE '^end:(format:check|lint|typecheck)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
-unit_end="$(grep -n '^end:unit_tests$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
-repo_end="$(grep -n '^end:validate:repo$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
-if [ "$rc" = 0 ] \
-  && [ -f "$SYNC_DIR/unit_tests.started" ] && [ -f "$SYNC_DIR/validate_repo.started" ] \
-  && [ "$build_start" -gt "$pre_last" ] && [ "$build_start" -lt "$unit_end" ] && [ "$build_start" -lt "$repo_end" ] \
-  && grep -q 'validate-parallel: 6 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
-  ok "parallelValidateOverlap: true overlaps validate:repo, unit_tests, and build after static checks"
-else
-  bad "parallelValidateOverlap: true overlaps validate:repo, unit_tests, and build after static checks" \
-    "rc=$rc build_start=$build_start pre_last=$pre_last unit_end=$unit_end repo_end=$repo_end log=$(cat "$TEST_LOG") out=$out"
-fi
-unset SYNC_DIR SYNC_WAIT_REPO
+unset SYNC_DIR
 
-# 1c. Default mode without validate:repo in chain: unit_tests runs concurrently with static checks; build waits for ALL of Wave 1
-mkdir -p "$TMP/d-no-repo" "$TMP/sync1c"
+# 1b. Default mode without validate:repo in chain: unit_tests runs concurrently with static checks; build waits for ALL of Wave 1
+mkdir -p "$TMP/d-no-repo" "$TMP/sync1b"
 printf '{"scripts":{"format:check":"x","lint":"x","typecheck":"x","test:unit":"x","build":"x"}}\n' > "$TMP/d-no-repo/package.json"
-export TEST_LOG="$TMP/log1c" SYNC_DIR="$TMP/sync1c" SYNC_WAIT_REPO=0
+export TEST_LOG="$TMP/log1b" SYNC_DIR="$TMP/sync1b"
 : > "$TEST_LOG"
 rc=0
 out="$(cd "$TMP/d-no-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "npm run format:check && npm run lint && npm run typecheck && npm run test:unit && npm run build" 2>&1)" || rc=$?
-unset SYNC_DIR SYNC_WAIT_REPO
+unset SYNC_DIR
 pre_last="$(grep -nE '^end:(format:check|lint|typecheck)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
 unit_end="$(grep -n '^end:unit_tests$' "$TEST_LOG" | cut -d: -f1 || echo 999)"
 build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
@@ -161,24 +112,48 @@ else
     "rc=$rc build_start=$build_start pre_last=$pre_last unit_end=$unit_end log=$(cat "$TEST_LOG") out=$out"
 fi
 
-# 1f. Required validate:repo (no --if-present) missing from package.json falls back to serial (default and overlap)
-for ov in "default" "overlap"; do
-  d="$TMP/d-req-repo-$ov"
-  mkdir -p "$d"
-  printf '{"scripts":{"test:unit":"x","build":"x"}}\n' > "$d/package.json"
-  [ "$ov" = "overlap" ] && printf '{"parallelValidateOverlap": true}\n' > "$d/.quality-kit.json"
-  export TEST_LOG="$TMP/log_req_$ov" FAIL_STAGE=validate:repo
-  : > "$TEST_LOG"
-  rc=0
-  out="$(cd "$d" && PATH="$TMP/bin:$PATH" bash "$RVP" "npm run test:unit && npm run validate:repo && npm run build" 2>&1)" || rc=$?
-  unset FAIL_STAGE
-  if [ "$rc" != 0 ] && grep -q 'required validate:repo script is missing from package.json — running serially' <<<"$out" \
-    && [ "$(grep -c '^start:build$' "$TEST_LOG" || true)" = 0 ]; then
-    ok "required validate:repo missing from package.json falls back to serial and skips build ($ov)"
-  else
-    bad "required validate:repo missing from package.json falls back to serial and skips build ($ov)" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
-  fi
-done
+# 1c. Empty pre_indices (only test:unit && build) works cleanly under set -u
+export TEST_LOG="$TMP/log1c"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "npm run test:unit && npm run build" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:unit_tests end:unit_tests start:build end:build)" ] \
+  && grep -q 'validate-parallel: 2 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
+  ok "empty pre_indices (test:unit && build) runs cleanly under set -u"
+else
+  bad "empty pre_indices (test:unit && build) runs cleanly under set -u" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 1d. Empty repo_indices and build_indices (lint && test:unit) run concurrently under set -u
+export TEST_LOG="$TMP/log1d_empty" SYNC_DIR="$TMP/sync1d_empty" SYNC_ONLY_LINT=1
+mkdir -p "$SYNC_DIR"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "npm run lint && npm run test:unit" 2>&1)" || rc=$?
+unset SYNC_DIR SYNC_ONLY_LINT
+if [ "$rc" = 0 ] \
+  && [ -f "$TMP/sync1d_empty/lint.started" ] && [ -f "$TMP/sync1d_empty/unit_tests.started" ] \
+  && grep -q 'validate-parallel: 2 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
+  ok "empty repo_indices and build_indices (lint && test:unit) run concurrently under set -u"
+else
+  bad "empty repo_indices and build_indices (lint && test:unit) run concurrently under set -u" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 1e. Required validate:repo (no --if-present) missing from package.json falls back to serial and skips build
+d="$TMP/d-req-repo"
+mkdir -p "$d"
+printf '{"scripts":{"test:unit":"x","build":"x"}}\n' > "$d/package.json"
+export TEST_LOG="$TMP/log_req" FAIL_STAGE=validate:repo
+: > "$TEST_LOG"
+rc=0
+out="$(cd "$d" && PATH="$TMP/bin:$PATH" bash "$RVP" "npm run test:unit && npm run validate:repo && npm run build" 2>&1)" || rc=$?
+unset FAIL_STAGE
+if [ "$rc" != 0 ] && grep -q 'required validate:repo script is missing from package.json — running serially' <<<"$out" \
+  && [ "$(grep -c '^start:build$' "$TEST_LOG" || true)" = 0 ]; then
+  ok "required validate:repo missing from package.json falls back to serial and skips build"
+else
+  bad "required validate:repo missing from package.json falls back to serial and skips build" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
 
 # 1d. parallelValidate: false opts out cleanly to serial execution
 mkdir -p "$TMP/d-optout"
@@ -211,20 +186,6 @@ for hook in posttest:unit prebuild postbuild; do
     bad "lifecycle hook $hook falls back to strict serial order" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
   fi
 done
-
-# 2. Wall-clock speedup: parallelValidateOverlap: true finishes 6 x 0.5s stages in < 3s serial
-export TEST_LOG="$TMP/log2" STAGE_SLEEP=0.5
-: > "$TEST_LOG"
-SECONDS=0
-rc=0
-out="$(cd "$TMP/d-par-repo" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
-par_s=$SECONDS
-if [ "$rc" = 0 ] && [ "$par_s" -lt 3 ]; then
-  ok "parallel validate finishes 6 x 0.5s stages in ${par_s}s (< 3s serial)"
-else
-  bad "parallel validate finishes 6 x 0.5s stages in ${par_s}s (< 3s serial)" "rc=$rc elapsed=${par_s}s out=$out"
-fi
-unset STAGE_SLEEP
 
 # 3. Armed negative: failing static check fails the gate and skips Wave 2 & Wave 3
 export TEST_LOG="$TMP/log3" FAIL_STAGE=typecheck
