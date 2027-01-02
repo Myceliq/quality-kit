@@ -180,6 +180,31 @@ trap 'rm -f "$found"; rm -r "$work" 2>/dev/null </dev/null || true' EXIT
 for i in "${!suites[@]}"; do
   if grep -qxF -- "$EXCLUSIVE" "${suites[i]}"; then : >"$work/$i.exclusive"; fi
 done
+
+# Claim suites in Longest Processing Time (LPT) order when running multiple lanes, while keeping
+# `suites` sorted alphabetically so reporting order is unchanged. Exclusive suites start first on
+# lane 1, and larger suites (byte size is a zero-maintenance proxy for runtime) fill the other
+# lanes immediately so slow suites do not stall at the end of a run.
+claim_order=()
+if [ "$jobs" -eq 1 ]; then
+  for i in "${!suites[@]}"; do claim_order+=("$i"); done
+else
+  while IFS= read -r idx; do
+    [ -z "$idx" ] || claim_order+=("$idx")
+  done < <(
+    for i in "${!suites[@]}"; do
+      excl=0
+      [ ! -e "$work/$i.exclusive" ] || excl=1
+      sz="$(wc -c < "${suites[i]}" | tr -d '[:space:]')"
+      printf '%d\t%d\t%d\n' "$excl" "$sz" "$i"
+    done | sort -t$'\t' -k1,1nr -k2,2nr -k3,3n | cut -f3
+  )
+  # Fail closed to alphabetical order if size/sort failed or dropped any discovered suite.
+  if [ "${#claim_order[@]}" -ne "${#suites[@]}" ]; then
+    claim_order=()
+    for i in "${!suites[@]}"; do claim_order+=("$i"); done
+  fi
+fi
 run_suite() { # run_suite <index> — its whole output in $work/<index>.out, then its status in .rc
   local suite="${suites[$1]}" rc=0
   mkdir "$work/$1.tmp"
@@ -196,7 +221,7 @@ run_suite() { # run_suite <index> — its whole output in $work/<index>.out, the
 }
 lane() { # lane <number> — prints the index of each suite it has finished
   local i
-  for i in "${!suites[@]}"; do
+  for i in ${claim_order[@]+"${claim_order[@]}"}; do
     if [ -e "$work/$i.exclusive" ] && [ "$1" -ne 1 ]; then continue; fi
     # noclobber, not mkdir: uutils' mkdir (Ubuntu 26.04) can succeed for two lanes at once.
     (set -C; : >"$work/$i.claim") 2>/dev/null || continue

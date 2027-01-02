@@ -259,7 +259,7 @@ CB="$(mk_cfg '' 'if (process.env.npm_lifecycle_event !== "test:unit" || process.
   && : > "$CB/src/emptied.test.ts" && : > "$CB/src/helper.ts" || { echo "FAIL the bracket fixture was not built"; exit 1; }
 for v in npm pnpm; do
   awk '/^      - name: /{on=/Validate with the selected unit tests$/; run=0} run && NF && !/^          /{exit} run{print substr($0, 11)} on && /^        run: \|$/{run=1}' "$DIR/quality.$v.yml" > "$CB/step.sh"
-  sel() { printf '%s\0' "$1" > "$CB/list"; in_cfg "$CB" sh -c 'NO_COLOR=1 UNIT_MODE=selected UNIT_LIST="$PWD/list" GITHUB_STEP_SUMMARY=/dev/null bash -e step.sh; echo "exit=$?"'; }
+  sel() { printf '%s\0' "$1" > "$CB/list"; in_cfg "$CB" sh -c 'RUNNER_SHA256="$(sha256sum .quality-kit-src/bin/run-validate-parallel.sh | awk "{print \$1}")" NO_COLOR=1 UNIT_MODE=selected UNIT_LIST="$PWD/list" GITHUB_STEP_SUMMARY=/dev/null bash -e step.sh; echo "exit=$?"'; }
   got="$(sel 'src/[id]/b.test.ts')"
   [[ "$got" == *'Test Files  1 passed (1)'*exit=0 ]] && ok "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" \
     || bad "quality.$v.yml with real npm and vitest: a selected [id] path runs that one file" "got '$got'"

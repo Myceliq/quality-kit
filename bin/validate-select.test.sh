@@ -89,7 +89,27 @@ mk_stubs() { # mk_stubs <W> <log> <failing tool|-> <vitest mode: ok|nofiles|fail
   mkdir -p "$bin"
   for t in oxfmt oxlint tsc next; do
     rc=0; [ "$t" != "$3" ] || rc=1
-    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit %s\n' "$t" "$2" "$rc" > "$bin/$t"
+    if [ "$t" = next ]; then
+      printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit %s\n' "$t" "$2" "$rc" > "$bin/$t"
+    else
+      cat > "$bin/$t" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${SYNC_DIR:-}" ]; then
+  touch "\$SYNC_DIR/$t.started"
+  synced=0
+  for _ in \$(seq 1 100); do
+    if [ -f "\$SYNC_DIR/oxfmt.started" ] && [ -f "\$SYNC_DIR/oxlint.started" ] \\
+      && [ -f "\$SYNC_DIR/tsc.started" ] && [ -f "\$SYNC_DIR/vitest.started" ]; then
+      synced=1; break
+    fi
+    sleep 0.05
+  done
+  [ "\$synced" = 1 ] || { echo "sync timeout: $t" >&2; exit 1; }
+fi
+echo "$t \$*" >> "$2"
+exit $rc
+EOF
+    fi
   done
   cat > "$bin/vitest" <<EOF
 #!/usr/bin/env bash
@@ -99,6 +119,18 @@ case "\$*" in "list --filesOnly"*)
   case "$4" in *nolist) exit 1 ;; noselected | passnone) files='[]' ;; *) files='[{"file": "x"}]' ;; esac
   out="\${@: -1}"; echo "\$files" > "\${out#--json=}"; exit 0 ;;
 esac
+if [ -n "\${SYNC_DIR:-}" ]; then
+  touch "\$SYNC_DIR/vitest.started"
+  synced=0
+  for _ in \$(seq 1 100); do
+    if [ -f "\$SYNC_DIR/oxfmt.started" ] && [ -f "\$SYNC_DIR/oxlint.started" ] \\
+      && [ -f "\$SYNC_DIR/tsc.started" ] && [ -f "\$SYNC_DIR/vitest.started" ]; then
+      synced=1; break
+    fi
+    sleep 0.05
+  done
+  [ "\$synced" = 1 ] || { echo "sync timeout: vitest" >&2; exit 1; }
+fi
 echo "vitest \$*" >> "$2"
 case "$4:\$*" in
   nofiles:*--changed*) echo 'No test files found, exiting with code 0' ;;
@@ -130,6 +162,8 @@ fixture() {
   git -C "$O" config uploadpack.allowReachableSHA1InWant true
   B="$(git -C "$O" rev-parse HEAD~1)"
   git clone -q --depth=1 "file://$O" "$W"
+  mkdir -p "$W/.quality-kit-src/bin"
+  cp "$DIR/run-validate-parallel.sh" "$W/.quality-kit-src/bin/run-validate-parallel.sh"
   mk_stubs "$W" "$LOG" "$failing" "$mode"
 }
 
@@ -185,8 +219,25 @@ PY
 }
 
 run_step() { # run_step <script> <EVENT_NAME> <BASE_SHA> — sets RC
+  local sha probe
+  if [ -n "${OVERRIDE_RUNNER_SHA256+set}" ]; then
+    sha="$OVERRIDE_RUNNER_SHA256"
+  else
+    # Produce RUNNER_SHA256 via the real Kit self-test step script in an isolated HOME/dir
+    # with a no-op selftest.sh so the producer contract is exercised without running all suites.
+    probe="$TMP/kit-sha-probe"
+    rm -rf "$probe"
+    mkdir -p "$probe/.quality-kit-src/bin" "$probe/home"
+    cp "$W/.quality-kit-src/bin/run-validate-parallel.sh" "$probe/.quality-kit-src/bin/run-validate-parallel.sh"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$probe/.quality-kit-src/bin/selftest.sh"
+    : > "$probe/gh-out"
+    step_part "$W/.github/workflows/quality.yml" run 'Kit self-test' > "$probe/kit-selftest.sh"
+    (cd "$probe" && HOME="$probe/home" GITHUB_OUTPUT="$probe/gh-out" bash -e "$probe/kit-selftest.sh") >/dev/null 2>&1
+    sha="$(sed -n 's/^runner_sha256=//p' "$probe/gh-out")"
+    [ -n "$sha" ] || { echo "FAIL run_step: Kit self-test emitted empty runner_sha256" >&2; RC=99; return 0; }
+  fi
   RC=0
-  (cd "$W" && EVENT_NAME="$2" BASE_SHA="$3" PATH="$TMP/pm-bin:$PATH" bash -e "$1") >"$TMP/step.out" 2>&1 || RC=$?
+  (cd "$W" && EVENT_NAME="$2" BASE_SHA="$3" RUNNER_SHA256="$sha" PATH="$TMP/pm-bin:$PATH" bash -e "$1") >"$TMP/step.out" 2>&1 || RC=$?
 }
 step() { # step <EVENT_NAME> <BASE_SHA>: runs the Validate step of W's stamped workflow
   step_part "$W/.github/workflows/quality.yml" run > "$TMP/step.sh"
@@ -210,6 +261,20 @@ log_is() { # log_is <name> <expected whole log>
   local got; got="$(cat "$LOG" 2>/dev/null || true)"
   [ "$RC" = 0 ] && [ "$got" = "$2" ] && ok "$1" || bad "$1" "rc=$RC log: [$got] output: $(cat "$TMP/step.out")"
 }
+log_parallel_is() { # log_parallel_is <name> <expected lines>: exact multiset, and next build strictly last after Wave 1
+  local got want_sorted got_sorted build_ln wave1_max
+  got="$(cat "$LOG" 2>/dev/null || true)"
+  got_sorted="$(printf '%s\n' "$got" | LC_ALL=C sort)"
+  want_sorted="$(printf '%s\n' "$2" | LC_ALL=C sort)"
+  build_ln="$(grep -n '^next build$' <<<"$got" | head -n1 | cut -d: -f1 || true)"
+  wave1_max="$(grep -nE '^(oxfmt|oxlint|tsc|vitest) ' <<<"$got" | tail -n1 | cut -d: -f1 || true)"
+  if [ "$RC" = 0 ] && [ "$got_sorted" = "$want_sorted" ] \
+    && { [ -z "$build_ln" ] || [ -z "$wave1_max" ] || [ "$build_ln" -gt "$wave1_max" ]; }; then
+    ok "$1"
+  else
+    bad "$1" "rc=$RC build_ln=${build_ln:-none} wave1_max=${wave1_max:-none} log: [$got] output: $(cat "$TMP/step.out")"
+  fi
+}
 
 # --- selection on pull requests and merge-queue runs -----------------------------
 fixture npm nextjs ok - src/a.ts src/a.test.ts
@@ -228,21 +293,32 @@ step pull_request "$B"
 check "pull request runs only changed tests (pnpm variant)" zero "vitest run --changed $B"
 
 want_env="$(printf '%s\n' '          EVENT_NAME: ${{ github.event_name }}' \
-  '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}')"
+  '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}' \
+  '          RUNNER_SHA256: ${{ steps.kit_selftest.outputs.runner_sha256 }}')"
 for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
   env_block="$(step_part "$wf" env)" || env_block=""
   run_block="$(step_part "$wf" run)" || run_block=""
-  if [ "$env_block" = "$want_env" ] && [ -n "$run_block" ] && [[ "$run_block" != *'${{'* ]]; then
-    ok "$(basename "$wf"): the base sha reaches the Validate step through env only"
+  sel_env_block="$(step_part "$wf" env 'Validate with the selected unit tests')" || sel_env_block=""
+  kit_id="$(step_part "$wf" id 'Kit self-test')" || kit_id=""
+  if [ "$env_block" = "$want_env" ] && [ -n "$run_block" ] && [[ "$run_block" != *'${{'* ]] \
+    && [ "$kit_id" = kit_selftest ] \
+    && grep -qxF '          RUNNER_SHA256: ${{ steps.kit_selftest.outputs.runner_sha256 }}' <<<"$sel_env_block"; then
+    ok "$(basename "$wf"): Kit self-test id and both Validate steps wire RUNNER_SHA256 through env only"
   else
-    bad "$(basename "$wf"): the base sha reaches the Validate step through env only" "env: [$env_block]"
+    bad "$(basename "$wf"): Kit self-test id and both Validate steps wire RUNNER_SHA256 through env only" \
+      "kit_id=[$kit_id] env: [$env_block] sel_env: [$sel_env_block]"
   fi
 done
 
 # --- every non-test validate command still runs in full ----------------------------
 fixture npm nextjs ok - src/a.ts
-step pull_request "$B"
-log_is "pull request still runs format, lint, typecheck and build" \
+mkdir -p "$TMP/sync-pr"
+SYNC_DIR="$TMP/sync-pr" step pull_request "$B"
+log_parallel_is "pull request still runs format, lint, typecheck and build" \
+  "$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' "vitest run --changed $B" 'next build')"
+: > "$LOG"
+QK_VALIDATE_PARALLEL=0 step pull_request "$B"
+log_is "pull request with QK_VALIDATE_PARALLEL=0 keeps exact ordered chain" \
   "$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' "vitest run --changed $B" 'next build')"
 
 fixture npm nextjs ok - src/a.ts
@@ -260,7 +336,39 @@ fi
 
 fixture npm nextjs ok tsc src/a.ts
 step pull_request "$B"
-check "a failing non-test command fails the step" nonzero ""
+if [ "$RC" != 0 ] && ! grep -qx 'next build' "$LOG" && grep -q 'skipped: static check failed' "$TMP/step.out"; then
+  check "a failing non-test command fails the step and skips build" nonzero "vitest run --changed $B"
+else
+  bad "a failing non-test command fails the step and skips build" "rc=$RC log: [$(cat "$LOG")] out: $(cat "$TMP/step.out")"
+fi
+: > "$LOG"
+QK_VALIDATE_PARALLEL=0 step pull_request "$B"
+if [ "$RC" != 0 ] && grep -qx 'tsc --noEmit' "$LOG" && [ "$(grep -cE '^(vitest|next build)' "$LOG" || true)" = 0 ]; then
+  ok "a failing non-test command with QK_VALIDATE_PARALLEL=0 short-circuits before vitest and build"
+else
+  bad "a failing non-test command with QK_VALIDATE_PARALLEL=0 short-circuits before vitest and build" "rc=$RC log: [$(cat "$LOG")] out: $(cat "$TMP/step.out")"
+fi
+
+# Armed negative: prevalidate truncating .quality-kit-src/bin/run-validate-parallel.sh cannot bypass validation
+fixture npm nextjs ok tsc src/a.ts
+(cd "$W" && python3 -c 'import json; p="package.json"; d=json.load(open(p)); d["scripts"]["prevalidate"]=": > .quality-kit-src/bin/run-validate-parallel.sh"; json.dump(d, open(p, "w"))')
+step pull_request "$B"
+if [ "$RC" != 0 ] && grep -q 'validate-parallel:' "$TMP/step.out" && [ ! -s "$W/.quality-kit-src/bin/run-validate-parallel.sh" ]; then
+  ok "armed: prevalidate truncating run-validate-parallel.sh still runs the verified in-memory runner"
+else
+  bad "armed: prevalidate truncating run-validate-parallel.sh still runs the verified in-memory runner" "rc=$RC out: $(cat "$TMP/step.out")"
+fi
+
+# Armed negative: mismatched RUNNER_SHA256 fails closed before running prevalidate or any stage
+fixture npm nextjs ok - src/a.ts
+rm -f "$TMP/prevalidate.ran"
+(cd "$W" && PRE_MARKER="$TMP/prevalidate.ran" python3 -c 'import json,os,shlex; p="package.json"; d=json.load(open(p)); d["scripts"]["prevalidate"]="touch " + shlex.quote(os.environ["PRE_MARKER"]); json.dump(d, open(p, "w"))')
+OVERRIDE_RUNNER_SHA256=0000000000000000000000000000000000000000000000000000000000000000 step pull_request "$B"
+if [ "$RC" != 0 ] && grep -q 'sha256 mismatch' "$TMP/step.out" && [ ! -e "$TMP/prevalidate.ran" ] && [ ! -s "$LOG" ]; then
+  ok "armed: mismatched RUNNER_SHA256 fails closed before executing prevalidate or any stage"
+else
+  bad "armed: mismatched RUNNER_SHA256 fails closed before executing prevalidate or any stage" "rc=$RC sentinel=$(ls -la "$TMP/prevalidate.ran" 2>/dev/null || echo absent) log: [$(cat "$LOG" 2>/dev/null || true)] out: $(cat "$TMP/step.out")"
+fi
 
 # --- fail closed to the full unit suite -------------------------------------------
 for P in package.json packages/web/package.json package-lock.json pnpm-lock.yaml tsconfig.json \
@@ -345,8 +453,12 @@ full_log="$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' '
 
 fixture npm nextjs ok - src/a.ts
 merge_group_set '"full"'
-step merge_group "$B"
-log_is "npm: merge group with mergeGroup \"full\" runs the whole validate" "$full_log"
+mkdir -p "$TMP/sync-mg"
+SYNC_DIR="$TMP/sync-mg" step merge_group "$B"
+log_parallel_is "npm: merge group with mergeGroup \"full\" runs the whole validate" "$full_log"
+: > "$LOG"
+QK_VALIDATE_PARALLEL=0 step merge_group "$B"
+log_is "npm: merge group with QK_VALIDATE_PARALLEL=0 keeps exact ordered chain" "$full_log"
 
 fixture pnpm nextjs ok - src/a.ts
 merge_group_set '"full"'
@@ -369,8 +481,12 @@ for C in '{not json' '[]' '{"unitSelection": "select"}' '{"unitSelection": {"mer
          '{"unitSelection": {"mergeGroup": "fulll"}}'; do
   fixture npm nextjs ok - src/a.ts
   printf '%s\n' "$C" > "$W/.quality-kit.json"
-  step merge_group "$B"
-  log_is "npm: merge group with .quality-kit.json [$C] falls closed to the full suite" "$full_log"
+  sync_bad="$(mktemp -d "$TMP/sync-bad.XXXXXX")"
+  SYNC_DIR="$sync_bad" step merge_group "$B"
+  log_parallel_is "npm: merge group with .quality-kit.json [$C] falls closed to the full suite" "$full_log"
+  : > "$LOG"
+  QK_VALIDATE_PARALLEL=0 step merge_group "$B"
+  log_is "npm: merge group with .quality-kit.json [$C] and QK_VALIDATE_PARALLEL=0 keeps exact ordered chain" "$full_log"
 done
 
 fixture pnpm nextjs ok - src/a.ts
@@ -811,7 +927,7 @@ SCRIPT="$DIR/unit-selector.sh"
 select_run() { # select_run <npm|pnpm> <event> [base]: both steps in W, sets MODE, SUMMARY, RC and LOG
   local wf="$DIR/../ts/quality.$1.yml" name=Validate list
   mkdir -p "$W.tmp"; : > "$W.out"; : > "$W.sum"; MODE=""; RC=0
-  (cd "$W" && "$TMP/pm-bin/$1" install && cp -R "$DIR" "$W.kit" && mkdir -p .quality-kit-src && ln -sfn "$W.kit" .quality-kit-src/bin)
+  (cd "$W" && "$TMP/pm-bin/$1" install && cp -R "$DIR" "$W.kit" && rm -rf .quality-kit-src/bin && mkdir -p .quality-kit-src && ln -sfn "$W.kit" .quality-kit-src/bin)
   (cd "$W" && EVENT_NAME="$2" BASE_SHA="${3-$B}" RUNNER_TEMP="$W.tmp" GITHUB_OUTPUT="$W.out" GITHUB_STEP_SUMMARY="$W.sum" \
     GH_TOKEN=tok PATH="$TMP/pm-bin:$PATH" bash "$SCRIPT") >"$TMP/select.out" 2>&1 || { RC=99; cp "$TMP/select.out" "$TMP/step.out"; return 0; }
   MODE="$(sed -n 's/^mode=//p' "$W.out")"; list="$(sed -n 's/^list=//p' "$W.out")"
@@ -969,6 +1085,21 @@ for v in npm pnpm; do
   (cd "$W" && echo 'export const second = "none";' > scripts/generated.js && gitc -c core.hooksPath=/dev/null commit -qam generated)
   select_run "$v" pull_request
   expect_sel "$v: a package the change's install script wrote is not the one the selector imports" selected "$FULL src/c.test.ts" "selected - 1"
+done
+# Armed negative: mismatched RUNNER_SHA256 fails closed before prevalidate or any stage
+# on 'Validate with the selected unit tests' for both npm and pnpm.
+for v in npm pnpm; do
+  fixture "$v" two ok - src/a.ts
+  rm -f "$TMP/sel-prevalidate.ran"
+  (cd "$W" && PRE_MARKER="$TMP/sel-prevalidate.ran" python3 -c 'import json,os,shlex; p="package.json"; d=json.load(open(p)); d["scripts"]["prevalidate"]="touch " + shlex.quote(os.environ["PRE_MARKER"]); json.dump(d, open(p, "w"))')
+  OVERRIDE_RUNNER_SHA256=0000000000000000000000000000000000000000000000000000000000000000 select_run "$v" pull_request
+  if [ "$MODE" = selected ] && [ "$RC" != 0 ] && grep -q 'sha256 mismatch' "$TMP/step.out" \
+    && [ ! -e "$TMP/sel-prevalidate.ran" ] && [ ! -s "$LOG" ]; then
+    ok "$v: armed: mismatched RUNNER_SHA256 fails closed on selected Validate before prevalidate or any stage"
+  else
+    bad "$v: armed: mismatched RUNNER_SHA256 fails closed on selected Validate before prevalidate or any stage" \
+      "mode=[$MODE] rc=$RC sentinel=$(ls -la "$TMP/sel-prevalidate.ran" 2>/dev/null || echo absent) log: [$(cat "$LOG" 2>/dev/null || true)] out: $(cat "$TMP/step.out")"
+  fi
 done
 fi
 

@@ -6,7 +6,7 @@
 # KEEP IN SYNC with quality.pnpm.yml: the two files must differ ONLY in the
 # manager-specific lines (the install step, the setup-node cache key and the
 # push-path `validate` call, and npm's by-hand prevalidate/postvalidate hooks around the
-# PR-path `eval`), and bin/stamp.test.sh fails the kit's own CI if
+# PR-path `run-validate-parallel.sh` call), and bin/stamp.test.sh fails the kit's own CI if
 # they ever differ anywhere else — two byte-owned copies drift silently otherwise.
 # Drift gate first (cheap, unforgeable), then the same `validate` chain agents
 # run locally, with the unit tests narrowed to the changed ones on pull requests
@@ -196,11 +196,16 @@ jobs:
       # it merges. On a deferred run the drift gate and the ratchet therefore run
       # without this run's self-test vouching for them; the queue's run is the proof.
       - name: Kit self-test
+        id: kit_selftest
         if: steps.defer.outputs.defer != 'true'
         run: |
           git config --global user.email ci@example.com
           git config --global user.name ci
           git config --global init.defaultBranch main
+          [ -s .quality-kit-src/bin/run-validate-parallel.sh ]
+          runner_sha256="$(sha256sum .quality-kit-src/bin/run-validate-parallel.sh | awk '{print $1}')"
+          [ -n "$runner_sha256" ]
+          echo "runner_sha256=$runner_sha256" >> "$GITHUB_OUTPUT"
           KIT_SELFTEST_NO_TOOLCHAIN=1 bash .quality-kit-src/bin/selftest.sh
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -245,6 +250,7 @@ jobs:
         env:
           UNIT_MODE: ${{ steps.select.outputs.mode }}
           UNIT_LIST: ${{ steps.select.outputs.list }}
+          RUNNER_SHA256: ${{ steps.kit_selftest.outputs.runner_sha256 }}
         run: |
           unit_tests() {
             if [ "$UNIT_MODE" = none ]; then
@@ -269,8 +275,19 @@ jobs:
             npm run test:unit
           }
           validate="$(python3 -c "import json; print(json.load(open('package.json'))['scripts']['validate'])")"
-          # eval runs the validate body directly, so npm's pre/post hooks are run by hand.
-          npm run prevalidate --if-present && eval "${validate/npm run test:unit/unit_tests}" && npm run postvalidate --if-present
+          [ -n "${RUNNER_SHA256:-}" ] || { echo "Validate: missing RUNNER_SHA256" >&2; exit 1; }
+          runner_src="$(cat .quality-kit-src/bin/run-validate-parallel.sh && printf x)"
+          runner_src="${runner_src%x}"
+          [ -n "$runner_src" ] || { echo "Validate: empty run-validate-parallel.sh" >&2; exit 1; }
+          got_sha256="$(set -o pipefail; printf '%s' "$runner_src" | sha256sum | awk '{print $1}')"
+          if [ "$got_sha256" != "$RUNNER_SHA256" ]; then
+            echo "Validate: run-validate-parallel.sh sha256 mismatch (got $got_sha256, want $RUNNER_SHA256)" >&2
+            exit 1
+          fi
+          export -f unit_tests
+          export UNIT_MODE UNIT_LIST GITHUB_STEP_SUMMARY
+          # run-validate-parallel.sh runs the validate body directly, so npm's pre/post hooks are run by hand.
+          npm run prevalidate --if-present && bash -c -- "$runner_src" run-validate-parallel "$validate" && npm run postvalidate --if-present
 
       # A push to main runs the full `validate`. A pull request or merge-queue run
       # runs the repo's own `validate` chain, read from package.json so a profile
@@ -294,6 +311,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          RUNNER_SHA256: ${{ steps.kit_selftest.outputs.runner_sha256 }}
         run: |
           case "$EVENT_NAME" in
             pull_request | merge_group) ;;
@@ -336,16 +354,28 @@ jobs:
             base=""
           fi
           [ -n "$base" ] || echo "Validate: no usable base, or the diff touches a file --changed cannot see through: running the full unit suite"
+          changed_source=0
+          if grep -qE '\.([cm]?[jt]s|[jt]sx)$' <<<"$changed"; then changed_source=1; fi
           unit_tests() {
             [ -n "$base" ] || { npm run test:unit; return; }
             out="$(npm run test:unit -- --changed "$base" 2>&1)" || { rc=$?; printf '%s\n' "$out"; return "$rc"; }
             printf '%s\n' "$out"
-            if grep -q 'No test files found' <<<"$out" \
-              && grep -qE '\.([cm]?[jt]s|[jt]sx)$' <<<"$changed"; then
+            if grep -q 'No test files found' <<<"$out" && [ "$changed_source" = 1 ]; then
               echo "Validate: --changed collected no test files although source changed: running the full unit suite"
               npm run test:unit
             fi
           }
           validate="$(python3 -c "import json; print(json.load(open('package.json'))['scripts']['validate'])")"
-          # eval runs the validate body directly, so npm's pre/post hooks are run by hand.
-          npm run prevalidate --if-present && eval "${validate/npm run test:unit/unit_tests}" && npm run postvalidate --if-present
+          [ -n "${RUNNER_SHA256:-}" ] || { echo "Validate: missing RUNNER_SHA256" >&2; exit 1; }
+          runner_src="$(cat .quality-kit-src/bin/run-validate-parallel.sh && printf x)"
+          runner_src="${runner_src%x}"
+          [ -n "$runner_src" ] || { echo "Validate: empty run-validate-parallel.sh" >&2; exit 1; }
+          got_sha256="$(set -o pipefail; printf '%s' "$runner_src" | sha256sum | awk '{print $1}')"
+          if [ "$got_sha256" != "$RUNNER_SHA256" ]; then
+            echo "Validate: run-validate-parallel.sh sha256 mismatch (got $got_sha256, want $RUNNER_SHA256)" >&2
+            exit 1
+          fi
+          export -f unit_tests
+          export base changed_source
+          # run-validate-parallel.sh runs the validate body directly, so npm's pre/post hooks are run by hand.
+          npm run prevalidate --if-present && bash -c -- "$runner_src" run-validate-parallel "$validate" && npm run postvalidate --if-present
