@@ -19,6 +19,7 @@ cat > "$TMP/bin/npm" <<'EOF'
 set -euo pipefail
 [ "${1:-}" = run ] || { echo "unexpected: $*" >&2; exit 2; }
 script="$2"
+[ -z "${MGR_LOG:-}" ] || echo "$(basename "$0"):$script" >> "$MGR_LOG"
 echo "start:$script" >> "$TEST_LOG"
 safe="${script//:/_}"
 if [ -n "${SYNC_DIR:-}" ] && [[ "$script" == format:check || "$script" == lint || "$script" == typecheck || "$script" == validate:repo ]]; then
@@ -267,15 +268,23 @@ else
 fi
 unset FAIL_STAGE
 
-# 6. node profile (no build stage) and pnpm commands
-export TEST_LOG="$TMP/log6"
-: > "$TEST_LOG"
+# 6. node profile (no build stage) and pnpm commands run concurrently using pnpm
+export TEST_LOG="$TMP/log6" MGR_LOG="$TMP/mgr6" SYNC_DIR="$TMP/sync6" SYNC_WAIT_REPO=0
+mkdir -p "$SYNC_DIR"
+: > "$TEST_LOG"; : > "$MGR_LOG"
 rc=0
 out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test:unit" 2>&1)" || rc=$?
-if [ "$rc" = 0 ] && grep -q 'validate-parallel: 4 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
-  ok "pnpm validate without build runs all 4 stages in parallel"
+unset MGR_LOG SYNC_DIR SYNC_WAIT_REPO
+want_mgrs="$(printf '%s\n' pnpm:format:check pnpm:lint pnpm:typecheck | LC_ALL=C sort)"
+got_mgrs="$(LC_ALL=C sort "$TMP/mgr6")"
+if [ "$rc" = 0 ] \
+  && [ -f "$TMP/sync6/unit_tests.started" ] && [ -f "$TMP/sync6/format_check.started" ] \
+  && [ -f "$TMP/sync6/lint.started" ] && [ -f "$TMP/sync6/typecheck.started" ] \
+  && [ "$got_mgrs" = "$want_mgrs" ] \
+  && grep -q 'validate-parallel: 4 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
+  ok "pnpm validate without build runs all 4 stages in parallel via pnpm"
 else
-  bad "pnpm validate without build runs all 4 stages in parallel" "rc=$rc out=$out"
+  bad "pnpm validate without build runs all 4 stages in parallel via pnpm" "rc=$rc mgrs=[$got_mgrs] log=$(cat "$TEST_LOG") out=$out"
 fi
 
 # 7. Unknown, reordered, and non-standard validate strings fall back to serial with exact execution logs

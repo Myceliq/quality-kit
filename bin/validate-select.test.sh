@@ -187,8 +187,10 @@ PY
 }
 
 run_step() { # run_step <script> <EVENT_NAME> <BASE_SHA> — sets RC
+  local sha
+  sha="${OVERRIDE_RUNNER_SHA256-$(sha256sum "$W/.quality-kit-src/bin/run-validate-parallel.sh" | awk '{print $1}')}"
   RC=0
-  (cd "$W" && EVENT_NAME="$2" BASE_SHA="$3" PATH="$TMP/pm-bin:$PATH" bash -e "$1") >"$TMP/step.out" 2>&1 || RC=$?
+  (cd "$W" && EVENT_NAME="$2" BASE_SHA="$3" RUNNER_SHA256="$sha" PATH="$TMP/pm-bin:$PATH" bash -e "$1") >"$TMP/step.out" 2>&1 || RC=$?
 }
 step() { # step <EVENT_NAME> <BASE_SHA>: runs the Validate step of W's stamped workflow
   step_part "$W/.github/workflows/quality.yml" run > "$TMP/step.sh"
@@ -244,7 +246,8 @@ step pull_request "$B"
 check "pull request runs only changed tests (pnpm variant)" zero "vitest run --changed $B"
 
 want_env="$(printf '%s\n' '          EVENT_NAME: ${{ github.event_name }}' \
-  '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}')"
+  '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}' \
+  '          RUNNER_SHA256: ${{ steps.kit_selftest.outputs.runner_sha256 }}')"
 for wf in "$DIR"/../ts/quality.npm.yml "$DIR"/../ts/quality.pnpm.yml; do
   env_block="$(step_part "$wf" env)" || env_block=""
   run_block="$(step_part "$wf" run)" || run_block=""
@@ -284,6 +287,25 @@ if [ "$RC" != 0 ] && ! grep -qx 'next build' "$LOG" && grep -q 'skipped: static 
   check "a failing non-test command fails the step and skips build" nonzero "vitest run --changed $B"
 else
   bad "a failing non-test command fails the step and skips build" "rc=$RC log: [$(cat "$LOG")] out: $(cat "$TMP/step.out")"
+fi
+
+# Armed negative: prevalidate truncating .quality-kit-src/bin/run-validate-parallel.sh cannot bypass validation
+fixture npm nextjs ok tsc src/a.ts
+(cd "$W" && python3 -c 'import json; p="package.json"; d=json.load(open(p)); d["scripts"]["prevalidate"]=": > .quality-kit-src/bin/run-validate-parallel.sh"; json.dump(d, open(p, "w"))')
+step pull_request "$B"
+if [ "$RC" != 0 ] && grep -q 'validate-parallel:' "$TMP/step.out" && [ ! -s "$W/.quality-kit-src/bin/run-validate-parallel.sh" ]; then
+  ok "armed: prevalidate truncating run-validate-parallel.sh still runs the verified in-memory runner"
+else
+  bad "armed: prevalidate truncating run-validate-parallel.sh still runs the verified in-memory runner" "rc=$RC out: $(cat "$TMP/step.out")"
+fi
+
+# Armed negative: mismatched RUNNER_SHA256 fails closed before running prevalidate or any stage
+fixture npm nextjs ok - src/a.ts
+OVERRIDE_RUNNER_SHA256=0000000000000000000000000000000000000000000000000000000000000000 step pull_request "$B"
+if [ "$RC" != 0 ] && grep -q 'sha256 mismatch' "$TMP/step.out" && [ ! -s "$LOG" ]; then
+  ok "armed: mismatched RUNNER_SHA256 fails closed before executing any stage"
+else
+  bad "armed: mismatched RUNNER_SHA256 fails closed before executing any stage" "rc=$RC log: [$(cat "$LOG" 2>/dev/null || true)] out: $(cat "$TMP/step.out")"
 fi
 
 # --- fail closed to the full unit suite -------------------------------------------
