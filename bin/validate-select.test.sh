@@ -130,6 +130,8 @@ fixture() {
   git -C "$O" config uploadpack.allowReachableSHA1InWant true
   B="$(git -C "$O" rev-parse HEAD~1)"
   git clone -q --depth=1 "file://$O" "$W"
+  mkdir -p "$W/.quality-kit-src/bin"
+  cp "$DIR/run-validate-parallel.sh" "$W/.quality-kit-src/bin/run-validate-parallel.sh"
   mk_stubs "$W" "$LOG" "$failing" "$mode"
 }
 
@@ -210,6 +212,20 @@ log_is() { # log_is <name> <expected whole log>
   local got; got="$(cat "$LOG" 2>/dev/null || true)"
   [ "$RC" = 0 ] && [ "$got" = "$2" ] && ok "$1" || bad "$1" "rc=$RC log: [$got] output: $(cat "$TMP/step.out")"
 }
+log_parallel_is() { # log_parallel_is <name> <expected lines>: exact multiset, and next build after static checks
+  local got want_sorted got_sorted build_ln pre_max
+  got="$(cat "$LOG" 2>/dev/null || true)"
+  got_sorted="$(printf '%s\n' "$got" | LC_ALL=C sort)"
+  want_sorted="$(printf '%s\n' "$2" | LC_ALL=C sort)"
+  build_ln="$(grep -n '^next build$' <<<"$got" | head -n1 | cut -d: -f1 || true)"
+  pre_max="$(grep -nE '^(oxfmt|oxlint|tsc) ' <<<"$got" | tail -n1 | cut -d: -f1 || true)"
+  if [ "$RC" = 0 ] && [ "$got_sorted" = "$want_sorted" ] \
+    && { [ -z "$build_ln" ] || [ -z "$pre_max" ] || [ "$build_ln" -gt "$pre_max" ]; }; then
+    ok "$1"
+  else
+    bad "$1" "rc=$RC build_ln=${build_ln:-none} pre_max=${pre_max:-none} log: [$got] output: $(cat "$TMP/step.out")"
+  fi
+}
 
 # --- selection on pull requests and merge-queue runs -----------------------------
 fixture npm nextjs ok - src/a.ts src/a.test.ts
@@ -242,7 +258,7 @@ done
 # --- every non-test validate command still runs in full ----------------------------
 fixture npm nextjs ok - src/a.ts
 step pull_request "$B"
-log_is "pull request still runs format, lint, typecheck and build" \
+log_parallel_is "pull request still runs format, lint, typecheck and build" \
   "$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' "vitest run --changed $B" 'next build')"
 
 fixture npm nextjs ok - src/a.ts
@@ -260,7 +276,11 @@ fi
 
 fixture npm nextjs ok tsc src/a.ts
 step pull_request "$B"
-check "a failing non-test command fails the step" nonzero ""
+if [ "$RC" != 0 ] && ! grep -qx 'next build' "$LOG" && grep -q 'skipped: static check failed' "$TMP/step.out"; then
+  check "a failing non-test command fails the step and skips build" nonzero "vitest run --changed $B"
+else
+  bad "a failing non-test command fails the step and skips build" "rc=$RC log: [$(cat "$LOG")] out: $(cat "$TMP/step.out")"
+fi
 
 # --- fail closed to the full unit suite -------------------------------------------
 for P in package.json packages/web/package.json package-lock.json pnpm-lock.yaml tsconfig.json \
@@ -346,7 +366,7 @@ full_log="$(printf '%s\n' 'oxfmt --check' 'oxlint --type-aware' 'tsc --noEmit' '
 fixture npm nextjs ok - src/a.ts
 merge_group_set '"full"'
 step merge_group "$B"
-log_is "npm: merge group with mergeGroup \"full\" runs the whole validate" "$full_log"
+log_parallel_is "npm: merge group with mergeGroup \"full\" runs the whole validate" "$full_log"
 
 fixture pnpm nextjs ok - src/a.ts
 merge_group_set '"full"'
@@ -370,7 +390,7 @@ for C in '{not json' '[]' '{"unitSelection": "select"}' '{"unitSelection": {"mer
   fixture npm nextjs ok - src/a.ts
   printf '%s\n' "$C" > "$W/.quality-kit.json"
   step merge_group "$B"
-  log_is "npm: merge group with .quality-kit.json [$C] falls closed to the full suite" "$full_log"
+  log_parallel_is "npm: merge group with .quality-kit.json [$C] falls closed to the full suite" "$full_log"
 done
 
 fixture pnpm nextjs ok - src/a.ts
@@ -811,7 +831,7 @@ SCRIPT="$DIR/unit-selector.sh"
 select_run() { # select_run <npm|pnpm> <event> [base]: both steps in W, sets MODE, SUMMARY, RC and LOG
   local wf="$DIR/../ts/quality.$1.yml" name=Validate list
   mkdir -p "$W.tmp"; : > "$W.out"; : > "$W.sum"; MODE=""; RC=0
-  (cd "$W" && "$TMP/pm-bin/$1" install && cp -R "$DIR" "$W.kit" && mkdir -p .quality-kit-src && ln -sfn "$W.kit" .quality-kit-src/bin)
+  (cd "$W" && "$TMP/pm-bin/$1" install && cp -R "$DIR" "$W.kit" && rm -rf .quality-kit-src/bin && mkdir -p .quality-kit-src && ln -sfn "$W.kit" .quality-kit-src/bin)
   (cd "$W" && EVENT_NAME="$2" BASE_SHA="${3-$B}" RUNNER_TEMP="$W.tmp" GITHUB_OUTPUT="$W.out" GITHUB_STEP_SUMMARY="$W.sum" \
     GH_TOKEN=tok PATH="$TMP/pm-bin:$PATH" bash "$SCRIPT") >"$TMP/select.out" 2>&1 || { RC=99; cp "$TMP/select.out" "$TMP/step.out"; return 0; }
   MODE="$(sed -n 's/^mode=//p' "$W.out")"; list="$(sed -n 's/^list=//p' "$W.out")"

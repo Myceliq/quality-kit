@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+# What: behavior tests for bin/run-validate-parallel.sh. Where: quality-kit/bin.
+# Why:  parallelizing validate stages must cut wall-clock safely, keep build gated on static
+#       checks, never swallow a failure, and fall back to serial for non-standard commands.
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+RVP="$DIR/run-validate-parallel.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+fail=0
+ok()  { echo "PASS $1"; }
+bad() { echo "FAIL $1: $2"; fail=1; }
+
+# Stub npm/pnpm: delegates to $TEST_LOG and optional sleep/fail env vars per script name.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = run ] || { echo "unexpected: $*" >&2; exit 2; }
+script="$2"
+echo "start:$script" >> "$TEST_LOG"
+safe="${script//:/_}"
+if [ -n "${SYNC_DIR:-}" ] && [[ "$script" == format:check || "$script" == lint || "$script" == typecheck || "$script" == validate:repo ]]; then
+  touch "$SYNC_DIR/$safe.started"
+  synced=0
+  for _ in $(seq 1 100); do
+    if [ -f "$SYNC_DIR/unit_tests.started" ] && [ -f "$SYNC_DIR/format_check.started" ] \
+      && [ -f "$SYNC_DIR/lint.started" ] && [ -f "$SYNC_DIR/typecheck.started" ] \
+      && [ -f "$SYNC_DIR/validate_repo.started" ]; then
+      synced=1
+      break
+    fi
+    sleep 0.02
+  done
+  [ "$synced" = 1 ] || { echo "sync timeout: $script" >&2; exit 1; }
+fi
+if [ -n "${STAGE_SLEEP:-}" ]; then sleep "$STAGE_SLEEP"; fi
+echo "end:$script" >> "$TEST_LOG"
+if [ "${FAIL_STAGE:-}" = "$script" ]; then
+  echo "boom:$script" >&2
+  exit 1
+fi
+echo "ok:$script"
+EOF
+cp "$TMP/bin/npm" "$TMP/bin/pnpm"
+chmod +x "$TMP/bin/npm" "$TMP/bin/pnpm"
+
+STD_CMD="npm run format:check && npm run lint && npm run typecheck && npm run test:unit && npm run validate:repo --if-present && npm run build"
+
+# 1. All non-build stages run concurrently, and build runs strictly after static checks
+unit_tests() {
+  echo "start:unit_tests" >> "$TEST_LOG"
+  if [ -n "${SYNC_DIR:-}" ]; then
+    touch "$SYNC_DIR/unit_tests.started"
+    synced=0
+    for _ in $(seq 1 100); do
+      if [ -f "$SYNC_DIR/format_check.started" ] && [ -f "$SYNC_DIR/lint.started" ] \
+        && [ -f "$SYNC_DIR/typecheck.started" ] && [ -f "$SYNC_DIR/validate_repo.started" ]; then
+        synced=1
+        break
+      fi
+      sleep 0.02
+    done
+    [ "$synced" = 1 ] || { echo "sync timeout: unit_tests" >&2; return 1; }
+  fi
+  if [ -n "${STAGE_SLEEP:-}" ]; then sleep "$STAGE_SLEEP"; fi
+  echo "end:unit_tests" >> "$TEST_LOG"
+  if [ "${FAIL_STAGE:-}" = "unit_tests" ]; then echo "boom:unit_tests" >&2; return 1; fi
+  echo "ok:unit_tests base=${base:-} changed=${changed:-}"
+}
+export -f unit_tests
+
+export TEST_LOG="$TMP/log1" SYNC_DIR="$TMP/sync1" base=abc changed=src/a.ts
+mkdir -p "$SYNC_DIR"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+build_start="$(grep -n '^start:build$' "$TEST_LOG" | cut -d: -f1 || echo 0)"
+pre_last="$(grep -nE '^end:(format:check|lint|typecheck)$' "$TEST_LOG" | tail -n 1 | cut -d: -f1 || echo 999)"
+if [ "$rc" = 0 ] \
+  && [ -f "$SYNC_DIR/unit_tests.started" ] && [ -f "$SYNC_DIR/validate_repo.started" ] \
+  && [ "$build_start" -gt "$pre_last" ] \
+  && grep -q 'ok:unit_tests base=abc changed=src/a.ts' <<<"$out" \
+  && grep -q 'validate-parallel: 6 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
+  ok "standard validate runs non-build stages concurrently and gates build on static checks"
+else
+  bad "standard validate runs non-build stages concurrently and gates build on static checks" \
+    "rc=$rc build_start=$build_start pre_last=$pre_last log=$(cat "$TEST_LOG") out=$out"
+fi
+unset SYNC_DIR
+
+# 2. Wall-clock speedup: 5 concurrent 0.5s stages + 0.5s build completes in < 2.2s (vs 3.0s serial)
+export TEST_LOG="$TMP/log2" STAGE_SLEEP=0.5
+: > "$TEST_LOG"
+SECONDS=0
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+par_s=$SECONDS
+if [ "$rc" = 0 ] && [ "$par_s" -lt 3 ]; then
+  ok "parallel validate finishes 6 x 0.5s stages in ${par_s}s (< 3s serial)"
+else
+  bad "parallel validate finishes 6 x 0.5s stages in ${par_s}s (< 3s serial)" "rc=$rc elapsed=${par_s}s out=$out"
+fi
+unset STAGE_SLEEP
+
+# 3. Armed negative: failing static check fails the gate and skips build
+export TEST_LOG="$TMP/log3" FAIL_STAGE=typecheck
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+if [ "$rc" = 1 ] && grep -q 'boom:typecheck' <<<"$out" \
+  && grep -q 'skipped: static check failed' <<<"$out" \
+  && ! grep -q '^start:build$' "$TEST_LOG" \
+  && grep -q 'validate-parallel: 5 stage(s) ran, 1 failed, 1 skipped' <<<"$out"; then
+  ok "armed: failing static check fails the gate and skips build"
+else
+  bad "armed: failing static check fails the gate and skips build" "rc=$rc out=$out log=$(cat "$TEST_LOG")"
+fi
+
+# 4. Armed negative: failing unit_tests fails the gate
+export TEST_LOG="$TMP/log4" FAIL_STAGE=unit_tests
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+if [ "$rc" = 1 ] && grep -q 'boom:unit_tests' <<<"$out" \
+  && grep -q 'validate-parallel: 6 stage(s) ran, 1 failed, 0 skipped' <<<"$out"; then
+  ok "armed: failing unit_tests fails the gate"
+else
+  bad "armed: failing unit_tests fails the gate" "rc=$rc out=$out"
+fi
+
+# 5. Armed negative: failing build fails the gate
+export TEST_LOG="$TMP/log5" FAIL_STAGE=build
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+if [ "$rc" = 1 ] && grep -q 'boom:build' <<<"$out" \
+  && grep -q 'validate-parallel: 6 stage(s) ran, 1 failed, 0 skipped' <<<"$out"; then
+  ok "armed: failing build fails the gate"
+else
+  bad "armed: failing build fails the gate" "rc=$rc out=$out"
+fi
+unset FAIL_STAGE
+
+# 6. node profile (no build stage) and pnpm commands
+export TEST_LOG="$TMP/log6"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test:unit" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q 'validate-parallel: 4 stage(s) ran, 0 failed, 0 skipped' <<<"$out"; then
+  ok "pnpm validate without build runs all 4 stages in parallel"
+else
+  bad "pnpm validate without build runs all 4 stages in parallel" "rc=$rc out=$out"
+fi
+
+# 7. Unknown, reordered, and non-standard validate strings fall back cleanly to serial execution
+for bad_cmd in \
+  "npm run build && npm run test:unit" \
+  "npm run generate && npm run test:unit" \
+  "npm run lint && FOO=1 npm run test:unit" \
+  "npm run lint; npm run test:unit" \
+  "npm run lint && npm run test:unit && npm run test:unit" \
+  "npm run lint && npm run other" \
+  "npm run test:unit"
+do
+  export TEST_LOG="$TMP/log_fb"
+  : > "$TEST_LOG"
+  rc=0
+  out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$bad_cmd" 2>&1)" || rc=$?
+  if [ "$rc" = 0 ] && grep -q 'non-standard validate command — running serially' <<<"$out"; then
+    ok "unknown/non-standard command falls back to serial: $bad_cmd"
+  else
+    bad "unknown/non-standard command falls back to serial: $bad_cmd" "rc=$rc out=$out"
+  fi
+done
+# Verify pnpm serial fallback substitutes the full token (never `punit_tests`)
+export TEST_LOG="$TMP/log_pnpm_fb"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "pnpm run generate && pnpm run test:unit" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q 'ok:unit_tests' <<<"$out" \
+  && [ "$(cat "$TEST_LOG")" = "$(printf '%s\n' start:generate end:generate start:unit_tests end:unit_tests)" ]; then
+  ok "pnpm serial fallback replaces the complete pnpm run test:unit token"
+else
+  bad "pnpm serial fallback replaces the complete pnpm run test:unit token" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+# Armed negative on serial fallback: failing first stage in `;` aborts under -e
+export TEST_LOG="$TMP/log_fb_semi" FAIL_STAGE=lint
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "npm run lint; npm run test:unit" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && grep -q 'boom:lint' <<<"$out" && [ "$(grep -c '^start:unit_tests$' "$TEST_LOG" || true)" = 0 ]; then
+  ok "armed: failing first command in ';' serial fallback aborts under errexit"
+else
+  bad "armed: failing first command in ';' serial fallback aborts under errexit" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+# Armed negative on serial fallback: failing left side of pipeline fails under pipefail
+export TEST_LOG="$TMP/log_fb_pipe" FAIL_STAGE=lint
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "npm run lint | cat && npm run test:unit" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && grep -q 'boom:lint' <<<"$out" && [ "$(grep -c '^start:unit_tests$' "$TEST_LOG" || true)" = 0 ]; then
+  ok "armed: failing pipeline in serial fallback fails under pipefail"
+else
+  bad "armed: failing pipeline in serial fallback fails under pipefail" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+unset FAIL_STAGE
+
+# 8. QK_VALIDATE_PARALLEL=0 forces serial execution
+export TEST_LOG="$TMP/log8"
+: > "$TEST_LOG"
+rc=0
+out="$(QK_VALIDATE_PARALLEL=0 PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+want_serial="$(printf '%s\n' start:format:check end:format:check start:lint end:lint start:typecheck end:typecheck start:unit_tests end:unit_tests start:validate:repo end:validate:repo start:build end:build)"
+if [ "$rc" = 0 ] && grep -q 'QK_VALIDATE_PARALLEL=0 — running serially' <<<"$out" && [ "$(cat "$TEST_LOG")" = "$want_serial" ]; then
+  ok "QK_VALIDATE_PARALLEL=0 runs strictly serially"
+else
+  bad "QK_VALIDATE_PARALLEL=0 runs strictly serially" "rc=$rc log=$(cat "$TEST_LOG") out=$out"
+fi
+
+# 9. Missing unit_tests function fails closed with exit 64
+rc=0
+out="$(env -u BASH_FUNC_unit_tests%% bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+[ "$rc" = 64 ] && grep -q 'unit_tests function must be exported' <<<"$out" \
+  && ok "missing exported unit_tests fails closed (exit 64)" \
+  || bad "missing exported unit_tests fails closed (exit 64)" "rc=$rc out=$out"
+
+# 10. Planted re.py (imported by the parser) in cwd is not imported (python3 -I)
+mkdir -p "$TMP/evil"
+echo 'raise SystemExit("evil re.py ran")' > "$TMP/evil/re.py"
+ctrl_rc=0
+ctrl_out="$(cd "$TMP/evil" && python3 -c 'import re' 2>&1)" || ctrl_rc=$?
+[ "$ctrl_rc" != 0 ] && grep -q 'evil re.py ran' <<<"$ctrl_out" \
+  && ok "control: bare python3 imports the planted re.py" \
+  || bad "control: bare python3 imports the planted re.py" "rc=$ctrl_rc out=$ctrl_out"
+export TEST_LOG="$TMP/log10"
+: > "$TEST_LOG"
+rc=0
+out="$(cd "$TMP/evil" && PATH="$TMP/bin:$PATH" bash "$RVP" "$STD_CMD" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && [ "$(grep -c 'evil re.py ran' <<<"$out" || true)" = 0 ]; then
+  ok "planted re.py in cwd is ignored (python3 -I)"
+else
+  bad "planted re.py in cwd is ignored (python3 -I)" "rc=$rc out=$out"
+fi
+
+# 11. SIGTERM cancels running stage process groups (no orphaned TERM-ignoring descendants)
+export TMP
+unit_tests_hang() {
+  (trap '' TERM; echo "$BASHPID" > "$TMP/rvp-child.pid"; exec sleep 30) &
+  wait
+}
+export -f unit_tests_hang
+export TEST_LOG="$TMP/log11"
+: > "$TEST_LOG"
+(
+  unit_tests() { unit_tests_hang; }
+  export -f unit_tests
+  PATH="$TMP/bin:$PATH" exec bash "$RVP" "npm run lint && npm run test:unit"
+) >"$TMP/rvp-term.out" 2>&1 &
+rvp_pid=$!
+for _ in $(seq 1 50); do [ -f "$TMP/rvp-child.pid" ] && break; sleep 0.05; done
+rvp_child="$(cat "$TMP/rvp-child.pid" 2>/dev/null || true)"
+kill -TERM "$rvp_pid" 2>/dev/null || true
+wait "$rvp_pid" 2>/dev/null || true
+if [ -n "$rvp_child" ] && ! kill -0 "$rvp_child" 2>/dev/null; then
+  ok "SIGTERM terminates stage process groups including TERM-ignoring children"
+else
+  [ -n "$rvp_child" ] && kill -KILL "$rvp_child" 2>/dev/null || true
+  bad "SIGTERM terminates stage process groups including TERM-ignoring children" "child=$rvp_child"
+fi
+
+# 12. Armed negative: parallel unit_tests preserves pipefail (false | cat fails)
+export TEST_LOG="$TMP/log12"
+: > "$TEST_LOG"
+rc=0
+out="$(
+  unit_tests() { false | cat; }
+  export -f unit_tests
+  PATH="$TMP/bin:$PATH" bash "$RVP" "npm run lint && npm run test:unit" 2>&1
+)" || rc=$?
+if [ "$rc" = 1 ] && grep -q 'validate-parallel: 2 stage(s) ran, 1 failed, 0 skipped' <<<"$out"; then
+  ok "armed: parallel unit_tests fails on failing pipeline (pipefail preserved)"
+else
+  bad "armed: parallel unit_tests fails on failing pipeline (pipefail preserved)" "rc=$rc out=$out"
+fi
+
+# 13. Armed negative: option-like validate string is not parsed as bash -c flags (`--`)
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "-n" 2>&1)" || rc=$?
+if [ "$rc" != 0 ] && grep -q 'command not found' <<<"$out"; then
+  ok "armed: leading-dash fallback string is passed after --, not parsed as bash option"
+else
+  bad "armed: leading-dash fallback string is passed after --, not parsed as bash option" "rc=$rc out=$out"
+fi
+
+# 14. Absolute executable path `/usr/bin/npm run test:unit` is not rewritten to `/usr/bin/unit_tests`
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "$TMP/bin/npm run test:unit" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q 'ok:test:unit' <<<"$out" && [ "$(grep -c 'unit_tests' <<<"$out" || true)" = 0 ]; then
+  ok "absolute path npm run test:unit is not rewritten in serial fallback"
+else
+  bad "absolute path npm run test:unit is not rewritten in serial fallback" "rc=$rc out=$out"
+fi
+
+# 15. Quoted text matching npm run test:unit is not rewritten in serial fallback
+export TEST_LOG="$TMP/log15"
+: > "$TEST_LOG"
+rc=0
+out="$(PATH="$TMP/bin:$PATH" bash "$RVP" "echo 'npm run test:unit' && npm run test:unit" 2>&1)" || rc=$?
+if [ "$rc" = 0 ] && grep -q 'ok:unit_tests' <<<"$out" && grep -q '^npm run test:unit$' <<<"$out"; then
+  ok "quoted npm run test:unit is preserved while the real command becomes unit_tests"
+else
+  bad "quoted npm run test:unit is preserved while the real command becomes unit_tests" "rc=$rc out=$out"
+fi
+
+[ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

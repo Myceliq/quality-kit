@@ -301,7 +301,9 @@ jobs:
             npm run test:unit
           }
           validate="$(python3 -c "import json; print(json.load(open('package.json'))['scripts']['validate'])")"
-          eval "${validate/npm run test:unit/unit_tests}"
+          export -f unit_tests
+          export UNIT_MODE UNIT_LIST GITHUB_STEP_SUMMARY
+          bash .quality-kit-src/bin/run-validate-parallel.sh "$validate"
 
       # A push to main runs the full `validate`. A pull request or merge-queue run
       # runs the repo's own `validate` chain, read from package.json so a profile
@@ -367,15 +369,18 @@ jobs:
             base=""
           fi
           [ -n "$base" ] || echo "Validate: no usable base, or the diff touches a file --changed cannot see through: running the full unit suite"
+          changed_source=0
+          if grep -qE '\.([cm]?[jt]s|[jt]sx)$' <<<"$changed"; then changed_source=1; fi
           unit_tests() {
             [ -n "$base" ] || { npm run test:unit; return; }
             out="$(npm run test:unit -- --changed "$base" 2>&1)" || { rc=$?; printf '%s\n' "$out"; return "$rc"; }
             printf '%s\n' "$out"
-            if grep -q 'No test files found' <<<"$out" \
-              && grep -qE '\.([cm]?[jt]s|[jt]sx)$' <<<"$changed"; then
+            if grep -q 'No test files found' <<<"$out" && [ "$changed_source" = 1 ]; then
               echo "Validate: --changed collected no test files although source changed: running the full unit suite"
               npm run test:unit
             fi
           }
           validate="$(python3 -c "import json; print(json.load(open('package.json'))['scripts']['validate'])")"
-          eval "${validate/npm run test:unit/unit_tests}"
+          export -f unit_tests
+          export base changed_source
+          bash .quality-kit-src/bin/run-validate-parallel.sh "$validate"

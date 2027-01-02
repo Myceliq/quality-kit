@@ -656,4 +656,22 @@ else
   bad "a marked suite passes while a golangci-lint outside the run holds the lock" "rc=$rc out=$out"
 fi
 
+# --- LPT scheduling: largest suites start first when jobs > 1, report stays alphabetical ---
+# Deterministic happens-before proof: with jobs=2, z (largest) and b (medium) must both start
+# and meet before z writes z.done; a (smallest) requires z.done to already exist, so any order
+# that runs a before z fails deterministically.
+root="$tmpbase/lpt"
+mkroot "$root"
+printf '[ -e "%s/z.done" ] && echo "PASS a" || { echo "FAIL a ran before z"; exit 1; }\n' "$root" > "$root/a.test.sh"
+printf '# %0120d\ntouch "%s/b.up"\nfor _ in $(seq 100); do [ -e "%s/z.done" ] && { echo "PASS b"; exit 0; }; sleep 0.05; done\necho "FAIL b missed z"; exit 1\n' 0 "$root" "$root" > "$root/b.test.sh"
+printf '# %0240d\ntouch "%s/z.up"\nfor _ in $(seq 100); do [ -e "%s/b.up" ] && { touch "%s/z.done"; echo "PASS z"; exit 0; }; sleep 0.05; done\necho "FAIL z missed b"; exit 1\n' 0 "$root" "$root" "$root" > "$root/z.test.sh"
+runner "$root" 2
+report_order="$(grep '^=== ' <<<"$out" | tr '\n' ' ')"
+if [ "$rc" -eq 0 ] && [ "$report_order" = '=== a.test.sh === === b.test.sh === === z.test.sh === ' ]; then
+  ok "LPT starts the largest suites first while reporting in alphabetical order"
+else
+  bad "LPT starts the largest suites first while reporting in alphabetical order" \
+    "rc=$rc report=[$report_order] out=$out"
+fi
+
 [ "$fail" -eq 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }
